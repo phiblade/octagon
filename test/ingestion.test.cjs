@@ -87,7 +87,7 @@ function embeddedMessage(content, embeds) {
 test('GitHub embed-only notifications persist and reach the Kin batch', (t) => {
   const f = fixture(t);
   const url =
-    'https://github.com/pzentw-productions/kindroid-discord-native/commit/4469a45';
+    'https://github.com/phiblade/kindroid-discord-native/commit/4469a45';
   const incoming = embeddedMessage('', [
     {
       title: '[kindroid-discord-native:main] 1 new commit',
