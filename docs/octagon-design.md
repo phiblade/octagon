@@ -2,7 +2,7 @@
 
 Status: discussion draft, October 22, 2026. **Documentation only; no Octagon behavior is implemented yet.** The repository currently runs the copied single-Kin bridge.
 
-The first pass uses one process with independent per-Kin response cycles and logarithmic priority discounts. Random-only response mode is deferred. Kins do not wait for one another to generate or post. The response cycle and shared proactive machinery are the scope; this is not a room-wide turn scheduler.
+The first pass uses one process with independent per-Kin response cycles and queue-position discounts from three fuzzy logarithmic curves. Random-only response mode and the weighted activity index are deferred. Kins do not wait for one another to generate or post. The response cycle and shared proactive machinery are the scope; this is not a room-wide turn scheduler.
 
 ## Purpose and project boundary
 
@@ -133,13 +133,15 @@ There is no room-wide generation/posting lock. Each Kin has at most one unresolv
 
 Collect the latest eligible pending context when preparing a request. A reply published before preparation can be included; a reply published afterward waits for a later delivery. Do not rewrite attempted requests or cancel/retry generations to chase newer context.
 
-### Priority and tier configuration
+### Queue position and three response curves
 
-Rank Kins using a weighted average of available relevant activity metrics. Include speech history, invitation history, and past timing advantages, with configurable weights and consistent normalization. The initial metric set and normalization are proposed in the [configuration document](octagon-configuration.md#activity-index).
+Use one persistent queue containing every Kin's stable roster ID. Slots from the front down receive decreasing nominal timing discounts. Public speech or `done.` moves that Kin to the bottom, preserving everyone else's order. `next.` does not rotate it.
 
-Apply a logarithmic discount by rank. The curve shape and each tier's lower/upper delay bounds must be configurable. The proposed bounded mapping, single-Kin behavior, and example values are in [response-tier configuration](octagon-configuration.md#response-tiers-and-logarithmic-priority).
+The queue supplies positions only; it never grants exclusive permission to generate. A private `done.` yields position without becoming a public room event. There is no activity index or metric weighting in the first pass.
 
-The queue supplies ranks only; it does not grant exclusive permission to generate. Generations may overlap regardless of rank. Persist chosen delays so a restart does not reroll them. The implementation must also define when ranks are recomputed and whether a new activation replaces an existing timer.
+Each response phase has its own configurable logarithmic curve and additive ± fuzz in seconds. Keep all three curves close together initially; exact values remain tunable. Sample and persist fuzz when arming a timer. See the [queue rules](octagon-configuration.md#persistent-kin-queue) and [curve proposal](octagon-configuration.md#three-fuzzy-logarithmic-curves).
+
+A Kin that says `done.` gives up the favorable slot as well as ending its cycle. New channel activity can still invite it again; this is not a persistent disengagement preference. More elaborate engagement-sensitive scoring is deferred.
 
 ### Host and narrator proactive behavior
 
@@ -153,17 +155,17 @@ Each enabled Kin has a configurable period range in seconds. Equal bounds give a
 
 Each qualifying room event pushes the existing proactive deadline out by a configurable fixed amount. This is additive postponement, not an automatic reset to a fresh full period. Events from multiple bot connections must be deduplicated before applying the increment.
 
-The same engine handles both roles. A role does not force public speech, automatically install a personality, or select another Kin's turn. A proactive invitation can receive `done.` or `next.` like another response-cycle opportunity. Exact rearm anchors and collision handling with a reactive cycle remain proposed details in the [proactive configuration](octagon-configuration.md#shared-proactive-machinery).
+The same engine handles both roles. A role does not force public speech, automatically install a personality, or select another Kin's turn. A proactive invitation can receive `done.` or `next.` like another response-cycle opportunity. The next proactive period starts after the proactive invitation completes. Collision handling with a reactive cycle remains proposed in the [proactive configuration](octagon-configuration.md#shared-proactive-machinery).
 
 ### Remaining cycle details and recommended first-pass choices
 
 | Detail                     | Proposed first-pass behavior unless already marked agreed                                                                                 |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Initial batch anchor       | Start a bounded collection window on the first new message; subsequent arrivals join it without indefinitely postponing delivery.         |
-| Later delay anchors        | Arm after a confirmed `next.`, once catch-up is complete.                                                                                 |
+| Initial batch anchor       | Agreed: reset the initial countdown on each new qualifying channel event. Do not impose an extra maximum debounce wait.                   |
+| Later delay anchors        | Agreed: start after the confirmed `next.` reply; catch-up does not consume follow-up opportunities.                                       |
 | New activity during a wait | Replace the old quiet check with one fresh initial-delivery cycle, coalescing arrivals and preserving newer activation revisions.         |
-| Normal public reply        | Agreed: finish posting, then end that cycle. New incoming activity may start another.                                                     |
-| `done.` with backlog       | Preserve pending input until later activation; do not erase history to disengage.                                                         |
+| Normal public reply        | Agreed: post, move the speaker to the bottom once, and end its cycle. New incoming activity may start another.                            |
+| `done.` with backlog       | End the cycle and move the Kin to the bottom. Preserve undelivered context for later activation.                                          |
 | `next.` with backlog       | Continue catch-up without consuming timed follow-ups.                                                                                     |
 | `next.` at `0 \| 0`        | No further empty follow-up in that cycle.                                                                                                 |
 | Proactive event behavior   | Agreed: add fixed configurable pushback per qualifying event. Proposed event eligibility and timer rearm rules are documented separately. |
@@ -177,7 +179,7 @@ Multiple Kins can sustain an unlimited conversation even with finite individual 
 
 ## Configuration
 
-Use a YAML roster and timing configuration, with secrets referenced from environment variables. See the [complete proposal](octagon-configuration.md). All response tiers, logarithmic-curve parameters, metric weights, and per-Kin proactive ranges/pushbacks are configurable.
+Use a YAML roster and timing configuration, with secrets referenced from environment variables. See the [complete proposal](octagon-configuration.md). All three logarithmic curves, their fuzz magnitudes, and per-Kin proactive ranges/pushbacks are configurable. The queue rotates after speech or `done.`; metric-based priority is deferred.
 
 The YAML examples are documentation only. The inherited `.env.example` and parser remain unchanged until implementation.
 
@@ -200,8 +202,8 @@ No exactly-once delivery guarantee is claimed. Logs should report identities, co
 ## Review before implementation
 
 1. Review the roster/shared-history/per-Kin-state boundary.
-2. Review the YAML schema, bounded logarithmic mapping, and weighted activity-index proposal.
-3. Review the remaining timer anchors, proactive rearm rules, and new-activity interaction before implementing cycle transitions.
+2. Review the YAML names and initial parameters for the three nearby fuzzy curves.
+3. Review rotation confirmation, event/recovery mechanics, and new-activity interactions before implementing cycle transitions.
 4. Choose how an empty opportunity is presented to a Kin.
 5. Select a controlled simulation and later a live-trial scope; preserve the original deployment throughout.
 

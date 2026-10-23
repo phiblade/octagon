@@ -21,24 +21,24 @@ accounts:
     api_key_env: KINDROID_API_KEY
 
 response:
-  tiers_seconds:
-    initial: [0, 5]
-    settlement: [15, 20]
-    reflection: [30, 35]
-  priority:
-    curve:
-      type: logarithmic
+  queue:
+    initial_order: [syzygy]
+  curves:
+    initial:
+      base_seconds: 10
+      max_discount_seconds: 5
       shape: 1
-    metrics:
-      window_seconds: 3600
-      weights:
-        since_last_public_reply: 1
-        recent_public_reply_scarcity: 1
-        since_last_opportunity: 1
-        recent_opportunity_scarcity: 1
-        since_last_priority_advantage: 1
-        recent_priority_advantage_scarcity: 1
-        pending_direct_mention: 1
+      fuzz_seconds: 1
+    settlement:
+      base_seconds: 12
+      max_discount_seconds: 5
+      shape: 1
+      fuzz_seconds: 1
+    reflection:
+      base_seconds: 14
+      max_discount_seconds: 5
+      shape: 1
+      fuzz_seconds: 1
 
 kins:
   syzygy:
@@ -67,53 +67,56 @@ proactive:
 
 That is an illustrative fragment, not an instruction to provision or enable another Kin during the host-only trial. A normal character uses `role: participant` and `proactive.enabled: false`. Host and narrator are roles, not automatic enablement flags.
 
-## Response tiers and logarithmic priority
+## Persistent Kin queue
 
-Proposed interpretation: each response tier defines the fastest and slowest effective delay. Priority maps a Kin into that interval deterministically; this is not the deferred random-only response mode.
+Keep one ordered list of stable roster IDs, such as `[host, visitor_a, visitor_b]`. These are configuration keys mapped to native Kin IDs and Discord bot IDs, not display names. The queue contains all configured Kins, including those currently dormant; it ranks delay discounts and never blocks concurrent generation.
 
-For rank `r` among `N` participating Kins, lower bound `L`, upper bound `U`, and configurable positive shape `s`:
+The rotation rule is:
 
-```text
-priorityFraction = (ln(N / r) / ln(N)) ^ s
-discountSeconds = (U - L) * priorityFraction
-delaySeconds = U - discountSeconds
-```
+- On a substantive public reply, move its Kin to the bottom.
+- On a confirmed `done.` control reply, move its Kin to the bottom.
+- On `next.`, leave its position unchanged.
+- A timeout, retry, or API error does not rotate the queue.
 
-For `N > 1`, rank 1 receives delay `L`, rank `N` receives delay `U`, and other ranks follow the curve. Equal bounds produce a fixed delay for everyone. With one Kin, use `priorityFraction = 0` and therefore `U`, preserving the earlier no-relative-advantage convention. Clamp floating-point results to `[L, U]`.
+For example, `[A, B, C]` becomes `[B, C, A]` after A speaks or says `done.`. Relative order among all other Kins is preserved. Moving an already-last Kin to the bottom changes nothing.
 
-At `shape: 1`, this is the normalized logarithmic curve discussed. Increasing shape concentrates discounts near the top; decreasing it spreads more discount to lower ranks. Changing the logarithm's base would not change this normalized ratio, so shape is the useful tuning parameter.
+Persist queue order and the rotation receipt atomically so restart cannot undo or repeat the move. A long reply split across several Discord messages rotates once per native reply, not once per chunk. Proposed speech confirmation point: the first confirmed public chunk, since that is when the Kin first speaks. Recovered acknowledgments must recognize the same logical rotation. For `done.`, rotate when the native exchange is confirmed.
 
-The discount maximum is the tier width `U - L`. This keeps delays inside the configured bounds and avoids unrelated absolute discounts collapsing several leading ranks to zero. This interpretation and the example tier values are proposals for review.
+`initial_order` seeds a new database only and must list each roster ID exactly once. Restart restores the durable order, not the YAML seed. Roster additions/removals need explicit reconciliation; do not reset everyone else's queue position as a side effect.
 
-## Activity index
+A confirmed `done.` ends the current response cycle as well as yielding queue position. New room activity can later activate the Kin again. Queue position changes timing, not whether that new invitation exists; this is not a persistent opt-out or a promise that a quiet Kin is never prompted again.
 
-Use a weighted average of normalized conversational metrics, not a single last-spoken or last-prioritized timestamp. Higher scores mean greater priority.
+The weighted activity-index proposal is deferred. Do not implement metric collection, normalization, weights, direct-mention scoring, or automatic priority decay for this first pass.
 
-Proposed initial metrics are all reconstructible from durable messages, opportunities, and priority grants:
+## Three fuzzy logarithmic curves
 
-| Metric                             | Higher priority means                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------ |
-| Since last public reply            | Longer since this Kin spoke publicly.                                                      |
-| Recent public reply scarcity       | Fewer substantive replies within the configured window.                                    |
-| Since last opportunity             | Longer since this Kin received a generation opportunity.                                   |
-| Recent opportunity scarcity        | Fewer opportunities within the window, including controls and empty-context opportunities. |
-| Since last priority advantage      | Longer since this Kin actually used a discounted opportunity.                              |
-| Recent priority advantage scarcity | Less accumulated normalized timing advantage within the window.                            |
-| Pending direct mention             | Pending context explicitly mentions this Kin's Discord identity.                           |
+There are three independently configured curves: initial delivery, settlement, and reflection. They use the same queue position but can have different parameters. The previous tier-bound scheme is removed; there are no separate lower/upper response-delay ranges.
 
-Normalize every feature to `0..1`, with higher always meaning greater priority, then compute:
+For queue position `r` among all `N` roster entries, curve shape `s`, base delay `B`, maximum discount `D`, and fuzz magnitude `F`:
 
 ```text
-activityPriority = sum(weight * feature) / sum(weight)
+positionFraction = (ln(N / r) / ln(N)) ^ s
+discountSeconds = D * positionFraction
+delaySeconds = max(0, B - discountSeconds + uniform(-F, +F))
 ```
 
-Proposed normalization: elapsed-time features saturate at the configured window, never-served features start at 1, count/advantage scarcity uses inverse relative counts among the eligible cohort (all equal means equal scores), and a pending direct mention is 0 or 1. Use a stable alias tie-break so restarts are reproducible.
+For `N > 1`, the first position gets maximum nominal discount and the last gets none. With one Kin, use `positionFraction = 0`, preserving the no-relative-advantage convention. Shape must be positive. Increasing it concentrates discounts nearer the front; decreasing it spreads discounts farther down the queue.
 
-Counts refer to logical opportunities and native replies, not HTTP retries or Discord chunks. Record priority advantage only when an opportunity is actually attempted; a prepared timer cancelled by newer activity must not spend it. Reconciliation must not count the same attempt twice. Use normalized discount fraction rather than raw seconds so long tiers do not dominate the metric.
+Fuzz is additive in seconds, sampled once when arming an opportunity. Persist the sample and deadline. A duplicate event or restart must not redraw; a genuine new event that resets the initial countdown creates a new timer/sample. Fuzz may change the actual start order, which is intentional. There is no wait for another Kin to finish.
 
-Do not feed transport retry counts or private credentials into conversational priority. Metric choice, normalization, and initial weights above are implementation proposals; the agreed requirement is a configurable weighted score using the available relevant metrics.
+Start with the three curves close together. The YAML uses example bases of 10/12/14 seconds, identical 5-second maximum discounts, shape 1, and ±1 second fuzz. These are reviewable starting values, not finalized timings. Both curve parameters and fuzz are configurable separately per phase.
 
-Proposed timing: rank a snapshot of Kins eligible for the same room activation/tier, then persist each assigned rank and delay together. Rank updates affect subsequent opportunities, not already armed timers. This avoids callback order moving the goalposts. Neither ranking nor an API request reserves the room; different Kins may generate concurrently.
+Proposed queue-update handling: use the queue order at timer creation. Rotation affects newly created/reset timers, not timers already armed solely because a different Kin returned a private control. A public reply is itself new channel activity and therefore resets initial timers using the updated queue. This prevents one Kin's private `done.` from continually shifting an already running countdown.
+
+## Response timer anchors
+
+A new qualifying channel event resets the initial-delivery countdown; trailing messages are batched until that countdown expires. Other Kins' public replies are channel activity too. A Kin's own native reply is already known to it and does not create a new self-response cycle.
+
+If new activity arrives during an existing quiet wait, replace/coalesce that wait with the new initial-delivery cycle. If it arrives during generation, save it and track a newer activation; the older result must not cancel that newer work. Maintain at most one unresolved exchange per Kin.
+
+Later response delays start after the confirmed `next.` reply, with catch-up deliveries not spending timed follow-up opportunities. A normal public reply or `done.` ends that cycle; `next.` continues to the next delivery or remaining opportunity. Once public activity stops, outstanding cycles finish through speech, `done.`, or exhausted opportunities, unless separately enabled proactive activity restarts conversation.
+
+There is no maximum debounce wait in the agreed first pass: continuous public activity can keep resetting an initial countdown. Do not add a starvation cap or a room-wide conversation limit without a later decision.
 
 ## Shared proactive machinery
 
@@ -139,16 +142,17 @@ Proposed qualifying event: each newly persisted public message in the configured
 
 On recovery, never add pushback repeatedly for messages already observed. Define historical recovery handling explicitly in the implementation: the proposal is to apply each newly discovered message once using its original timestamp, then coalesce overdue initiation into at most one opportunity after recovery. No burst of missed proactive polls.
 
-Proposed lifecycle: sample a period when first enabling a Kin's proactive timer, and sample the next period after a proactive invitation completes. Ordinary reactive replies end their response cycle but do not reset the proactive deadline or erase accumulated pushbacks. If a proactive invitation becomes due while the same Kin is busy, defer/coalesce that invitation rather than issuing a concurrent request or accumulating missed polls. Reconcile an uncertain request before inviting that Kin again. Persist sampled periods, deadlines, and applied event identities so restart does not reroll them. This lifecycle/anchor is a proposal; fixed per-event pushback is agreed.
+Sample a period when first enabling a Kin's proactive timer, and sample the next period after a proactive invitation completes, as agreed. Ordinary reactive replies end their response cycle but do not reset the proactive deadline or erase accumulated pushbacks. If a proactive invitation becomes due while the same Kin is busy, defer/coalesce that invitation rather than issuing a concurrent request or accumulating missed polls. Reconcile an uncertain request before inviting that Kin again. Persist sampled periods, deadlines, and applied event identities so restart does not reroll them. The rearm anchor and fixed per-event pushback are agreed; detailed event eligibility, overdue arithmetic, and coalescing behavior above remain implementation proposals.
 
 ## Validation and reload
 
 - Require known configuration keys and roles; reject malformed/duplicate roster IDs.
 - Quote Discord IDs; do not parse snowflakes as JavaScript numbers.
-- Require two finite nonnegative bounds with lower ≤ upper for response tiers; proactive periods must be positive.
-- Require a finite positive curve shape, positive metric window, nonnegative weights with positive total weight, and nonnegative event pushback.
+- Require two finite positive proactive period bounds with lower ≤ upper.
+- Require finite nonnegative curve bases, maximum discounts, fuzz, and event pushback; each curve shape must be positive.
+- Require the initial queue seed to contain every roster ID exactly once.
 - Resolve credential environment references only for enabled/configured accounts and Kins as appropriate; never log their values.
 - Apply configuration at startup for the first pass. Define changes to persisted, unattempted timers explicitly; never mutate attempted payloads.
 - Preserve shared account limits regardless of priority or role.
 
-The design review still needs to approve the proposed timer anchors, metric details, and tier-bound interpretation before treating this as an executable schema.
+The main queue and response rules are agreed. The YAML names, example numerical values, rotation confirmation point, and fine-grained event/recovery mechanics are proposals for implementation review. This document does not itself implement the schema.

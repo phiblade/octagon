@@ -2,7 +2,7 @@
 
 Octagon is a planned multi-Kin Discord room system, starting from the [Kindroid Discord Native](https://github.com/phiblade/kindroid-discord-native) connector. **The code currently implements only the inherited single-Kin bridge.** Multi-Kin configuration, the new reply protocol, and priority response cycles and proactive roles are not implemented.
 
-Start with the [Octagon design discussion](docs/octagon-design.md) and [implementation/review plan](docs/octagon-implementation-plan.md). The first pass uses independent priority response cycles and shared proactive machinery for host/narrator roles, initially enabled only for the host. Kins do not wait for one another; random-only response mode is deferred. See the [YAML configuration proposal](docs/octagon-configuration.md) for configurable ranges in seconds, curve parameters, and activity weights.
+Start with the [Octagon design discussion](docs/octagon-design.md) and [implementation/review plan](docs/octagon-implementation-plan.md). The first pass uses independent queue-based response cycles and shared proactive machinery for host/narrator roles, initially enabled only for the host. Kins do not wait for one another; random-only response mode is deferred. See the [YAML configuration proposal](docs/octagon-configuration.md) for the persistent queue, three configurable fuzzy response curves, and proactive ranges in seconds. Public speech or `done.` moves a Kin to the bottom; metric-based priority is deferred.
 
 ## Inherited single-Kin bridge
 
