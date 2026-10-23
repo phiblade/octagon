@@ -174,7 +174,7 @@ test('host proactive sample, additive pushback and sampled response deadlines su
   f.store.begin('batches', b.id);
   f.store.observe(message('101', 'late', { timestamp: f.clock.now() }));
   f.store.confirmNative(b.id, { text: 'done.' });
-  assert.ok(f.store.cycle('host').proactiveDue > f.clock.now() + 50000);
+  assert.equal(f.store.cycle('host').proactiveDue, f.clock.now() + 32000);
   assert.equal(f.store.cycle('host').due, f.clock.now() + 5000);
 });
 test('in-flight operations reopen uncertain, payloads persist, ownership and old databases are guarded', (t) => {
@@ -223,4 +223,38 @@ test('transaction faults roll back before commit and preserve accepted state aft
   f.reopen();
   assert.equal(f.store.counts('host').cached, 1);
   assert.equal(f.store.cycle('host').revision, 1);
+});
+
+test('daily history quota is account-scoped, survives restart, and does not block normal sends', (t) => {
+  const f = fixture(t);
+  for (let i = 0; i < 600; i++) {
+    assert.equal(f.store.reserve('primary', true), null);
+    f.clock.advance(3000);
+  }
+  assert.equal(f.store.reserve('primary', true), 86400000);
+  f.reopen();
+  assert.equal(f.store.reserve('primary', true), 86400000);
+  assert.equal(f.store.reserve('primary', false), null);
+  assert.equal(f.store.reserve('other', true), null);
+});
+test('a second process cannot claim the active SQLite database', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const f = fixture(t);
+  const result = spawnSync(
+    process.execPath,
+    [
+      '-e',
+      `
+   const {DatabaseSync}=require('node:sqlite');
+   const db=new DatabaseSync(process.argv[1]);
+   db.exec('PRAGMA busy_timeout=50');
+   try {db.exec("INSERT INTO meta(id,data) VALUES('intruder','{}')");process.exit(3);}
+   catch(e){if(!/locked|busy/.test(e.message))throw e;}
+   db.close();
+ `,
+      f.path,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.equal(result.status, 0, result.stderr);
 });

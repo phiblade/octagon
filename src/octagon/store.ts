@@ -19,6 +19,11 @@ interface Message extends IncomingMessage {
   deleted: boolean;
   activated: boolean;
   activityAt: number;
+  knownTo: string | null;
+  authorActivation?: {
+    revision: number;
+    previous: Pick<Cycle, 'revision' | 'stage' | 'due'>;
+  };
 }
 interface Receipt {
   kin: string;
@@ -86,7 +91,12 @@ export class RoomStore {
     if (owners.has(this.path))
       throw new Error('Octagon database already has an owner');
     owners.add(this.path);
-    this.db = new DatabaseSync(path);
+    try {
+      this.db = new DatabaseSync(path);
+    } catch (error) {
+      owners.delete(this.path);
+      throw error;
+    }
     try {
       this.db.exec('PRAGMA busy_timeout=100; PRAGMA locking_mode=EXCLUSIVE;');
       const application = (
@@ -268,6 +278,7 @@ export class RoomStore {
       !Number.isFinite(event.timestamp) ||
       Math.abs(event.timestamp) > 8.64e15 ||
       !Number.isFinite(event.version ?? 0) ||
+      (event.version ?? 0) > 8.64e15 ||
       (event.version ?? 0) < 0 ||
       typeof event.content !== 'string' ||
       typeof event.speaker !== 'string'
@@ -285,10 +296,10 @@ export class RoomStore {
   private observeInside(
     event: IncomingMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
-    const room = this.room();
     const ownKin = Object.entries(this.config.kins).find(
       ([, k]) => k.discord_bot_id === event.authorId,
     )?.[0];
+    let knownTo: string | null = null;
     // Gateway acknowledgement can arrive before post() resolves.
     if (ownKin && event.nonce) {
       const chunk = this.all<Chunk>('chunks').find(
@@ -299,9 +310,12 @@ export class RoomStore {
         this.exchange(chunk.batch_id).bridge_id === ownKin &&
         chunk.attempts > 0 &&
         chunk.content === event.content
-      )
+      ) {
         this.confirmChunkInside(chunk.id, event.id);
+        knownTo = ownKin;
+      }
     }
+    const room = this.room();
     if (this.get('tombstones', event.id)) return 'duplicate';
     const existing = this.get<Message>('messages', event.id);
     if (existing) {
@@ -327,11 +341,10 @@ export class RoomStore {
     }
     if (room.boundary && BigInt(event.id) < BigInt(room.boundary))
       return 'ignored';
-    if (!room.boundary && !ownKin) {
+    if (!room.boundary) {
       room.boundary = event.id;
       this.put('meta', 'room', room);
     }
-    if (!room.boundary && ownKin && !event.nonce) return 'ignored';
     const message: Message = {
       ...event,
       version: event.version ?? 0,
@@ -344,6 +357,7 @@ export class RoomStore {
       deleted: false,
       activated: false,
       activityAt: room.recovering ? event.timestamp : this.now(),
+      knownTo,
     };
     this.put('messages', event.id, message);
     for (const kin of Object.keys(this.config.kins))
@@ -351,9 +365,9 @@ export class RoomStore {
         kin,
         message: event.id,
         version: message.version,
-        offset: kin === ownKin ? event.content.length : 0,
-        attempted: kin === ownKin,
-        delivered: kin === ownKin,
+        offset: kin === knownTo ? event.content.length : 0,
+        attempted: kin === knownTo,
+        delivered: kin === knownTo,
       });
     if (!room.recovering) this.activate(message);
     return 'created';
@@ -362,7 +376,12 @@ export class RoomStore {
     if (message.activated) return;
     for (const [kin, k] of Object.entries(this.config.kins)) {
       const c = this.cycle(kin);
-      if (message.authorId !== k.discord_bot_id) {
+      if (message.knownTo !== kin) {
+        if (message.authorId === k.discord_bot_id)
+          message.authorActivation = {
+            revision: c.revision + 1,
+            previous: { revision: c.revision, stage: c.stage, due: c.due },
+          };
         c.revision++;
         c.stage = 0;
         c.due = message.activityAt + this.delay(kin, 0);
@@ -371,7 +390,7 @@ export class RoomStore {
         const pushed =
           Math.max(c.proactiveDue, message.activityAt) +
           k.proactive.event_pushback_seconds * 1000;
-        c.pushbacks += pushed - c.proactiveDue;
+        c.pushbacks += k.proactive.event_pushback_seconds * 1000;
         c.proactiveDue = pushed;
       }
       this.put('cycles', kin, c);
@@ -586,9 +605,10 @@ export class RoomStore {
         this.put('receipts', key, r);
       }
       this.put('batches', id, op);
-      if (reply.text === 'done.' || reply.text === 'next.') {
-        if (reply.text === 'done.') this.rotate(op);
-        this.complete(op, reply.text === 'next.');
+      const control = reply.text.trim();
+      if (control === 'done.' || control === 'next.') {
+        if (control === 'done.') this.rotate(op);
+        this.complete(op, control === 'next.');
       } else {
         const allowed = new Set(
           this.all<Message>('messages').map((m) => m.authorId),
@@ -652,8 +672,33 @@ export class RoomStore {
     op.complete = true;
     this.put('batches', op.id, op);
   }
+  private acknowledgeOwnMessage(messageId: string, kin: string): void {
+    const message = this.get<Message>('messages', messageId);
+    if (!message || message.knownTo === kin) return;
+    if (message.authorId !== this.config.kins[kin].discord_bot_id)
+      throw new Error('Discord receipt belongs to a different author');
+    message.knownTo = kin;
+    const key = this.receiptId(kin, messageId),
+      receipt = this.get<Receipt>('receipts', key)!;
+    receipt.delivered = true;
+    receipt.attempted = true;
+    receipt.offset = message.versions[String(receipt.version)].content.length;
+    this.put('receipts', key, receipt);
+    const c = this.cycle(kin);
+    // An echo without a nonce may precede HTTP acknowledgement. Undo only
+    // that echo's activation; never overwrite a later human/peer activation.
+    if (message.authorActivation?.revision === c.revision) {
+      Object.assign(c, message.authorActivation.previous);
+      this.put('cycles', kin, c);
+    }
+    this.put('messages', messageId, message);
+  }
   private confirmChunkInside(id: string, messageId: string): void {
     const chunk = this.chunk(id);
+    this.acknowledgeOwnMessage(
+      messageId,
+      this.exchange(chunk.batch_id).bridge_id,
+    );
     if (chunk.state === 'confirmed') {
       if (chunk.discord_id !== messageId)
         throw new Error('Conflicting Discord receipt');
@@ -709,9 +754,13 @@ export class RoomStore {
           'SELECT at FROM requests WHERE account=? AND history=1 ORDER BY at',
         )
         .all(account) as { at: number }[];
-      if (recent.length >= 10) return recent[recent.length - 10].at + 30000;
-      if (history && daily.length >= 600)
-        return daily[daily.length - 600].at + 86400000;
+      const wait = Math.max(
+        recent.length >= 10 ? recent[recent.length - 10].at + 30000 : 0,
+        history && daily.length >= 600
+          ? daily[daily.length - 600].at + 86400000
+          : 0,
+      );
+      if (wait > now) return wait;
       this.db
         .prepare('INSERT INTO requests(account,at,history) VALUES(?,?,?)')
         .run(account, now, history ? 1 : 0);
