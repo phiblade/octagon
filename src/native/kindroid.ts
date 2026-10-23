@@ -34,7 +34,7 @@ export interface KindroidOptions {
 type HistoryMessage = {
   id: string;
   sender: string;
-  sender_type: string;
+  sender_type?: string;
   timestamp: number;
   message: string;
 };
@@ -59,7 +59,7 @@ export function parseHistory(value: unknown): HistoryPage {
       typeof m.id !== 'string' ||
       !m.id ||
       typeof m.sender !== 'string' ||
-      typeof m.sender_type !== 'string' ||
+      (m.sender_type !== undefined && typeof m.sender_type !== 'string') ||
       typeof m.message !== 'string' ||
       !Number.isFinite(m.timestamp)
     )
@@ -204,9 +204,12 @@ export class NativeKindroid implements KinTransport {
         if (cursor !== null && message.timestamp <= cursor)
           throw new Error('Kindroid history cursor did not advance');
         if (message.id === matched) continue;
+        // This request is scoped to ai_id (never group_id). Live single-Kin
+        // history uses the role "ai"; also accept the explicit Kin identifier.
+        const fromKin = message.sender === 'ai' || message.sender === kinId;
         if (matched) {
           // Only the immediately following reply, positively attributed to this Kin, is evidence.
-          if (message.sender !== kinId || message.message === batch.payload)
+          if (!fromKin || message.message === batch.payload)
             throw new PermanentFailure(
               'Kindroid history changed after the batch; manual reconciliation required',
             );
@@ -220,8 +223,7 @@ export class NativeKindroid implements KinTransport {
             result: { text: message.message, nativeId: message.id },
           };
         }
-        if (message.message === batch.payload && message.sender !== kinId)
-          matched = message.id;
+        if (message.message === batch.payload && !fromKin) matched = message.id;
       }
       if (page.messages.length) cursor = page.pagination.lastTimestamp;
       this.store.saveNativeRecovery(batch.id, cursor, matched);

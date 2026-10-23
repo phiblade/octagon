@@ -217,6 +217,26 @@ test('exact batch history match and adjacent Kin reply work across pages and res
   });
 });
 
+test('native recovery accepts role-based history without sender_type and still verifies the reply sender', async (t) => {
+  const f = fixture(t),
+    batch = f.batch();
+  const messages = [
+    historyMessage('u', 'user', batch.payload, 123),
+    historyMessage('a', 'ai', 'recovered reply', 124),
+  ];
+  for (const message of messages) delete message.sender_type;
+  const kin = new NativeKindroid(f.store, 'secret', {
+    now: () => 1000,
+    fetch: async () => page(messages),
+  });
+  assert.deepEqual(await kin.reconcile('kin', batch), {
+    status: 'found',
+    result: { text: 'recovered reply', nativeId: 'a' },
+  });
+  messages[1].sender = 'another-kin';
+  await assert.rejects(kin.reconcile('kin', batch), PermanentFailure);
+});
+
 test('absent or pending native response stays unknown; intervening user message blocks association', async (t) => {
   const f = fixture(t),
     batch = f.batch();
