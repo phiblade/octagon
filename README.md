@@ -1,8 +1,20 @@
 # Octagon
 
-Octagon is a planned multi-Kin Discord room system, starting from the [Kindroid Discord Native](https://github.com/phiblade/kindroid-discord-native) connector. **The code currently implements only the inherited single-Kin bridge.** Multi-Kin configuration, the new reply protocol, and priority response cycles and proactive roles are not implemented.
+Octagon brings several Kins into one Discord room, with shared durable history and independent response cycles. The **first offline implementation** now includes YAML configuration, SQLite delivery state, queue-based timing discounts, and proactive host/narrator machinery. Public speech or `done.` yields priority; `next.` retains it. Only the host is proactively enabled in the sample.
 
-Start with the [Octagon design discussion](docs/octagon-design.md) and [implementation/review plan](docs/octagon-implementation-plan.md). The first pass uses independent queue-based response cycles and shared proactive machinery for host/narrator roles, initially enabled only for the host. Kins do not wait for one another; random-only response mode is deferred. See the [YAML configuration proposal](docs/octagon-configuration.md) for the persistent queue, three configurable fuzzy response curves, and proactive ranges in seconds. Public speech or `done.` moves a Kin to the bottom; metric-based priority is deferred.
+Review the [implementation checkpoints](docs/octagon-implementation-plan.md), [design](docs/octagon-design.md), [configuration](docs/octagon-configuration.md), and [character instructions](docs/octagon-kin-instructions.md).
+
+Use Node 22.13 or newer to try it without credentials:
+
+```sh
+npm ci
+npm run test:octagon
+npm run simulate:octagon
+```
+
+The simulation uses fake APIs, a fake clock, and disposable SQLite state. It traces a three-Kin conversation, queue rotation, quiet follow-ups, and host initiation.
+
+**Live Octagon adapters and database migration are not implemented yet.** `npm start` still runs the inherited single-Kin bridge described below. Keep its existing protocol instructions until a deliberate cutover.
 
 ## Inherited single-Kin bridge
 

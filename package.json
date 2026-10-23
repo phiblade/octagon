@@ -17,7 +17,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "prepare": "node scripts/install-hooks.cjs",
-    "start:legacy": "npm run build && node dist/legacy-index.js"
+    "start:legacy": "npm run build && node dist/legacy-index.js",
+    "test:octagon": "npm run build && node --test test/octagon-*.test.cjs",
+    "simulate:octagon": "npm run build && node dist/octagon/simulate.js"
   },
   "keywords": [
     "discord",
