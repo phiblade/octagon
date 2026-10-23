@@ -21,6 +21,29 @@ test('YAML roster validates without reading secrets; credentials resolve separat
     'fake-bot',
   );
 });
+test('roles accept only exact scalar strings, never arrays or other YAML values', () => {
+  for (const role of ['host', 'narrator', 'participant']) {
+    const parsed = parseConfig(yaml.replace('role: host', 'role: ' + role));
+    assert.equal(parsed.kins.syzygy.role, role);
+  }
+  for (const value of [
+    '[host]',
+    '[narrator]',
+    '[participant]',
+    'null',
+    'false',
+    '17',
+    '{ name: host }',
+    'HOST',
+    '" host "',
+  ]) {
+    assert.throws(
+      () => parseConfig(yaml.replace('role: host', 'role: ' + value)),
+      /Unknown Kin role/,
+      value,
+    );
+  }
+});
 test('reject duplicate YAML keys, unknown settings, invalid ranges and unsafe identities', () => {
   assert.throws(
     () => parseConfig(yaml + '\nversion: 1'),

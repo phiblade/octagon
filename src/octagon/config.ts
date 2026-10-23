@@ -143,7 +143,10 @@ export function validateConfig(value: unknown): OctagonConfig {
         'discord_bot_token_env',
         'proactive',
       ]);
-      if (!['host', 'narrator', 'participant'].includes(String(row.role)))
+      if (
+        typeof row.role !== 'string' ||
+        !['host', 'narrator', 'participant'].includes(row.role)
+      )
         throw new Error('Unknown Kin role');
       const account = string(row.account, 'account');
       if (!Object.prototype.hasOwnProperty.call(accounts, account))
