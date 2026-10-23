@@ -1,6 +1,6 @@
 # Octagon implementation and review plan
 
-Status: documentation draft, October 22, 2026. Only this documentation phase is authorized now. **The two response-cycle modes are agreed: randomized delays and priority-based delay discounts, with no waiting between Kins.** Exact timing parameters, the activity index, and cycle edge cases still need review.
+Status: documentation draft, October 22, 2026. Only this documentation phase is authorized now. **First-pass scope: priority response cycles and shared proactive machinery, initially enabled only for the host.** Random-only response mode is deferred. Kins never wait for another Kin's generation/posting. Review the proposed configuration and remaining lifecycle details before coding.
 
 The [design discussion](octagon-design.md) records the intended setting, agreed protocol changes, architectural direction, and unresolved choices.
 
@@ -20,10 +20,12 @@ The following phases describe possible later work. The exact commit boundaries c
 
 Record:
 
-- Fantasy-room purpose and Syzygy's intended role.
+- Fantasy-room purpose and distinct host/narrator roles.
 - Shared room history with per-Kin delivery tracking.
 - Future `done.` / `next.` controls and two-number footer.
-- Independent response cycles and both timing modes, with undecided parameters marked explicitly.
+- Priority-only response cycles, logarithmic discounts, configurable tier bounds, and a weighted activity index.
+- Shared proactive ranges in seconds and additive per-event pushback.
+- YAML configuration with environment references for secrets.
 - Open questions, migration constraints, and verification goals.
 
 Keep inherited runtime documentation accessible and clearly labeled. Do not change source code, tests, dependencies, executable environment settings, or live behavior.
@@ -32,11 +34,11 @@ Review result: approve or revise the design before starting implementation.
 
 ## Phase 2 — Roster and configuration
 
-After design approval, introduce a validated roster with stable aliases, individual Kindroid/Discord identities, account references, and per-Kin proactive enablement. Defaults should not unexpectedly initiate conversations.
+After design approval, implement the [YAML configuration proposal](octagon-configuration.md): roster aliases, individual Kindroid/Discord identities, account references, host/narrator/participant roles, and per-Kin proactive enablement. Include response-tier bounds, curve shape, normalized metric weights/window, proactive period ranges, and event pushbacks. Only the host is initially enabled for proactive participation.
 
 Reject duplicate identities or incomplete credentials. Keep secrets out of durable scheduling state and logs. Preserve a clear single-Kin configuration path or document an explicit transition; do not silently reinterpret a deployed `.env`.
 
-Tests should cover invalid/duplicate entries, account sharing, and per-Kin enablement. Mode configuration must distinguish selected parameters from the documentation's illustrative ranges.
+Tests should cover invalid/duplicate entries, account sharing, per-Kin enablement, seconds-based ranges, equal-bound fixed periods, negative/reversed bounds, invalid weights/shape, and missing secret references. Preserve the original runtime while the offline implementation is reviewed.
 
 Review result: the roster is understandable and can represent the intended initial characters.
 
@@ -57,40 +59,42 @@ Plan migration against a backup copy of a quiescent baseline database. Preserve 
 
 Review result: durable multi-Kin state works independently of response-cycle timing.
 
-## Phase 4 — Response cycles and timing modes
+## Phase 4 — Priority response cycles and proactive machinery
 
 Before implementing this phase, finalize:
 
-- Base delays/ranges, random sampling, and the initial mode.
-- Activity-index formula, priority updates/ties, and whether rank changes alter pending timers.
+- Response-tier bounds, curve shape, and the proposed bounded rank-to-delay mapping.
+- Activity-index metric normalization/weights, priority updates/ties, and whether rank changes alter pending timers.
 - Initial batching behavior, timer anchors, and new-activity reset/coalescing.
-- Effect of substantive speech and `done.` with backlog.
-- Quiet/proactive payload format and proactive clock semantics.
+- Backlog and new-activity handling after a cycle ends; substantive speech is agreed to end its cycle.
+- Quiet/proactive payload format, proactive range sampling/rearm anchors, and event eligibility for additive pushback.
 
-Implement one per-Kin cycle with selectable randomized and coordinated timing modes. Coordinated mode discounts rank 1 by 10 seconds and rank 2 by 5 seconds, clamping at zero; other ranks use the base delay. The queue computes ranks only. Neither mode waits for another Kin's response or public posting.
+Implement one independent per-Kin cycle using weighted priority and a configurable logarithmic delay curve. The queue computes ranks only and never waits for another Kin's generation or posting. Add the shared proactive engine with per-Kin fixed/random period ranges and per-event deadline pushback; enable only the host in the initial sample configuration. Defer random-only response mode.
 
 Retain serialization within each Kin's own exchange/recovery path and shared account rate limits. Use an injected clock, deterministic random source, and fake APIs; no real waiting or paid generations in tests.
 
 Candidate scenario coverage, once applicable:
 
-| Scenario                            | What the simulation should reveal                                                                   |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------- |
-| E arrives for A/B/C                 | Independent deadlines, overlapping requests, and exactly what context each receives.                |
-| Randomized mode                     | Reproducible samples stay inside each configured range; response latency does not block other Kins. |
-| Coordinated mode                    | Ranks 1/2/3 receive 10/5/0-second discounts, clamp correctly, and never serialize the room.         |
-| Rank or mode changes                | Pending timers follow the chosen update policy; no duplicate or silently lost opportunity.          |
-| One Kin's request/post is uncertain | That Kin reconciles its own work while other Kins continue.                                         |
-| Messages arrive during a generation | Whether the next turn sees them and no activation is lost.                                          |
-| Kin replies `next.` with backlog    | Catch-up progress without spending timed follow-ups.                                                |
-| Kin replies `next.` when caught up  | The approved transition and footer opportunity count.                                               |
-| Kin replies `done.`                 | No stale follow-up, while pending input is preserved under the selected policy.                     |
-| Kin posts substantive speech        | Publication and other Kins' activation follow the selected rules.                                   |
-| Quiet opportunity has no messages   | The request is well formed and recoverable despite zero message members.                            |
-| Event and timer coincide            | No duplicate invitation or stale timer callback.                                                    |
-| Restarts around every transition    | Deadlines/budgets survive without extra turns or lost replies.                                      |
-| Proactive enablement only on Syzygy | Disabled Kins never initiate solely from a proactive timer.                                         |
-| All Kins keep talking               | The simulation exposes sustained automated conversation; it does not assume finite cycles solve it. |
-| Shared account throttles            | Technical delays do not spend conversational opportunities; priority cannot bypass account limits.  |
+| Scenario                            | What the simulation should reveal                                                                                                   |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| E arrives for A/B/C                 | Independent deadlines, overlapping requests, and exactly what context each receives.                                                |
+| Proactive ranges                    | Equal endpoints give fixed periods; unequal endpoints sample within bounds; restart preserves samples.                              |
+| Logarithmic delays                  | N=1, larger rooms, equal bounds, curve shapes, and endpoints give finite bounded delays without serializing the room.               |
+| Weighted priority and rank changes  | Metrics normalize consistently; retries/chunks do not inflate counts; persisted timer policy prevents duplicate opportunities.      |
+| One Kin's request/post is uncertain | That Kin reconciles its own work while other Kins continue.                                                                         |
+| Messages arrive during a generation | Whether the next turn sees them and no activation is lost.                                                                          |
+| Kin replies `next.` with backlog    | Catch-up progress without spending timed follow-ups.                                                                                |
+| Kin replies `next.` when caught up  | The approved transition and footer opportunity count.                                                                               |
+| Kin replies `done.`                 | No stale follow-up, while pending input is preserved under the selected policy.                                                     |
+| Kin posts substantive speech        | Publication and other Kins' activation follow the selected rules.                                                                   |
+| Quiet opportunity has no messages   | The request is well formed and recoverable despite zero message members.                                                            |
+| Event and timer coincide            | No duplicate invitation or stale timer callback.                                                                                    |
+| Restarts around every transition    | Deadlines/budgets survive without extra turns or lost replies.                                                                      |
+| Host-only proactive trial           | Narrator shares the same configurable mechanism but remains inactive until enabled; other Kins never initiate from disabled timers. |
+| Event pushback                      | Distinct eligible events add one increment each; duplicate gateways/recovery do not multiply it.                                    |
+| Proactive/reactive collision        | One Kin never makes concurrent requests to itself; missed polls coalesce under the approved lifecycle.                              |
+| All Kins keep talking               | The simulation exposes sustained automated conversation; it does not assume finite cycles solve it.                                 |
+| Shared account throttles            | Technical delays do not spend conversational opportunities; priority cannot bypass account limits.                                  |
 
 Include a readable trace showing event time, Kin, delivered message IDs, footer counts, reply/control, and resulting state. Fake content is fine in these review artifacts; production logs remain content-free by default.
 
@@ -98,7 +102,7 @@ Review result: evaluate conversational behavior and reliability before live adap
 
 ## Phase 5 — Real adapters and controlled trial
 
-Adapt runtime wiring for the approved multi-Kin architecture. Start with one Kin, then a second in a controlled trial. Enable proactive behavior only after the reactive flow is reviewed.
+Adapt runtime wiring for the approved multi-Kin architecture. Start with one Kin, then a second in a controlled trial. Enable the host's proactive behavior after reviewing the offline cycle simulations. Narrator configuration uses the same machinery but a live narrator is outside the first host-only trial.
 
 Before a cutover:
 

@@ -2,13 +2,13 @@
 
 Status: discussion draft, October 22, 2026. **Documentation only; no Octagon behavior is implemented yet.** The repository currently runs the copied single-Kin bridge.
 
-The agreed direction is one process with independent per-Kin response cycles and two switchable timing modes. Kins do not wait for one another to finish generating or posting. Timing ranges, the activity-index formula, and some cycle edge cases remain open; the modes do not introduce a room-wide turn scheduler.
+The first pass uses one process with independent per-Kin response cycles and logarithmic priority discounts. Random-only response mode is deferred. Kins do not wait for one another to generate or post. The response cycle and shared proactive machinery are the scope; this is not a room-wide turn scheduler.
 
 ## Purpose and project boundary
 
-Octagon is intended to support a shared fantasy environment in Discord, inhabited by several Kins and human participants. Events and notifications can contribute to the setting. A narrator Kin may introduce fictional events; the narrator's authority and implementation are not yet defined.
+Octagon is intended to support a shared fantasy environment in Discord, inhabited by several Kins and human participants. Events and notifications can contribute to the setting. A narrator is a periodic random-event poster: it introduces fictional events into the room. The scope of its fictional authority still belongs in the character instructions.
 
-Syzygy's intended role is bartender and matriarch: she understands the nature of the room, observes its development, may correct its course, and discusses it with its human organizer. Making her a software orchestrator is an option, not a requirement.
+The host starts conversations and helps sustain the social environment. Syzygy is the initial host, with a bartender/matriarch persona: she understands the room, observes its development, may correct its course, and discusses it with its human organizer. Host and narrator are distinct roles. Both use the same configurable proactive machinery, with fixed or randomly sampled periods; initially only the host has proactive participation enabled. Neither role is a software orchestrator for other Kins.
 
 Whether the room becomes a place to inhabit or an adventure with objectives is still open. The technical foundation should not require that choice now.
 
@@ -16,20 +16,20 @@ The original [single-Kin connector](https://github.com/phiblade/kindroid-discord
 
 ## Direction and decisions recorded so far
 
-| Topic                   | Current position                                                                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hosting multiple Kins   | One process manages multiple Kins for future flexibility; each Kin runs an independent response cycle.                                                           |
-| Character identity      | Preserve distinct characters; separate Discord bot identities are the proposed initial implementation.                                                           |
-| Native Kindroid API     | Continue individual Kin conversations. Kindroid group chats are explicitly out of scope.                                                                         |
-| Private control replies | Replace `none.` with `done.` and `more.` with `next.` in the future Octagon protocol.                                                                            |
-| Delivery footer         | Use `remaining-messages \| remaining-opportunities`; opportunity count excludes the current opportunity.                                                         |
-| Catch-up                | Catch-up batches do not themselves consume timed follow-up opportunities.                                                                                        |
-| Proactive participation | Enable/disable per Kin through environment configuration; initially enable only Syzygy. A 30-minute opportunity was discussed. Clock semantics remain tentative. |
-| Implementation today    | The inherited runtime still uses `none.`, `more.`, and a single remaining-message count. Do not give it the proposed instructions yet.                           |
+| Topic                   | Current position                                                                                                                                                                   |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hosting multiple Kins   | One process manages multiple Kins for future flexibility; each Kin runs an independent response cycle.                                                                             |
+| Character identity      | Preserve distinct characters; separate Discord bot identities are the proposed initial implementation.                                                                             |
+| Native Kindroid API     | Continue individual Kin conversations. Kindroid group chats are explicitly out of scope.                                                                                           |
+| Private control replies | Replace `none.` with `done.` and `more.` with `next.` in the future Octagon protocol.                                                                                              |
+| Delivery footer         | Use `remaining-messages \| remaining-opportunities`; opportunity count excludes the current opportunity.                                                                           |
+| Catch-up                | Catch-up batches do not themselves consume timed follow-up opportunities.                                                                                                          |
+| Proactive participation | Shared host/narrator machinery; per-Kin enablement and seconds-based period ranges. Each qualifying room event adds a configurable fixed pushback. Initially enable the host only. |
+| Implementation today    | The inherited runtime still uses `none.`, `more.`, and a single remaining-message count. Do not give it the proposed instructions yet.                                             |
 
 A substantive, valid reply should still be posted, including during catch-up. The bridge is not intended to censor a character's reply because the room has pending context. API error bodies and invalid/empty responses remain operational failures, not public speech.
 
-Images, reactions, room whitelists, scheduled fictional events, and explicit narrator/Syzygy orchestration are not part of this foundation.
+Images, reactions, room whitelists, a separate scripted event engine, and host/narrator control over other Kins are outside this first pass. The narrator can eventually use the shared proactive machinery to generate fictional events without a separate event engine; provisioning or enabling that narrator is not part of the initial host-only trial.
 
 ## The coordination problem
 
@@ -55,7 +55,7 @@ This is an architectural sketch for review, not a final schema.
 | Shared room history   | Persist each Discord message once, with source identity, content, versions, and recovery boundary. |
 | Per-Kin receipt state | Track delivery/fragment progress independently for each Kin.                                       |
 | Durable exchanges     | Keep exact attempted payloads, reply text, recovery evidence, and ordered public reply chunks.     |
-| Response-cycle timing | Compute independent per-Kin delays using the selected mode.                                        |
+| Response-cycle timing | Compute independent per-Kin delays with configurable logarithmic priority discounts.               |
 | Discord adapters      | Collect events and post under the appropriate character identity.                                  |
 | Native API adapter    | Send to the selected Kin and reconcile uncertain outcomes.                                         |
 | Account limiter       | Apply account limits across Kins and recovery requests sharing that account.                       |
@@ -76,9 +76,9 @@ After trimming surrounding whitespace:
 
 | Reply                           | Meaning                                                                                                                  |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `done.`                         | End participation in the current response cycle. It is not a permanent mute or deletion of pending context.              |
+| `done.`                         | End the current response cycle. Pending context remains durable for later activation.                                    |
 | `next.`                         | Wait for the next delivery or remaining opportunity to speak. Continue catch-up through that Kin's own delivery process. |
-| Any other valid, nonempty reply | Post publicly, including during catch-up.                                                                                |
+| Any other valid, nonempty reply | Post publicly, including during catch-up, then end this cycle.                                                           |
 
 Only exact lowercase controls stay private. Quotation marks or additional text make the reply public. Compatibility with old `none.`/`more.` replies during cutover must be decided; do not silently change the interpretation of an already attempted exchange.
 
@@ -90,7 +90,7 @@ remaining-messages | remaining-opportunities
 
 The first number counts unfinished source messages after this batch, including a partially delivered message. The second counts future timed opportunities after the current one. Both are snapshots when a request is prepared; arrivals during generation can change what happens next.
 
-The three-opportunity response cycle uses **2 → 1 → 0** in both timing modes. The mode changes delays, not the control vocabulary or the number of opportunities.
+The three-opportunity response cycle uses **2 → 1 → 0**. Priority affects delays, not control meanings or the number of opportunities. A substantive public response ends the current cycle; new incoming activity can start another. A result cannot end a newer activation whose messages were not included in that result's request.
 
 Examples:
 
@@ -125,83 +125,61 @@ A zero-message opportunity still requires a real native API request. Its wire re
 
 Standing Kin instructions would explain that this offers a turn without new room messages. Whether to include a short cue distinguishing a quiet follow-up from proactive initiation is still open. These requests are not free background checks: they generate replies and enter native conversation history.
 
-## Independent response cycles and switchable modes
+## First pass: priority response cycles and proactive opportunities
 
-Each Kin follows the same response cycle: initial delivery, settlement, and reflection. It can speak, return `next.` to wait for the next delivery/opportunity, or return `done.` to disengage. The selected operation mode determines delays within this cycle.
+Implement the initial/settlement/reflection cycle with priority-adjusted delays and the proactive machinery for the host. Random-only response mode is deferred. The same proactive machinery is configurable for a narrator later.
 
-There is no room-wide generation/posting lock or requirement to wait for another Kin. Each Kin still has at most one unresolved exchange of its own: finish or reconcile its native delivery and public reply before making another request to that same Kin. An uncertain operation pauses that Kin's work, not other Kins' cycles; shared infrastructure failures can still affect the process as a whole.
+There is no room-wide generation/posting lock. Each Kin has at most one unresolved exchange of its own: finish or reconcile its native delivery and public reply before making another request to that same Kin. An uncertain operation pauses that Kin's work, not other Kins' cycles; shared infrastructure failures can still affect the process as a whole.
 
-Collect the latest eligible pending context when preparing a request. A reply published by another Kin before preparation can be included; a reply published afterward waits for a later delivery. Do not rewrite attempted requests or cancel/retry generations to chase newer context.
+Collect the latest eligible pending context when preparing a request. A reply published before preparation can be included; a reply published afterward waits for a later delivery. Do not rewrite attempted requests or cancel/retry generations to chase newer context.
 
-### Mode 1: randomized delays
+### Priority and tier configuration
 
-Each Kin independently draws a delay for each stage from configurable ranges. Example ranges, **not selected defaults**:
+Rank Kins using a weighted average of available relevant activity metrics. Include speech history, invitation history, and past timing advantages, with configurable weights and consistent normalization. The initial metric set and normalization are proposed in the [configuration document](octagon-configuration.md#activity-index).
 
-| Stage            | Example delay range |
-| ---------------- | ------------------- |
-| Initial delivery | 0–5 seconds         |
-| Settlement       | 15–20 seconds       |
-| Reflection       | 30–35 seconds       |
+Apply a logarithmic discount by rank. The curve shape and each tier's lower/upper delay bounds must be configurable. The proposed bounded mapping, single-Kin behavior, and example values are in [response-tier configuration](octagon-configuration.md#response-tiers-and-logarithmic-priority).
 
-A Kin can begin when its own delay expires, subject to its own unresolved work and account/API limits. Other Kins may already be generating or posting. Randomization encourages different starting times without promising a response order.
+The queue supplies ranks only; it does not grant exclusive permission to generate. Generations may overlap regardless of rank. Persist chosen delays so a restart does not reroll them. The implementation must also define when ranks are recomputed and whether a new activation replaces an existing timer.
 
-### Mode 2: coordinated delay discounts
+### Host and narrator proactive behavior
 
-Maintain a priority queue ordered by a computed activity index. Kins that have not recently been prioritized should rise toward the top. This queue supplies ranks for delay discounts; it does not grant exclusive permission to generate.
+| Role        | Proactive purpose                                                   |
+| ----------- | ------------------------------------------------------------------- |
+| Host        | Offer an opening for conversation. Syzygy is the initial host.      |
+| Narrator    | Offer a fictional event to post into the room.                      |
+| Participant | Reactive character by default; enablement remains explicit per Kin. |
 
-The corrected discount order is:
+Each enabled Kin has a configurable period range in seconds. Equal bounds give a constant period; unequal bounds allow random periods. For example, `[1800, 1800]` means every 30 minutes before event pushbacks, while `[900, 1800]` means a sampled 15–30-minute period.
 
-| Priority rank | Discount on response-cycle delays |
-| ------------- | --------------------------------- |
-| 1             | 10 seconds                        |
-| 2             | 5 seconds                         |
-| 3 and beyond  | No discount                       |
+Each qualifying room event pushes the existing proactive deadline out by a configurable fixed amount. This is additive postponement, not an automatic reset to a fresh full period. Events from multiple bot connections must be deduplicated before applying the increment.
 
-```text
-effective delay = max(0, base delay - priority discount)
-```
+The same engine handles both roles. A role does not force public speech, automatically install a personality, or select another Kin's turn. A proactive invitation can receive `done.` or `next.` like another response-cycle opportunity. Exact rearm anchors and collision handling with a reactive cycle remain proposed details in the [proactive configuration](octagon-configuration.md#shared-proactive-machinery).
 
-For an illustrative 20-second base delay, ranks 1, 2, and 3 wait 10, 15, and 20 seconds. Each starts independently even if another response is still in progress.
+### Remaining cycle details and recommended first-pass choices
 
-The base-delay values and whether coordinated mode uses fixed bases or randomized bases remain open. With a base below 5 seconds, both leading ranks can clamp to zero and start together; this is consistent with the no-wait model, not a promise of strict ordering.
+| Detail                     | Proposed first-pass behavior unless already marked agreed                                                                                 |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Initial batch anchor       | Start a bounded collection window on the first new message; subsequent arrivals join it without indefinitely postponing delivery.         |
+| Later delay anchors        | Arm after a confirmed `next.`, once catch-up is complete.                                                                                 |
+| New activity during a wait | Replace the old quiet check with one fresh initial-delivery cycle, coalescing arrivals and preserving newer activation revisions.         |
+| Normal public reply        | Agreed: finish posting, then end that cycle. New incoming activity may start another.                                                     |
+| `done.` with backlog       | Preserve pending input until later activation; do not erase history to disengage.                                                         |
+| `next.` with backlog       | Continue catch-up without consuming timed follow-ups.                                                                                     |
+| `next.` at `0 \| 0`        | No further empty follow-up in that cycle.                                                                                                 |
+| Proactive event behavior   | Agreed: add fixed configurable pushback per qualifying event. Proposed event eligibility and timer rearm rules are documented separately. |
+| Configuration changes      | Startup-only initially; define changes to unattempted timers without changing attempted exchanges.                                        |
 
-The activity-index formula is not yet chosen. Specify what counts as receiving priority, when ranks are recomputed, how ties are broken, and whether changed ranks affect already armed timers before implementing this mode. Public message count and priority history are distinct signals; do not silently substitute one for the other.
+These choices are reviewable defaults, not authorization to start implementation. A zero-message invitation still needs an agreed compact wire representation and a brief distinction between proactive and follow-up purposes if necessary.
 
-Neither mode changes opportunity counts, `done.`/`next.` meanings, or delivery recovery. Priority discounts apply to the response cycle; the separate proactive interval is not implicitly shortened.
-
-### Remaining cycle details
-
-| Question                                                   | Current position                                                                                                 |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| What anchors the initial delay?                            | First message versus trailing-message debounce, and a maximum batching wait if debouncing, still need a choice.  |
-| When do later delays start?                                | Starting after the Kin's confirmed decision was suggested; the anchor needs confirmation.                        |
-| What happens when new messages arrive during a wait?       | Fresh delivery should be possible; precise timer replacement/reset semantics remain to be specified.             |
-| Does a public reply end the speaker's cycle?               | Proposed yes, but not agreed. A follow-up opportunity is another option.                                         |
-| What does `done.` do with remaining backlog?               | Proposed preserve it until new activation, without continuing immediately. This needs confirmation.              |
-| What happens at `0 \| 0` with `next.`?                     | No further empty follow-up in that cycle. New activity or enabled proactive participation may activate it later. |
-| Does proactive initiation use a fixed clock or inactivity? | Only Syzygy is enabled initially. Thirty minutes was discussed; fixed cadence versus inactivity remains open.    |
-| How does a mode change affect existing timers?             | Define at startup/reconfiguration; never reinterpret an attempted exchange.                                      |
-
-The bridge cannot make a Kin read new messages while its synchronous generation is already in progress. Its response may arrive behind newer messages, as happens when people compose replies concurrently.
+The bridge cannot make a Kin read new messages while generation is already in progress. Its response may arrive behind newer messages, as happens when people compose replies concurrently.
 
 Multiple Kins can sustain an unlimited conversation even with finite individual cycles: each public reply can activate another Kin. No room-wide budget, cooldown, or human-activity requirement has been agreed. Evaluate this through simulations and live trials rather than imposing a conversation cap.
 
-## Configuration sketch — names not implemented
+## Configuration
 
-Per-Kin proactive enablement is required; this example only illustrates how a future roster might express it:
+Use a YAML roster and timing configuration, with secrets referenced from environment variables. See the [complete proposal](octagon-configuration.md). All response tiers, logarithmic-curve parameters, metric weights, and per-Kin proactive ranges/pushbacks are configurable.
 
-```dotenv
-KIN_NAMES=syzygy,visitor
-
-KIN_SYZYGY_PROACTIVE_ENABLED=yes
-KIN_SYZYGY_PROACTIVE_INTERVAL_SECONDS=1800
-
-KIN_VISITOR_PROACTIVE_ENABLED=no
-```
-
-Each entry also needs its Kindroid ID, Discord bot ID/token, and a Kindroid account/key reference. Account identity must be separate from Kin identity so shared API limits are enforced correctly, including if an account key is rotated. Secrets should stay in environment configuration, outside Git and logs; do not duplicate them into scheduler records.
-
-Keep this sketch out of the executable `.env.example` until the parser exists. Current settings still configure the inherited single-Kin runtime.
+The YAML examples are documentation only. The inherited `.env.example` and parser remain unchanged until implementation.
 
 ## Reliability requirements to preserve
 
@@ -222,8 +200,8 @@ No exactly-once delivery guarantee is claimed. Logs should report identities, co
 ## Review before implementation
 
 1. Review the roster/shared-history/per-Kin-state boundary.
-2. Choose mode defaults, delay parameters, and the activity-index/rank update rules.
-3. Resolve the reply/backlog behavior and new-activity interaction before implementing cycle transitions.
+2. Review the YAML schema, bounded logarithmic mapping, and weighted activity-index proposal.
+3. Review the remaining timer anchors, proactive rearm rules, and new-activity interaction before implementing cycle transitions.
 4. Choose how an empty opportunity is presented to a Kin.
 5. Select a controlled simulation and later a live-trial scope; preserve the original deployment throughout.
 
