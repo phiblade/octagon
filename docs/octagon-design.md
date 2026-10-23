@@ -2,7 +2,7 @@
 
 Status: discussion draft, October 22, 2026. **Documentation only; no Octagon behavior is implemented yet.** The repository currently runs the copied single-Kin bridge.
 
-The user clarified that scheduling remains tentative. Examples below are options for discussion, not an approved scheduler specification. Agreement on the reply vocabulary and footer does not select the mechanism that grants turns or advances counters.
+The agreed direction is one process with independent per-Kin response cycles and two switchable timing modes. Kins do not wait for one another to finish generating or posting. Timing ranges, the activity-index formula, and some cycle edge cases remain open; the modes do not introduce a room-wide turn scheduler.
 
 ## Purpose and project boundary
 
@@ -18,7 +18,7 @@ The original [single-Kin connector](https://github.com/phiblade/kindroid-discord
 
 | Topic                   | Current position                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Hosting multiple Kins   | Preferred architectural direction: one bridge process can coordinate several Kins in the same Discord room. Exact coordination is undecided.                     |
+| Hosting multiple Kins   | One process manages multiple Kins for future flexibility; each Kin runs an independent response cycle.                                                           |
 | Character identity      | Preserve distinct characters; separate Discord bot identities are the proposed initial implementation.                                                           |
 | Native Kindroid API     | Continue individual Kin conversations. Kindroid group chats are explicitly out of scope.                                                                         |
 | Private control replies | Replace `none.` with `done.` and `more.` with `next.` in the future Octagon protocol.                                                                            |
@@ -35,7 +35,7 @@ Images, reactions, room whitelists, scheduled fictional events, and explicit nar
 
 With independent bridges, A, B, and C can all receive event E and generate before seeing each other's replies. Their later requests then contain different combinations of those replies. Each individual bridge may be delivering reliably while the room's conversation still feels disjointed.
 
-Consolidating the process gives us access to each Kin's pending context, active request, reply posting, and future opportunities in one place. It makes coordination possible; it does not, by itself, decide how much concurrency or turn-taking the room should have.
+Consolidating the process gives us access to each Kin's pending context, active request, reply posting, and future opportunities in one place. The initial approach varies response delays rather than serializing the room. Later starters may see earlier published replies, but overlapping generations are allowed and fresh context is not guaranteed for every response.
 
 There are three separate decisions:
 
@@ -43,22 +43,22 @@ There are three separate decisions:
 2. When the bridge invites that Kin to generate.
 3. What happens after the Kin replies, waits, or disengages.
 
-Delivery state must remain separate from conversational participation. Having pending messages must not automatically mean that a Kin gets an immediate API request under every future policy.
+Delivery state must remain separate from conversational participation. Pending context and the timing of an invitation are independent concerns.
 
 ## Proposed technical foundation
 
 This is an architectural sketch for review, not a final schema.
 
-| Component              | Responsibility                                                                                     |
-| ---------------------- | -------------------------------------------------------------------------------------------------- |
-| Kin roster             | Stable Kin aliases, Kindroid IDs, account references, Discord identities, and per-Kin settings.    |
-| Shared room history    | Persist each Discord message once, with source identity, content, versions, and recovery boundary. |
-| Per-Kin receipt state  | Track delivery/fragment progress independently for each Kin.                                       |
-| Durable exchanges      | Keep exact attempted payloads, reply text, recovery evidence, and ordered public reply chunks.     |
-| Coordination interface | Decide which work may start, while leaving the scheduling policy replaceable.                      |
-| Discord adapters       | Collect events and post under the appropriate character identity.                                  |
-| Native API adapter     | Send to the selected Kin and reconcile uncertain outcomes.                                         |
-| Account limiter        | Apply account limits across Kins and recovery requests sharing that account.                       |
+| Component             | Responsibility                                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------- |
+| Kin roster            | Stable Kin aliases, Kindroid IDs, account references, Discord identities, and per-Kin settings.    |
+| Shared room history   | Persist each Discord message once, with source identity, content, versions, and recovery boundary. |
+| Per-Kin receipt state | Track delivery/fragment progress independently for each Kin.                                       |
+| Durable exchanges     | Keep exact attempted payloads, reply text, recovery evidence, and ordered public reply chunks.     |
+| Response-cycle timing | Compute independent per-Kin delays using the selected mode.                                        |
+| Discord adapters      | Collect events and post under the appropriate character identity.                                  |
+| Native API adapter    | Send to the selected Kin and reconcile uncertain outcomes.                                         |
+| Account limiter       | Apply account limits across Kins and recovery requests sharing that account.                       |
 
 Most batching and recovery behavior should be adapted from the existing bridge. Ingestion continues during generation and network waits. SQLite remains the durable source of truth, with short transactions and no transaction held across a network call.
 
@@ -74,11 +74,11 @@ The recent-history cap cannot discard context still needed by any Kin, even if t
 
 After trimming surrounding whitespace:
 
-| Reply                           | Meaning                                                                                                                   |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `done.`                         | End participation in the current response cycle. It is not a permanent mute or deletion of pending context.               |
-| `next.`                         | Wait for the next delivery or remaining opportunity to speak. Continue catch-up when the eventual coordinator permits it. |
-| Any other valid, nonempty reply | Post publicly, including during catch-up.                                                                                 |
+| Reply                           | Meaning                                                                                                                  |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `done.`                         | End participation in the current response cycle. It is not a permanent mute or deletion of pending context.              |
+| `next.`                         | Wait for the next delivery or remaining opportunity to speak. Continue catch-up through that Kin's own delivery process. |
+| Any other valid, nonempty reply | Post publicly, including during catch-up.                                                                                |
 
 Only exact lowercase controls stay private. Quotation marks or additional text make the reply public. Compatibility with old `none.`/`more.` replies during cutover must be decided; do not silently change the interpretation of an already attempted exchange.
 
@@ -90,16 +90,16 @@ remaining-messages | remaining-opportunities
 
 The first number counts unfinished source messages after this batch, including a partially delivered message. The second counts future timed opportunities after the current one. Both are snapshots when a request is prepared; arrivals during generation can change what happens next.
 
-For the proposed three-opportunity sequence, the second count would be **2 → 1 → 0**. This is an agreed way to express that example, not approval of its scheduling policy or timing.
+The three-opportunity response cycle uses **2 → 1 → 0** in both timing modes. The mode changes delays, not the control vocabulary or the number of opportunities.
 
 Examples:
 
 - `23 | 2`: backlog remains; catch-up does not spend the two later timed opportunities.
 - `0 | 1`: caught up, with one future timed opportunity available if the Kin chooses `next.`.
 - `0 | 0`: caught up, with no more timed follow-ups in this cycle. `next.` does not create an endless empty-poll loop.
-- `23 | 0`: still eligible for catch-up under the eventual policy; zero timed opportunities does not mean the backlog was delivered.
+- `23 | 0`: catch-up remains; zero timed opportunities does not mean the backlog was delivered.
 
-New room activity can create a fresh cycle. Exactly which events do so, whether they reset an existing cycle, and when to deliver their context remain scheduling decisions.
+New room activity can create a fresh cycle. The exact reset/coalescing behavior when new activity overlaps an existing cycle remains to be specified.
 
 An illustrative delivery retains the compact transcript:
 
@@ -125,37 +125,66 @@ A zero-message opportunity still requires a real native API request. Its wire re
 
 Standing Kin instructions would explain that this offers a turn without new room messages. Whether to include a short cue distinguishing a quiet follow-up from proactive initiation is still open. These requests are not free background checks: they generate replies and enter native conversation history.
 
-## Scheduling ideas under discussion — not approved
+## Independent response cycles and switchable modes
 
-The human-conversation model separates reading, engagement, waiting for others, and initiative. It motivates the following candidate behavior:
+Each Kin follows the same response cycle: initial delivery, settlement, and reflection. It can speak, return `next.` to wait for the next delivery/opportunity, or return `done.` to disengage. The selected operation mode determines delays within this cycle.
 
-| Candidate stage      | Example delay                           | Purpose                                                            |
-| -------------------- | --------------------------------------- | ------------------------------------------------------------------ |
-| Initial delivery     | About 5 seconds                         | Batch trailing messages before inviting a response.                |
-| Settlement           | About 15 seconds                        | Let a Kin wait for other participants or another opportunity.      |
-| Reflection           | About 30 seconds                        | Offer a final chance to comment after a lull.                      |
-| Proactive initiation | About 30 minutes, Syzygy only initially | Offer a chance to begin a conversation without a new room message. |
+There is no room-wide generation/posting lock or requirement to wait for another Kin. Each Kin still has at most one unresolved exchange of its own: finish or reconcile its native delivery and public reply before making another request to that same Kin. An uncertain operation pauses that Kin's work, not other Kins' cycles; shared infrastructure failures can still affect the process as a whole.
 
-None of these durations, timer anchors, or turn-selection rules is finalized. In particular, these alternatives require review:
+Collect the latest eligible pending context when preparing a request. A reply published by another Kin before preparation can be included; a reply published afterward waits for a later delivery. Do not rewrite attempted requests or cancel/retry generations to chase newer context.
 
-| Question                                                   | Candidate, not a decision                                                                                                |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Can Kins generate concurrently?                            | Serialize one full generation-and-posting turn per room so later speakers see prior replies.                             |
-| Does an expired timer launch a request?                    | Make the Kin eligible for selection, not immediately active.                                                             |
-| How do eligible Kins take turns?                           | Use fair selection, without treating a fixed A/B/C rotation as a permanent product rule.                                 |
-| What starts the 5-second delay?                            | Debounce incoming activity, with a maximum batching wait to avoid starvation in a busy room. No maximum is selected yet. |
-| When do later delays start?                                | Start after the Kin's confirmed decision, since generation itself can take longer than a delay.                          |
-| What happens when new messages arrive during a wait?       | Supersede the quiet check with a fresh delivery; cancel stale timers.                                                    |
-| Does a public reply end the speaker's cycle?               | Proposed yes, but not agreed. A follow-up opportunity is another option.                                                 |
-| What does `done.` do with a remaining backlog?             | Proposed preserve it without further immediate delivery, until a new activation. This needs confirmation.                |
-| Does proactive initiation use a fixed clock or inactivity? | Thirty minutes of room inactivity was suggested; a fixed cadence is another option.                                      |
-| What if `next.` is returned at the final opportunity?      | No further empty follow-up in that cycle; new activity or enabled proactive participation may activate it later.         |
+### Mode 1: randomized delays
 
-If serialized turns are selected, the turn should cover publication of all reply chunks, not only native generation. Otherwise B might generate before A's reply is visible. A native delivery timeout introduces a choice about how much of the room to pause while recovering it; isolation per Kin versus pausing the room must be decided explicitly.
+Each Kin independently draws a delay for each stage from configurable ranges. Example ranges, **not selected defaults**:
 
-The bridge cannot make a Kin read new messages while a synchronous generation is already in progress. Ingestion can continue, but that response may still arrive behind a human's newer message. We do not propose cancelling generation and retrying it, because cancellation does not prove that the native request had no effect.
+| Stage            | Example delay range |
+| ---------------- | ------------------- |
+| Initial delivery | 0–5 seconds         |
+| Settlement       | 15–20 seconds       |
+| Reflection       | 30–35 seconds       |
 
-Multiple Kins can sustain an unlimited conversation even if each individual cycle has a finite number of opportunities: each public reply can activate another Kin. No room-wide budget, cooldown, or human-activity requirement has been agreed. This should be evaluated explicitly rather than described as solved by the three-stage example.
+A Kin can begin when its own delay expires, subject to its own unresolved work and account/API limits. Other Kins may already be generating or posting. Randomization encourages different starting times without promising a response order.
+
+### Mode 2: coordinated delay discounts
+
+Maintain a priority queue ordered by a computed activity index. Kins that have not recently been prioritized should rise toward the top. This queue supplies ranks for delay discounts; it does not grant exclusive permission to generate.
+
+The corrected discount order is:
+
+| Priority rank | Discount on response-cycle delays |
+| ------------- | --------------------------------- |
+| 1             | 10 seconds                        |
+| 2             | 5 seconds                         |
+| 3 and beyond  | No discount                       |
+
+```text
+effective delay = max(0, base delay - priority discount)
+```
+
+For an illustrative 20-second base delay, ranks 1, 2, and 3 wait 10, 15, and 20 seconds. Each starts independently even if another response is still in progress.
+
+The base-delay values and whether coordinated mode uses fixed bases or randomized bases remain open. With a base below 5 seconds, both leading ranks can clamp to zero and start together; this is consistent with the no-wait model, not a promise of strict ordering.
+
+The activity-index formula is not yet chosen. Specify what counts as receiving priority, when ranks are recomputed, how ties are broken, and whether changed ranks affect already armed timers before implementing this mode. Public message count and priority history are distinct signals; do not silently substitute one for the other.
+
+Neither mode changes opportunity counts, `done.`/`next.` meanings, or delivery recovery. Priority discounts apply to the response cycle; the separate proactive interval is not implicitly shortened.
+
+### Remaining cycle details
+
+| Question                                                   | Current position                                                                                                 |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| What anchors the initial delay?                            | First message versus trailing-message debounce, and a maximum batching wait if debouncing, still need a choice.  |
+| When do later delays start?                                | Starting after the Kin's confirmed decision was suggested; the anchor needs confirmation.                        |
+| What happens when new messages arrive during a wait?       | Fresh delivery should be possible; precise timer replacement/reset semantics remain to be specified.             |
+| Does a public reply end the speaker's cycle?               | Proposed yes, but not agreed. A follow-up opportunity is another option.                                         |
+| What does `done.` do with remaining backlog?               | Proposed preserve it until new activation, without continuing immediately. This needs confirmation.              |
+| What happens at `0 \| 0` with `next.`?                     | No further empty follow-up in that cycle. New activity or enabled proactive participation may activate it later. |
+| Does proactive initiation use a fixed clock or inactivity? | Only Syzygy is enabled initially. Thirty minutes was discussed; fixed cadence versus inactivity remains open.    |
+| How does a mode change affect existing timers?             | Define at startup/reconfiguration; never reinterpret an attempted exchange.                                      |
+
+The bridge cannot make a Kin read new messages while its synchronous generation is already in progress. Its response may arrive behind newer messages, as happens when people compose replies concurrently.
+
+Multiple Kins can sustain an unlimited conversation even with finite individual cycles: each public reply can activate another Kin. No room-wide budget, cooldown, or human-activity requirement has been agreed. Evaluate this through simulations and live trials rather than imposing a conversation cap.
 
 ## Configuration sketch — names not implemented
 
@@ -181,19 +210,19 @@ Keep this sketch out of the executable `.env.example` until the parser exists. C
 - Save substantive replies and stable chunks before posting; never regenerate because Discord posting failed.
 - Keep history recovery gated so a missing older page is not delivered after a newer message.
 - Do not let the result of a request prepared at event E cancel a newer activation caused by E+1. Correlate outcomes with the input/cycle revision they actually observed.
-- After scheduling is chosen, persist deadlines, opportunity budgets, and consumed-turn state. Restart must not grant extra opportunities, lose a `done.`, or replay every missed timer as a burst.
+- Persist selected delays/deadlines, opportunity budgets, and cycle state so restart does not redraw timing decisions. Restart must not grant extra opportunities, lose a `done.`, or replay every missed timer as a burst.
 - Treat technical retries and history reconciliation separately from conversational opportunities.
 - Deduplicate reconnect history, gateway events, and self-post acknowledgments.
 - Preserve pending edits/deletions according to existing policy; no automatic redelivery of already delivered edits.
 - Never alter personalities, rewind native chats, send test messages, or switch the live deployment as part of offline development.
-- Use one owning process for the room/Kins. A shared process scheduler is not protection against a second deployment using the same credentials.
+- Use one owning process for the room/Kins. A single-process design is not protection against a second deployment using the same credentials.
 
 No exactly-once delivery guarantee is claimed. Logs should report identities, counts, timing, and recovery state without exposing credentials or conversation bodies.
 
 ## Review before implementation
 
 1. Review the roster/shared-history/per-Kin-state boundary.
-2. Decide which coordination rules, if any, to prototype first. Scheduling is still open.
+2. Choose mode defaults, delay parameters, and the activity-index/rank update rules.
 3. Resolve the reply/backlog behavior and new-activity interaction before implementing cycle transitions.
 4. Choose how an empty opportunity is presented to a Kin.
 5. Select a controlled simulation and later a live-trial scope; preserve the original deployment throughout.

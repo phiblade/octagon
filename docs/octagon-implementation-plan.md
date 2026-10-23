@@ -1,6 +1,6 @@
 # Octagon implementation and review plan
 
-Status: documentation draft, October 22, 2026. Only this documentation phase is authorized now. **Scheduling behavior remains tentative.** Do not treat candidate delays, serialization, fairness, or cycle transitions as approved implementation requirements.
+Status: documentation draft, October 22, 2026. Only this documentation phase is authorized now. **The two response-cycle modes are agreed: randomized delays and priority-based delay discounts, with no waiting between Kins.** Exact timing parameters, the activity index, and cycle edge cases still need review.
 
 The [design discussion](octagon-design.md) records the intended setting, agreed protocol changes, architectural direction, and unresolved choices.
 
@@ -23,7 +23,7 @@ Record:
 - Fantasy-room purpose and Syzygy's intended role.
 - Shared room history with per-Kin delivery tracking.
 - Future `done.` / `next.` controls and two-number footer.
-- Candidate scheduling approaches, explicitly marked tentative.
+- Independent response cycles and both timing modes, with undecided parameters marked explicitly.
 - Open questions, migration constraints, and verification goals.
 
 Keep inherited runtime documentation accessible and clearly labeled. Do not change source code, tests, dependencies, executable environment settings, or live behavior.
@@ -36,7 +36,7 @@ After design approval, introduce a validated roster with stable aliases, individ
 
 Reject duplicate identities or incomplete credentials. Keep secrets out of durable scheduling state and logs. Preserve a clear single-Kin configuration path or document an explicit transition; do not silently reinterpret a deployed `.env`.
 
-Tests should cover invalid/duplicate entries, account sharing, and per-Kin enablement. No scheduling policy is implied by parsing a roster.
+Tests should cover invalid/duplicate entries, account sharing, and per-Kin enablement. Mode configuration must distinguish selected parameters from the documentation's illustrative ranges.
 
 Review result: the roster is understandable and can represent the intended initial characters.
 
@@ -55,26 +55,31 @@ Use disposable database fixtures and fake transports. Verify:
 
 Plan migration against a backup copy of a quiescent baseline database. Preserve IDs, boundaries, fragment offsets, completed work, and unresolved operations. Old attempted exchanges must retain old protocol semantics; a migration must not reinterpret a pending `none.` as new public speech. The active server database is never an implicit migration target.
 
-Review result: durable multi-Kin state works independently of the eventual scheduling policy.
+Review result: durable multi-Kin state works independently of response-cycle timing.
 
-## Phase 4 — Coordination experiment (requires a scheduling decision)
+## Phase 4 — Response cycles and timing modes
 
-Before implementing this phase, choose the first policy to test:
+Before implementing this phase, finalize:
 
-- Parallel versus serialized turns and the boundary of a turn.
-- Selection/fairness among eligible Kins.
-- Batching delay, maximum wait, timer anchors, and new-activity behavior.
-- Effect of `done.`, `next.`, and substantive speech on pending context and future opportunities.
+- Base delays/ranges, random sampling, and the initial mode.
+- Activity-index formula, priority updates/ties, and whether rank changes alter pending timers.
+- Initial batching behavior, timer anchors, and new-activity reset/coalescing.
+- Effect of substantive speech and `done.` with backlog.
 - Quiet/proactive payload format and proactive clock semantics.
-- Failure isolation when a previous request or post is uncertain.
 
-Implement only the approved policy behind a replaceable interface. Use an injected clock and fake APIs; no real waiting or paid generations in tests.
+Implement one per-Kin cycle with selectable randomized and coordinated timing modes. Coordinated mode discounts rank 1 by 10 seconds and rank 2 by 5 seconds, clamping at zero; other ranks use the base delay. The queue computes ranks only. Neither mode waits for another Kin's response or public posting.
+
+Retain serialization within each Kin's own exchange/recovery path and shared account rate limits. Use an injected clock, deterministic random source, and fake APIs; no real waiting or paid generations in tests.
 
 Candidate scenario coverage, once applicable:
 
 | Scenario                            | What the simulation should reveal                                                                   |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------- |
-| E arrives for A/B/C                 | Which Kin can generate, and exactly what context each receives.                                     |
+| E arrives for A/B/C                 | Independent deadlines, overlapping requests, and exactly what context each receives.                |
+| Randomized mode                     | Reproducible samples stay inside each configured range; response latency does not block other Kins. |
+| Coordinated mode                    | Ranks 1/2/3 receive 10/5/0-second discounts, clamp correctly, and never serialize the room.         |
+| Rank or mode changes                | Pending timers follow the chosen update policy; no duplicate or silently lost opportunity.          |
+| One Kin's request/post is uncertain | That Kin reconciles its own work while other Kins continue.                                         |
 | Messages arrive during a generation | Whether the next turn sees them and no activation is lost.                                          |
 | Kin replies `next.` with backlog    | Catch-up progress without spending timed follow-ups.                                                |
 | Kin replies `next.` when caught up  | The approved transition and footer opportunity count.                                               |
@@ -85,7 +90,7 @@ Candidate scenario coverage, once applicable:
 | Restarts around every transition    | Deadlines/budgets survive without extra turns or lost replies.                                      |
 | Proactive enablement only on Syzygy | Disabled Kins never initiate solely from a proactive timer.                                         |
 | All Kins keep talking               | The simulation exposes sustained automated conversation; it does not assume finite cycles solve it. |
-| Shared account throttles            | Technical delays do not spend conversational opportunities.                                         |
+| Shared account throttles            | Technical delays do not spend conversational opportunities; priority cannot bypass account limits.  |
 
 Include a readable trace showing event time, Kin, delivered message IDs, footer counts, reply/control, and resulting state. Fake content is fine in these review artifacts; production logs remain content-free by default.
 
@@ -110,4 +115,4 @@ The original single-Kin service remains separate. This phase requires explicit a
 
 Each implementation checkpoint should explain what changed, which tests ran, what remains undecided, and what has not been exercised live. The documentation checkpoint needs formatting/link checks only; it does not warrant new runtime tests.
 
-There is no commitment to a multi-Kin launch, narrator controller, new hosting setup, or scheduler policy in this documentation change.
+This documentation records the response-cycle direction; it does not authorize implementation, a multi-Kin launch, a narrator controller, or a hosting change.

@@ -1,8 +1,8 @@
 # Octagon
 
-Octagon is a planned multi-Kin Discord room system, starting from the [Kindroid Discord Native](https://github.com/phiblade/kindroid-discord-native) connector. **The code currently implements only the inherited single-Kin bridge.** Multi-Kin configuration, the new reply protocol, and scheduling are not implemented.
+Octagon is a planned multi-Kin Discord room system, starting from the [Kindroid Discord Native](https://github.com/phiblade/kindroid-discord-native) connector. **The code currently implements only the inherited single-Kin bridge.** Multi-Kin configuration, the new reply protocol, and response-cycle modes are not implemented.
 
-Start with the [Octagon design discussion](docs/octagon-design.md) and [implementation/review plan](docs/octagon-implementation-plan.md). Scheduling behavior is tentative; the examples in those documents are not an approved implementation specification.
+Start with the [Octagon design discussion](docs/octagon-design.md) and [implementation/review plan](docs/octagon-implementation-plan.md). The design uses independent response cycles with randomized delays or priority-based delay discounts; Kins do not wait for one another. Exact timing parameters and some cycle details remain open.
 
 ## Inherited single-Kin bridge
 
