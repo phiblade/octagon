@@ -21,6 +21,7 @@ export interface KindroidStore {
     matchedId: string | null,
   ): void;
 }
+
 export interface KindroidOptions {
   fetch?: typeof fetch;
   now?: () => number;
@@ -37,6 +38,7 @@ type HistoryMessage = {
   timestamp: number;
   message: string;
 };
+
 type HistoryPage = {
   messages: HistoryMessage[];
   pagination: { hasMore: boolean; lastTimestamp: number | null };
@@ -97,6 +99,7 @@ export class NativeKindroid implements KinTransport {
   ) {
     if (!apiKey.trim()) throw new Error('KINDROID_API_KEY is required');
   }
+
   private async request(
     path: string,
     body?: object,
@@ -146,6 +149,7 @@ export class NativeKindroid implements KinTransport {
     }
     return response;
   }
+
   async send(kinId: string, batch: Batch): Promise<NativeReply> {
     const response = await this.request(
       'send-message',
@@ -174,6 +178,7 @@ export class NativeKindroid implements KinTransport {
       );
     return { text };
   }
+
   async reconcile(
     kinId: string,
     batch: Batch,

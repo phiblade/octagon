@@ -23,6 +23,7 @@ const page = (messages, hasMore = false) =>
     messages,
     pagination: { hasMore, lastTimestamp: messages.at(-1)?.timestamp ?? null },
   });
+
 function wire(f, fetch, options = {}) {
   const apis = transports(f.c, f.clock);
   for (const [id, k] of Object.entries(f.c.kins))
@@ -33,6 +34,7 @@ function wire(f, fetch, options = {}) {
     });
   return apis;
 }
+
 function uncertain(f) {
   const op = ready(f);
   f.store.begin('batches', op.id);

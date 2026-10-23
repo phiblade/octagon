@@ -4,6 +4,7 @@ const { join } = require('node:path');
 const { parseConfig } = require('../../dist/octagon/config');
 const { RoomStore } = require('../../dist/octagon/store');
 const { FakeClock, FakeKin, FakeDiscord } = require('../../dist/native/fakes');
+
 function config(count = 3) {
   const c = parseConfig(readFileSync('octagon.example.yaml', 'utf8'));
   const template = structuredClone(c.kins.syzygy);
@@ -33,6 +34,7 @@ function config(count = 3) {
   c.delivery.retry_max_ms = 100;
   return c;
 }
+
 function fixture(t, c = config(), random = () => 0.5, fault) {
   const dir = mkdtempSync(join(tmpdir(), 'octagon-test-')),
     path = join(dir, 'room.sqlite'),
@@ -56,6 +58,7 @@ function fixture(t, c = config(), random = () => 0.5, fault) {
     },
   };
 }
+
 const message = (id = '100', content = 'Hello', extra = {}) => ({
   id,
   channelId: '800',
@@ -65,17 +68,20 @@ const message = (id = '100', content = 'Hello', extra = {}) => ({
   timestamp: 0,
   ...extra,
 });
+
 function ready(f, kin = 'host') {
   const due = f.store.nextDue(kin);
   if (due > f.clock.now()) f.clock.advance(due - f.clock.now());
   return f.store.prepare(kin);
 }
+
 function finish(f, kin, reply) {
   const b = ready(f, kin);
   f.store.begin('batches', b.id);
   f.store.confirmNative(b.id, { text: reply });
   return b;
 }
+
 function transports(c, clock) {
   let sequence = 100000n;
   return Object.fromEntries(
@@ -97,6 +103,7 @@ function transports(c, clock) {
     }),
   );
 }
+
 module.exports = { config, fixture, message, ready, finish, transports };
 
 function narratorConfig(enabled = true) {
@@ -110,4 +117,5 @@ function narratorConfig(enabled = true) {
   c.kins.narrator.proactive.enabled = enabled;
   return c;
 }
+
 module.exports.narratorConfig = narratorConfig;

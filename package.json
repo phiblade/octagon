@@ -8,14 +8,14 @@
     "dev": "ts-node-dev --respawn src/octagon/main.ts",
     "build": "tsc",
     "watch": "tsc -w",
-    "lint": "eslint \"src/**/*.ts\"",
-    "lint:fix": "eslint \"src/**/*.ts\" --fix",
+    "lint": "eslint src test scripts eslint.config.mjs",
+    "lint:fix": "npm run lint -- --fix",
     "test": "npm run build && node --test test/*.test.cjs",
     "test:native": "npm run build && node --test test/native.test.cjs test/ingestion.test.cjs test/transports.test.cjs test/presentation.test.cjs",
     "simulate:native": "npm run build && node dist/native/simulate.js",
     "ingest:native": "npm run build && node dist/native/ingest.js",
-    "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format": "npm run lint:fix && prettier --write .",
+    "format:check": "npm run lint && prettier --check .",
     "prepare": "node scripts/install-hooks.cjs",
     "start:legacy": "npm run build && node dist/legacy-index.js",
     "test:octagon": "npm run build && node --test test/octagon-*.test.cjs",
@@ -39,6 +39,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.19.0",
+    "@stylistic/eslint-plugin": "3.1.0",
     "@types/node": "^22.20.5",
     "@typescript-eslint/eslint-plugin": "^7.0.1",
     "@typescript-eslint/parser": "^7.0.1",
@@ -56,6 +57,10 @@
     "node": ">=22.13.0"
   },
   "lint-staged": {
-    "*": "prettier --write --ignore-unknown"
+    "*.{js,mjs,cjs,ts}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "!(*.js|*.mjs|*.cjs|*.ts)": "prettier --write --ignore-unknown"
   }
 }

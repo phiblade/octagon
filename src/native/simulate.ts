@@ -88,6 +88,7 @@ async function main(): Promise<void> {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
 main().catch((error) => {
   console.error(error);
   process.exitCode = 1;

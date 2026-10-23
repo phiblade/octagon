@@ -24,6 +24,7 @@ export interface DiscordPostingStore {
 /** Uses the client's rate limiter, but disables automatic 5xx/network retries in the runtime. */
 export class DiscordPosting implements DiscordTransport {
   private readonly config;
+
   constructor(
     private readonly store: DiscordPostingStore,
     private readonly bridgeId: string,
@@ -31,6 +32,7 @@ export class DiscordPosting implements DiscordTransport {
   ) {
     this.config = store.config(bridgeId);
   }
+
   private async channel(id: string) {
     if (id !== this.config.channelId)
       throw new PermanentFailure('Refusing to post outside the home room');
@@ -50,6 +52,7 @@ export class DiscordPosting implements DiscordTransport {
       throw new PermanentFailure('Home room is not a writable guild channel');
     return channel;
   }
+
   private remember(message: Message, chunk: Chunk): boolean {
     if (
       message.channelId !== this.config.channelId ||
@@ -61,6 +64,7 @@ export class DiscordPosting implements DiscordTransport {
     this.store.ingest(this.bridgeId, discordMessage(message));
     return true;
   }
+
   async post(channelId: string, chunk: Chunk): Promise<{ messageId: string }> {
     try {
       const channel = await this.channel(channelId);
@@ -100,6 +104,7 @@ export class DiscordPosting implements DiscordTransport {
       throw new Error('Discord post failed; outcome unknown');
     }
   }
+
   async reconcile(
     channelId: string,
     chunk: Chunk,

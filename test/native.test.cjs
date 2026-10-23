@@ -25,6 +25,7 @@ function config(overrides = {}) {
     ...overrides,
   };
 }
+
 function message(id, content = `message ${id}`, extra = {}) {
   return {
     id: String(id),
@@ -36,6 +37,7 @@ function message(id, content = `message ${id}`, extra = {}) {
     ...extra,
   };
 }
+
 function deferred() {
   let resolve;
   const promise = new Promise((r) => {
@@ -43,9 +45,11 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
 async function tick() {
   await new Promise((resolve) => setImmediate(resolve));
 }
+
 function fixture(t, overrides = {}, fault = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'native-bridge-'));
   const path = join(dir, 'bridge.sqlite');
@@ -99,6 +103,7 @@ function fixture(t, overrides = {}, fault = () => {}) {
   });
   return f;
 }
+
 const { entries } = require('./helpers/transcript.cjs');
 
 test('native config validates IDs, budgets, retry limits and defaults', () => {

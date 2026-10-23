@@ -49,12 +49,14 @@ export class DeliveryLoop {
   start(): void {
     this.wake();
   }
+
   ingest(event: IncomingMessage): ReturnType<BridgeStore['ingest']> {
     if (this.stopped) throw new Error('Delivery loop is stopped');
     const result = this.store.ingest(this.bridgeId, event);
     if (result !== 'ignored') this.wake();
     return result;
   }
+
   wake(): void {
     if (this.stopped || this.fatal) return;
     this.dirty = true;
@@ -80,11 +82,13 @@ export class DeliveryLoop {
         if (this.dirty && !this.stopped && !this.fatal) this.wake();
       });
   }
+
   /** Wait until the loop is idle or waiting on its clock; useful in simulations. */
   async settled(): Promise<void> {
     while (this.running) await this.running;
     if (this.fatal) throw this.fatal;
   }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancelTimer?.();
@@ -101,12 +105,14 @@ export class DeliveryLoop {
       () => this.wake(),
     );
   }
+
   private delay(attempt: number): number {
     return Math.min(
       this.config.retryMaxMs,
       this.config.retryBaseMs * 2 ** Math.min(30, Math.max(0, attempt - 1)),
     );
   }
+
   private validReply(reply: NativeReply): void {
     if (
       typeof reply.text !== 'string' ||
@@ -116,6 +122,7 @@ export class DeliveryLoop {
       throw new Error('Native response was empty or an API error marker');
     }
   }
+
   private failed(
     kind: 'batch' | 'chunk',
     operation: Batch | Chunk,

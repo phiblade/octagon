@@ -37,6 +37,7 @@ async function main(): Promise<void> {
     throw error;
   }
 }
+
 void main().catch((error) => {
   console.error(error);
   process.exitCode = 1;

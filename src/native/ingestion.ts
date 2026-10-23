@@ -12,6 +12,7 @@ export class HomeRoomIngestion {
   private requested = false;
   private running?: Promise<void>;
   private readonly config;
+
   constructor(
     private readonly store: BridgeStore,
     private readonly id: string,
@@ -25,12 +26,14 @@ export class HomeRoomIngestion {
     this.config = store.config(id);
     store.setRecovering(id); // Install before starting a delivery loop or logging in.
   }
+
   private counts(): Record<string, number> {
     return {
       cached: this.store.messages(this.id).length,
       pending: this.store.pending(this.id).length,
     };
   }
+
   create(message: IncomingMessage): void {
     const result = this.store.ingest(this.id, message);
     if (result !== 'ignored') {
@@ -38,6 +41,7 @@ export class HomeRoomIngestion {
       this.wake();
     }
   }
+
   edit(message: IncomingMessage): void {
     if (!this.store.bridge(this.id).boundary) return;
     const result = this.store.ingest(this.id, message);
@@ -51,6 +55,7 @@ export class HomeRoomIngestion {
     this.log(event, this.counts());
     this.wake();
   }
+
   delete(channelId: string, ids: string[]): void {
     if (channelId !== this.config.channelId) return;
     const boundary = this.store.bridge(this.id).boundary;
@@ -63,11 +68,13 @@ export class HomeRoomIngestion {
     if (eligible.length)
       this.log('deleted', { messages: eligible.length, ...this.counts() });
   }
+
   disconnect(): void {
     this.online = false;
     this.epoch++;
     this.store.setRecovering(this.id);
   }
+
   ready(): Promise<void> {
     this.online = true;
     this.requested = true;
@@ -91,10 +98,12 @@ export class HomeRoomIngestion {
         return this.ready();
     });
   }
+
   async stop(): Promise<void> {
     this.disconnect();
     await this.running?.catch(() => {});
   }
+
   private async recover(): Promise<void> {
     while (this.online) {
       this.requested = false;

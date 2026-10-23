@@ -2,21 +2,27 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const discord = require('discord.js');
 const clients = [];
+
 class FakeClient {
   constructor() {
     this.user = { id: 'bot', username: 'testbot' };
     this.handlers = {};
     clients.push(this);
   }
+
   once() {}
+
   on(event, handler) {
     this.handlers[event] = handler;
   }
+
   async login() {}
 }
+
 class FakeDMChannel {
   async sendTyping() {}
 }
+
 require.cache[require.resolve('discord.js')].exports = {
   ...discord,
   Client: FakeClient,

@@ -14,6 +14,7 @@ import {
 } from './types';
 
 type FaultHook = (point: string) => void;
+
 const openStores = new Set<string>();
 
 /** One owner per database in this process. Cross-process isolation is a deployment constraint. */
@@ -22,13 +23,17 @@ export class BridgeStore {
   private readonly key: string;
   private readonly presentation = new Map<string, Presentation>();
   private readonly roomLabels = new Map<string, string>();
+
   configurePresentation(id: string, options: Presentation): void {
     this.presentation.set(id, { ...options });
   }
+
   setRoomLabel(id: string, label: string): void {
     this.roomLabels.set(id, label);
   }
+
   private readonly workers = new Set<string>();
+
   constructor(
     path: string,
     private readonly fault: FaultHook = () => {},
@@ -142,12 +147,15 @@ export class BridgeStore {
   private one<T>(sql: string, ...params: SQLInputValue[]): T | undefined {
     return this.db.prepare(sql).get(...params) as T | undefined;
   }
+
   private all<T>(sql: string, ...params: SQLInputValue[]): T[] {
     return this.db.prepare(sql).all(...params) as T[];
   }
+
   private run(sql: string, ...params: SQLInputValue[]): void {
     this.db.prepare(sql).run(...params);
   }
+
   private transaction<T>(name: string, action: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     let result: T;
@@ -218,12 +226,14 @@ export class BridgeStore {
     if (!row) throw new Error('Unknown bridge');
     return JSON.parse(row.config) as BridgeConfig;
   }
+
   claimWorker(id: string): () => void {
     if (this.workers.has(id))
       throw new Error('Delivery loop already exists for this kin');
     this.workers.add(id);
     return () => this.workers.delete(id);
   }
+
   bridge(id: string): {
     boundary: string | null;
     recovery_cursor: string | null;
@@ -240,12 +250,14 @@ export class BridgeStore {
     if (!row) throw new Error('Unknown bridge');
     return row;
   }
+
   messages(id: string): StoredMessage[] {
     return this.all(
       'SELECT * FROM messages WHERE bridge_id=? ORDER BY length(id),id',
       id,
     );
   }
+
   pending(id: string): StoredMessage[] {
     return this.messages(id).filter(
       (m) =>
@@ -258,18 +270,21 @@ export class BridgeStore {
           )),
     );
   }
+
   batches(id: string): Batch[] {
     return this.all(
       'SELECT * FROM batches WHERE bridge_id=? ORDER BY rowid',
       id,
     );
   }
+
   chunks(batch: string): Chunk[] {
     return this.all(
       'SELECT * FROM chunks WHERE batch_id=? ORDER BY position',
       batch,
     );
   }
+
   members(batch: string): {
     message_id: string;
     version: number;
@@ -288,6 +303,7 @@ export class BridgeStore {
   ): 'ignored' | 'duplicate' | 'saved' | 'deferred_edit' {
     return this.transaction('ingest', () => this.saveMessage(id, event));
   }
+
   private saveMessage(
     id: string,
     event: IncomingMessage,
@@ -395,6 +411,7 @@ export class BridgeStore {
       this.run('UPDATE bridges SET recovering=1 WHERE id=?', id),
     );
   }
+
   /** The adapter must supply completed chronological pages; live events never advance this cursor. */
   recoverPage(
     id: string,
@@ -458,6 +475,7 @@ export class BridgeStore {
       return 0;
     });
   }
+
   deferApiUntil(until: number): void {
     this.transaction('apiCooldown', () =>
       this.run(
@@ -466,6 +484,7 @@ export class BridgeStore {
       ),
     );
   }
+
   nativeRecovery(batchId: string): {
     cursor: number | null;
     matched_id: string | null;
@@ -477,6 +496,7 @@ export class BridgeStore {
       ) ?? { cursor: null, matched_id: null }
     );
   }
+
   saveNativeRecovery(
     batchId: string,
     cursor: number | null,
@@ -491,6 +511,7 @@ export class BridgeStore {
       ),
     );
   }
+
   discordReceipt(nonce: string): string | undefined {
     return this.one<{ message_id: string }>(
       'SELECT message_id FROM discord_receipts WHERE nonce=?',
@@ -505,6 +526,7 @@ export class BridgeStore {
       messageId,
     );
   }
+
   observeDeletion(id: string, messageIds: string[]): void {
     this.transaction('deletion', () => {
       const boundary = this.bridge(id).boundary;
@@ -521,6 +543,7 @@ export class BridgeStore {
       }
     });
   }
+
   /** Descending scan pages are durable, but never advance the completed cursor. */
   stageRecovery(id: string, events: IncomingMessage[]): void {
     this.transaction('stageRecovery', () => {
@@ -529,6 +552,7 @@ export class BridgeStore {
       for (const event of events) this.saveMessage(id, event);
     });
   }
+
   completeRecovery(id: string, cursor: string | null): void {
     this.transaction('completeRecovery', () => {
       const bridge = this.bridge(id);
@@ -557,6 +581,7 @@ export class BridgeStore {
       id,
     );
   }
+
   nextChunk(id: string): Chunk | undefined {
     return this.one(
       `SELECT c.* FROM chunks c JOIN batches b ON b.id=c.batch_id
@@ -564,6 +589,7 @@ export class BridgeStore {
       id,
     );
   }
+
   prepare(id: string, now: number): Batch | undefined {
     return this.transaction('prepare', () => {
       const existing = this.activeBatch(id);
@@ -602,6 +628,7 @@ export class BridgeStore {
       return this.activeBatch(id);
     });
   }
+
   beginBatch(batch: Batch): Batch {
     this.transaction('beginBatch', () => {
       this.run(
@@ -617,6 +644,7 @@ export class BridgeStore {
     });
     return this.one<Batch>('SELECT * FROM batches WHERE id=?', batch.id)!;
   }
+
   finishBatch(batch: Batch, reply: NativeReply): void {
     if (!reply.text.trim() || /^\s*<<(HTTP_)?ERROR>>/.test(reply.text))
       throw new Error('Native reply is empty or an error marker');
@@ -676,6 +704,7 @@ export class BridgeStore {
       });
     });
   }
+
   beginChunk(chunk: Chunk): Chunk {
     this.transaction('beginChunk', () =>
       this.run(
@@ -685,6 +714,7 @@ export class BridgeStore {
     );
     return this.one<Chunk>('SELECT * FROM chunks WHERE id=?', chunk.id)!;
   }
+
   finishChunk(chunk: Chunk, discordId: string): void {
     this.transaction('finishChunk', () => {
       this.run(
@@ -765,6 +795,7 @@ export class BridgeStore {
       return removed.length;
     });
   }
+
   close(): void {
     if (this.workers.size)
       throw new Error('Stop delivery loops before closing the store');

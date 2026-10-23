@@ -9,6 +9,7 @@ const {
   transports,
 } = require('./helpers/octagon.cjs');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
 function scenario(t, c = config(), fault) {
   const cleanup = [];
   const f = fixture({ after: (fn) => cleanup.push(fn) }, c, () => 0.5, fault);
@@ -43,6 +44,7 @@ function scenario(t, c = config(), fault) {
     },
   };
 }
+
 test('separate Kins overlap, each Kin stays serialized, and a late result cannot dismiss newer messages', async (t) => {
   const s = scenario(t);
   let release;

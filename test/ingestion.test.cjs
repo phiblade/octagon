@@ -28,6 +28,7 @@ const msg = (id, extra = {}) => ({
   timestamp: Number(id),
   ...extra,
 });
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'intake-'));
   const path = join(dir, 'db.sqlite');
@@ -63,6 +64,7 @@ function fixture(t) {
     },
   };
 }
+
 function gate() {
   let resolve;
   const promise = new Promise((r) => {

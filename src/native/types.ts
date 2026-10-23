@@ -36,6 +36,7 @@ export interface StoredMessage {
 
 export type OperationState =
   'prepared' | 'in_flight' | 'uncertain' | 'confirmed' | 'blocked';
+
 export interface Batch {
   id: string;
   bridge_id: string;
@@ -49,6 +50,7 @@ export interface Batch {
   native_id: string | null;
   created_at: number;
 }
+
 export interface Chunk {
   id: string;
   batch_id: string;
@@ -63,23 +65,28 @@ export interface Chunk {
   error: string | null;
   discord_id: string | null;
 }
+
 export interface BatchMember {
   messageId: string;
   version: number;
   start: number;
   end: number;
 }
+
 export interface NativeReply {
   text: string;
   nativeId?: string;
 }
+
 // A missing history match is deliberately NOT evidence that sending is safe.
 export type Reconciliation<T> =
   { status: 'found'; result: T } | { status: 'unknown' };
+
 export interface KinTransport {
   send(kinId: string, batch: Batch): Promise<NativeReply>;
   reconcile(kinId: string, batch: Batch): Promise<Reconciliation<NativeReply>>;
 }
+
 export interface DiscordTransport {
   post(channelId: string, chunk: Chunk): Promise<{ messageId: string }>;
   reconcile(
@@ -87,10 +94,12 @@ export interface DiscordTransport {
     chunk: Chunk,
   ): Promise<Reconciliation<{ messageId: string }>>;
 }
+
 export interface Clock {
   now(): number;
   schedule(delayMs: number, callback: () => void): () => void;
 }
+
 // Only transports that can prove rejection should use RejectedRequest.
 export class RejectedRequest extends Error {
   constructor(
@@ -100,6 +109,7 @@ export class RejectedRequest extends Error {
     super(message);
   }
 }
+
 export class PermanentFailure extends Error {}
 
 /** Local rate/catch-up scheduling; no remote outcome inference. */

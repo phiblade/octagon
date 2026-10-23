@@ -19,7 +19,7 @@ The real-adapter follow-up is split into three reviewable checkpoints:
 2. **Kindroid delivery and recovery** — `f5a45a4`: per-Kin native IDs/credentials, shared account quotas and cooldowns, exactly one reservation for the first HTTP request, separately accounted history pages, and persisted reconciliation cursors.
 3. **Local runner and operational docs** — this checkpoint: YAML/dotenv loading, credential preflight, `npm start`, startup deadlines, graceful/forced shutdown, mock end-to-end recovery tests, and the local trial guide.
 
-The previous documentation commits record the design discussion. Review the implementation commits individually, or compare the feature branch to `main`. Prettier runs before each commit through both an explicit format pass and the installed hook.
+The previous documentation commits record the design discussion. Review the implementation commits individually, or compare the feature branch to `main`. Formatting applies ESLint spacing fixes before Prettier, both through `npm run format` and the installed commit hook. `npm run format:check` verifies both tools agree.
 
 ## Reproduce locally
 

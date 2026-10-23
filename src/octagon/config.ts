@@ -2,13 +2,16 @@ import { parseDocument } from 'yaml';
 import { Presentation, defaultPresentation } from '../native/presentation';
 
 export const phases = ['initial', 'settlement', 'reflection'] as const;
+
 export type Phase = (typeof phases)[number];
+
 export interface Curve {
   base_seconds: number;
   max_discount_seconds: number;
   shape: number;
   fuzz_seconds: number;
 }
+
 export interface KinConfig {
   role: 'host' | 'narrator' | 'participant';
   kindroid_id: string;
@@ -21,6 +24,7 @@ export interface KinConfig {
     event_pushback_seconds: number;
   };
 }
+
 export interface OctagonConfig {
   version: 1;
   room: { discord_channel_id: string };
@@ -44,7 +48,9 @@ export interface OctagonConfig {
     max_reconcile_checks: number;
   };
 }
+
 type MapValue = Record<string, unknown>;
+
 function object(value: unknown, path: string, keys?: string[]): MapValue {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error(`${path} must be a mapping`);
@@ -53,11 +59,13 @@ function object(value: unknown, path: string, keys?: string[]): MapValue {
     throw new Error(`${path} contains an unknown setting`);
   return result;
 }
+
 function string(value: unknown, path: string): string {
   if (typeof value !== 'string' || !value.trim())
     throw new Error(`${path} must be a nonempty string`);
   return value;
 }
+
 function number(value: unknown, path: string, min = 0, max = 86400): number {
   if (
     typeof value !== 'number' ||
@@ -68,6 +76,7 @@ function number(value: unknown, path: string, min = 0, max = 86400): number {
     throw new Error(`${path} must be a finite number from ${min} to ${max}`);
   return value;
 }
+
 function integer(
   value: unknown,
   path: string,
@@ -79,17 +88,20 @@ function integer(
     throw new Error(`${path} must be an integer`);
   return result;
 }
+
 function boolean(value: unknown, path: string): boolean {
   if (typeof value !== 'boolean')
     throw new Error(`${path} must be true or false`);
   return value;
 }
+
 function id(value: unknown, path: string): string {
   const result = string(value, path);
   if (!/^[1-9]\d{0,19}$/.test(result))
     throw new Error(`${path} must be a quoted numeric Discord ID`);
   return result;
 }
+
 function alias(value: string): void {
   if (
     !/^[a-z][a-z0-9_]*$/.test(value) ||
@@ -97,12 +109,14 @@ function alias(value: string): void {
   )
     throw new Error('Roster/account aliases must be lowercase identifiers');
 }
+
 function envName(value: unknown, path: string): string {
   const result = string(value, path);
   if (!/^[A-Z][A-Z0-9_]*$/.test(result))
     throw new Error(`${path} must name an environment variable`);
   return result;
 }
+
 export function parseConfig(source: string): OctagonConfig {
   const doc = parseDocument(source, { uniqueKeys: true });
   // Do not include YAML snippets in diagnostics: a mistaken config may contain secrets.
@@ -116,6 +130,7 @@ export function parseConfig(source: string): OctagonConfig {
   }
   return validateConfig(value);
 }
+
 export function validateConfig(value: unknown): OctagonConfig {
   const root = object(value, 'config', [
     'version',
@@ -309,6 +324,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     },
   };
 }
+
 /** Resolve only when checking/running live configuration. Never log the returned values. */
 export function resolveCredentials(
   config: OctagonConfig,

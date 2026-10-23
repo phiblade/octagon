@@ -127,6 +127,7 @@ export async function simulate(
     rmSync(folder, { recursive: true, force: true });
   }
 }
+
 if (require.main === module)
   simulate().catch((error) => {
     console.error(error);

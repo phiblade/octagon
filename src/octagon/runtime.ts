@@ -18,6 +18,7 @@ export interface Transports {
   /** Reconnect/permission checks wake the room when this Kin can operate again. */
   available?: () => boolean;
 }
+
 export type Log = (
   event: string,
   detail: Record<string, string | number>,
@@ -28,6 +29,7 @@ export class OctagonRoom {
   private workers: Worker[];
   private release: () => void;
   private stopped = false;
+
   constructor(
     readonly store: RoomStore,
     transports: Record<string, Transports>,
@@ -43,35 +45,43 @@ export class OctagonRoom {
         new Worker(store, id, transports[id], clock, () => this.wake(), log),
     );
   }
+
   start(): void {
     this.wake();
   }
+
   wake(): void {
     if (!this.stopped) for (const worker of this.workers) worker.wake();
   }
+
   ingest(event: IncomingMessage): ReturnType<RoomStore['observe']> {
     if (this.stopped) throw new Error('Room is stopped');
     const result = this.store.observe(event);
     if (result !== 'ignored') this.wake();
     return result;
   }
+
   deleteMessage(id: string): void {
     this.store.deleteMessage(id);
     this.wake();
   }
+
   beginRecovery(): void {
     this.store.beginRecovery();
     this.wake();
   }
+
   completeRecovery(cursor: string | null): void {
     this.store.completeRecovery(cursor);
     this.wake();
   }
+
   async settled(): Promise<void> {
     do {
       await Promise.all(this.workers.map((w) => w.settled()));
     } while (this.workers.some((w) => w.busy));
   }
+
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
@@ -86,6 +96,7 @@ class Worker {
   private dirty = false;
   private stopped = false;
   private fatal?: unknown;
+
   constructor(
     private store: RoomStore,
     private id: string,
@@ -94,9 +105,11 @@ class Worker {
     private wakeRoom: () => void,
     private log: Log,
   ) {}
+
   get busy(): boolean {
     return !!this.running;
   }
+
   wake(): void {
     if (this.stopped || this.fatal) return;
     this.dirty = true;
@@ -123,16 +136,19 @@ class Worker {
         if (this.dirty && !this.stopped && !this.fatal) this.wake();
       });
   }
+
   async settled(): Promise<void> {
     while (this.running) await this.running;
     if (this.fatal) throw this.fatal;
   }
+
   async stop(): Promise<void> {
     this.stopped = true;
     this.cancel?.();
     this.cancel = undefined;
     await this.running;
   }
+
   private wait(at: number | null): void {
     this.cancel?.();
     this.cancel = undefined;
@@ -142,6 +158,7 @@ class Worker {
         () => this.wake(),
       );
   }
+
   private async drain(): Promise<void> {
     while (!this.stopped) {
       if (this.api.available && !this.api.available()) return;
@@ -183,6 +200,7 @@ class Worker {
       if (!(await this.deliverNative(op, uncertain))) return;
     }
   }
+
   private failure(
     kind: 'batches' | 'chunks',
     op: Exchange | Chunk,
@@ -232,6 +250,7 @@ class Worker {
     this.log(state, { kin: this.id, kind, id: op.id, retry_at: at });
     this.wait(state === 'blocked' ? null : at);
   }
+
   private async deliverNative(
     op: Exchange,
     uncertain: boolean,
@@ -277,6 +296,7 @@ class Worker {
     // Private queue rotations affect future arming, not timers already running.
     return true;
   }
+
   private async deliverChunk(chunk: Chunk): Promise<boolean> {
     const uncertain =
       chunk.state === 'uncertain' || chunk.state === 'in_flight';

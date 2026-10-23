@@ -16,9 +16,11 @@ function safeEnd(text: string, end: number): number {
 function nameLine(name: string): string {
   return name.replace(/[\r\n\u2028\u2029]+/g, ' ');
 }
+
 function markdown(name: string): string {
   return name.replace(/([\\`*_{}[\]()<>#+.!|~-])/g, '\\$1');
 }
+
 function iso(timestamp: number): string {
   return new Date(timestamp).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }

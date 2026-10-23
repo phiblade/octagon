@@ -2,6 +2,7 @@ const { EventEmitter } = require('node:events');
 const { Events } = require('discord.js');
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
 function gate() {
   let resolve, reject;
   const promise = new Promise((yes, no) => {
@@ -10,6 +11,7 @@ function gate() {
   });
   return { promise, resolve, reject };
 }
+
 function discordMessage(id = '100', extra = {}) {
   return {
     id,
@@ -26,6 +28,7 @@ function discordMessage(id = '100', extra = {}) {
     ...extra,
   };
 }
+
 class DiscordClient extends EventEmitter {
   constructor(id) {
     super();
@@ -71,20 +74,24 @@ class DiscordClient extends EventEmitter {
     };
     this.channels = { fetch: async () => this.channel };
   }
+
   isReady() {
     return this.online;
   }
+
   async login(token) {
     this.token = token;
     this.online = true;
     this.emit(Events.ClientReady);
     return token;
   }
+
   async destroy() {
     this.online = false;
     this.destroyed = true;
   }
 }
+
 function clients(c) {
   return Object.fromEntries(
     Object.entries(c.kins).map(([id, k]) => [
@@ -93,4 +100,5 @@ function clients(c) {
     ]),
   );
 }
+
 module.exports = { clients, DiscordClient, discordMessage, tick, gate };

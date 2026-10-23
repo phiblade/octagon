@@ -1,11 +1,14 @@
 import { Curve } from './config';
+
 export type Random = () => number;
+
 function draw(random: Random): number {
   const value = random();
   if (!Number.isFinite(value) || value < 0 || value >= 1)
     throw new Error('Random source must return a number in [0, 1)');
   return value;
 }
+
 /** Delay in milliseconds; one draw per newly armed timer, never per tick. */
 export function responseDelay(
   curve: Curve,
@@ -35,6 +38,7 @@ export function responseDelay(
     ) * 1000,
   );
 }
+
 export function proactivePeriod(
   range: [number, number],
   random: Random,

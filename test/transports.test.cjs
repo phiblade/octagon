@@ -37,6 +37,7 @@ const message = (id, extra = {}) => ({
   timestamp: Number(id),
   ...extra,
 });
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'transports-')),
     path = join(dir, 'db.sqlite');
@@ -67,6 +68,7 @@ function fixture(t) {
     },
   };
 }
+
 const historyMessage = (id, sender, text, timestamp) => ({
   id,
   sender,

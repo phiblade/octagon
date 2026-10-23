@@ -62,7 +62,7 @@ npm run lint
 npm run format:check
 ```
 
-Tests and simulation need no credentials. Prettier runs before each commit through Husky/lint-staged; `npm run format` formats the repository. Reviewable work remains on the feature branch until an explicit merge/deployment decision.
+Tests and simulation need no credentials. `npm run format` applies ESLint fixes before Prettier; the Husky/lint-staged commit hook uses the same order for staged code. Spacing rules keep consecutive class fields together and require blank lines around methods and between interface, type, class, function, and export declarations. `npm run format:check` checks both ESLint and Prettier. Reviewable work remains on the feature branch until an explicit merge/deployment decision.
 
 - [Configuration](docs/octagon-configuration.md)
 - [Design](docs/octagon-design.md)

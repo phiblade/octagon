@@ -5,6 +5,7 @@ export interface Presentation {
   roomLabel: boolean;
   roomId: boolean;
 }
+
 export const defaultPresentation: Presentation = {
   messageId: false,
   date: true,
@@ -12,6 +13,7 @@ export const defaultPresentation: Presentation = {
   roomLabel: false,
   roomId: false,
 };
+
 export function loadPresentation(
   env: Record<string, string | undefined>,
 ): Presentation {

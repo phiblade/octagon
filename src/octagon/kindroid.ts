@@ -11,6 +11,7 @@ import { RoomStore } from './store';
 /** Used by OctagonRoom, which reserves the first HTTP request of each operation. */
 export class OctagonKindroid implements KinTransport {
   private readonly native: NativeKindroid;
+
   constructor(
     private readonly store: RoomStore,
     private readonly id: string,
@@ -34,6 +35,7 @@ export class OctagonKindroid implements KinTransport {
       { ...options, firstRequestReserved: true },
     );
   }
+
   private check(kinId: string, batch: Batch): void {
     if (
       kinId !== this.store.config.kins[this.id].kindroid_id ||
@@ -43,10 +45,12 @@ export class OctagonKindroid implements KinTransport {
         'Kindroid identity does not match the exchange',
       );
   }
+
   async send(kinId: string, batch: Batch): Promise<NativeReply> {
     this.check(kinId, batch);
     return this.native.send(kinId, batch);
   }
+
   async reconcile(
     kinId: string,
     batch: Batch,

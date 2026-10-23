@@ -89,6 +89,7 @@ export function createLiveOctagon(
     store.close();
     throw error;
   }
+
   function stop(): Promise<void> {
     if (stopping) return stopping;
     options.onStopping?.();
@@ -113,6 +114,7 @@ export function createLiveOctagon(
     })();
     return stopping;
   }
+
   return {
     store,
     room,

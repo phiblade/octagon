@@ -9,6 +9,7 @@ export class OctagonIngestion {
   private online = false;
   private requested = false;
   private running?: Promise<void>;
+
   constructor(
     private store: RoomStore,
     private history: RoomHistory,
@@ -17,6 +18,7 @@ export class OctagonIngestion {
   ) {
     store.beginRecovery();
   }
+
   private report(event: string, detail: Record<string, number> = {}): void {
     const counts = Object.keys(this.store.config.kins).map((id) =>
       this.store.counts(id),
@@ -27,15 +29,18 @@ export class OctagonIngestion {
       pending_deliveries: counts.reduce((n, c) => n + c.pending, 0),
     });
   }
+
   create(message: IncomingMessage): void {
     const result = this.store.observe(message);
     if (result === 'ignored' || result === 'duplicate') return;
     this.report(result === 'edited' ? 'edited' : 'ingested');
     this.wake();
   }
+
   edit(message: IncomingMessage): void {
     if (this.store.room().boundary !== null) this.create(message);
   }
+
   delete(channelId: string, ids: string[]): void {
     const boundary = this.store.room().boundary;
     if (
@@ -52,12 +57,14 @@ export class OctagonIngestion {
       this.wake();
     }
   }
+
   disconnect(): void {
     this.online = false;
     this.epoch++;
     this.store.beginRecovery();
     this.wake();
   }
+
   ready(): Promise<void> {
     this.online = true;
     this.requested = true;
@@ -78,10 +85,12 @@ export class OctagonIngestion {
       if (this.online && this.store.room().recovering) return this.ready();
     });
   }
+
   async stop(): Promise<void> {
     this.disconnect();
     await this.running?.catch(() => {});
   }
+
   private async recover(): Promise<void> {
     while (this.online) {
       this.requested = false;

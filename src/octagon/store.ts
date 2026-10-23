@@ -25,6 +25,7 @@ interface Message extends IncomingMessage {
     previous: Pick<Cycle, 'revision' | 'stage' | 'due'>;
   };
 }
+
 interface Receipt {
   kin: string;
   message: string;
@@ -33,6 +34,7 @@ interface Receipt {
   attempted: boolean;
   delivered: boolean;
 }
+
 export interface KinState {
   id: string;
   /** Inclusive first message; fixed once the Kin observes eligible new context. */
@@ -40,6 +42,7 @@ export interface KinState {
   /** Exclusive stored-history cutoff captured when joining the room. */
   start_after_message_id: string | null;
 }
+
 export interface Cycle {
   id: string;
   revision: number;
@@ -49,6 +52,7 @@ export interface Cycle {
   pushbacks: number;
   proactiveOnly?: boolean;
 }
+
 export interface Exchange extends Batch {
   revision: number;
   stage: number;
@@ -59,6 +63,7 @@ export interface Exchange extends Batch {
   rotated: boolean;
   native_recovery?: { cursor: number | null; matched_id: string | null };
 }
+
 interface Room {
   queue: string[];
   boundary: string | null;
@@ -67,6 +72,7 @@ interface Room {
   identity: string;
   roomLabel?: string;
 }
+
 type Table =
   | 'meta'
   | 'kins'
@@ -76,7 +82,9 @@ type Table =
   | 'batches'
   | 'chunks'
   | 'tombstones';
+
 export type Fault = (point: 'before_commit' | 'after_commit') => void;
+
 const owners = new Set<string>();
 const appId = 0x4f435447;
 
@@ -85,6 +93,7 @@ export class RoomStore {
   private db: DatabaseSync;
   private path: string;
   private claimed = false;
+
   constructor(
     path: string,
     readonly config: OctagonConfig,
@@ -262,18 +271,21 @@ export class RoomStore {
       throw error;
     }
   }
+
   private get<T>(table: Table, id: string): T | undefined {
     const row = this.db
       .prepare(`SELECT data FROM ${table} WHERE id=?`)
       .get(id) as { data: string } | undefined;
     return row ? (JSON.parse(row.data) as T) : undefined;
   }
+
   private all<T>(table: Table): T[] {
     return this.db
       .prepare(`SELECT data FROM ${table}`)
       .all()
       .map((row) => JSON.parse(row.data as string) as T);
   }
+
   private put(table: Table, id: string, data: unknown): void {
     this.db
       .prepare(
@@ -281,9 +293,11 @@ export class RoomStore {
       )
       .run(id, JSON.stringify(data));
   }
+
   private remove(table: Table, id: string): void {
     this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
   }
+
   private tx<T>(body: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     let committed = false;
@@ -299,14 +313,17 @@ export class RoomStore {
       throw error;
     }
   }
+
   room(): Room {
     return this.get<Room>('meta', 'room')!;
   }
+
   kin(id: string): KinState {
     const value = this.get<KinState>('kins', id);
     if (!value) throw new Error('Missing Kin state');
     return value;
   }
+
   /** Include pruned/deleted IDs and the recovery cursor when joining a room. */
   private latestMessageId(): string | null {
     const room = this.room();
@@ -319,14 +336,17 @@ export class RoomStore {
         latest = id;
     return latest;
   }
+
   cycle(kin: string): Cycle {
     const value = this.get<Cycle>('cycles', kin);
     if (!value) throw new Error('Unknown Kin');
     return value;
   }
+
   queue(): string[] {
     return this.room().queue;
   }
+
   private delay(kin: string, stage: number): number {
     const q = this.queue();
     return responseDelay(
@@ -336,6 +356,7 @@ export class RoomStore {
       this.random,
     );
   }
+
   claim(): () => void {
     if (this.claimed) throw new Error('Room already has a runtime');
     this.claimed = true;
@@ -343,12 +364,14 @@ export class RoomStore {
       this.claimed = false;
     };
   }
+
   close(): void {
     if (this.claimed)
       throw new Error('Stop the runtime before closing its database');
     this.db.close();
     owners.delete(this.path);
   }
+
   setRoomLabel(label: string): void {
     this.tx(() => {
       const room = this.room();
@@ -356,9 +379,11 @@ export class RoomStore {
       this.put('meta', 'room', room);
     });
   }
+
   private receiptId(kin: string, message: string): string {
     return kin + ':' + message;
   }
+
   private eligible(event: IncomingMessage): boolean {
     if (event.isDM || event.channelId !== this.config.room.discord_channel_id)
       return false;
@@ -375,6 +400,7 @@ export class RoomStore {
       throw new Error('Invalid Discord message');
     return true;
   }
+
   /** Backfill and live observations use the same deduplication keys. */
   observe(
     event: IncomingMessage,
@@ -382,6 +408,7 @@ export class RoomStore {
     if (!this.eligible(event)) return 'ignored';
     return this.tx(() => this.observeInside(event));
   }
+
   private observeInside(
     event: IncomingMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
@@ -453,6 +480,7 @@ export class RoomStore {
     if (!room.recovering) this.activate(message);
     return 'created';
   }
+
   private ensureReceipts(message: Message, recovering: boolean): void {
     for (const kin of Object.keys(this.config.kins)) {
       const key = this.receiptId(kin, message.id);
@@ -482,6 +510,7 @@ export class RoomStore {
       });
     }
   }
+
   private activate(message: Message): void {
     if (message.activated) return;
     for (const [kin, k] of Object.entries(this.config.kins)) {
@@ -510,6 +539,7 @@ export class RoomStore {
     message.activated = true;
     this.put('messages', message.id, message);
   }
+
   deleteMessage(id: string): void {
     this.tx(() => {
       const m = this.get<Message>('messages', id);
@@ -519,6 +549,7 @@ export class RoomStore {
       } else this.put('tombstones', id, true);
     });
   }
+
   beginRecovery(): void {
     this.tx(() => {
       const room = this.room();
@@ -526,6 +557,7 @@ export class RoomStore {
       this.put('meta', 'room', room);
     });
   }
+
   /** Caller stages oldest-first when establishing a brand-new boundary. Cursor commits only after all pages. */
   completeRecovery(cursor: string | null): void {
     this.tx(() => {
@@ -539,6 +571,7 @@ export class RoomStore {
       }
     });
   }
+
   pending(kin: string): StoredMessage[] {
     const result: StoredMessage[] = [];
     for (const r of this.all<Receipt>('receipts')) {
@@ -561,20 +594,24 @@ export class RoomStore {
     }
     return result.sort(byId);
   }
+
   counts(kin: string): { cached: number; pending: number } {
     return {
       cached: this.all<Message>('messages').length,
       pending: this.pending(kin).length,
     };
   }
+
   active(kin: string): Exchange | undefined {
     return this.all<Exchange>('batches').find(
       (b) => b.bridge_id === kin && !b.complete,
     );
   }
+
   exchange(id: string): Exchange {
     return this.get<Exchange>('batches', id)!;
   }
+
   nativeRecovery(id: string): {
     cursor: number | null;
     matched_id: string | null;
@@ -583,6 +620,7 @@ export class RoomStore {
     if (!op) throw new Error('Unknown exchange');
     return op.native_recovery ?? { cursor: null, matched_id: null };
   }
+
   saveNativeRecovery(
     id: string,
     cursor: number | null,
@@ -595,9 +633,11 @@ export class RoomStore {
       this.put('batches', id, op);
     });
   }
+
   chunk(id: string): Chunk {
     return this.get<Chunk>('chunks', id)!;
   }
+
   discordReceipt(nonce: string): string | undefined {
     return (
       this.all<Chunk>('chunks').find(
@@ -605,11 +645,13 @@ export class RoomStore {
       )?.discord_id ?? undefined
     );
   }
+
   nextChunk(batch: string): Chunk | undefined {
     return this.all<Chunk>('chunks')
       .filter((c) => c.batch_id === batch && c.state !== 'confirmed')
       .sort((a, b) => a.position - b.position)[0];
   }
+
   nextDue(kin: string): number | null {
     const active = this.active(kin);
     if (active) {
@@ -622,6 +664,7 @@ export class RoomStore {
     // A proactive deadline cannot bypass a reactive debounce.
     return c.due ?? c.proactiveDue;
   }
+
   prepare(kin: string): Exchange | undefined {
     const active = this.active(kin);
     if (active) return active;
@@ -689,6 +732,7 @@ export class RoomStore {
       return op;
     });
   }
+
   begin(kind: 'batches' | 'chunks', id: string): void {
     this.tx(() => {
       const op = this.get<Exchange | Chunk>(kind, id)!;
@@ -708,6 +752,7 @@ export class RoomStore {
         }
     });
   }
+
   defer(
     kind: 'batches' | 'chunks',
     id: string,
@@ -726,6 +771,7 @@ export class RoomStore {
       this.put(kind, id, op);
     });
   }
+
   confirmNative(id: string, reply: NativeReply): void {
     this.tx(() => {
       const op = this.exchange(id);
@@ -783,6 +829,7 @@ export class RoomStore {
       }
     });
   }
+
   private rotate(op: Exchange): void {
     if (op.rotated) return;
     const room = this.room();
@@ -794,6 +841,7 @@ export class RoomStore {
     op.rotated = true;
     this.put('batches', op.id, op);
   }
+
   private complete(op: Exchange, next: boolean): void {
     if (op.complete) return;
     const c = this.cycle(op.bridge_id),
@@ -814,6 +862,7 @@ export class RoomStore {
     op.complete = true;
     this.put('batches', op.id, op);
   }
+
   private acknowledgeOwnMessage(messageId: string, kin: string): void {
     const message = this.get<Message>('messages', messageId);
     if (!message || message.knownTo === kin) return;
@@ -837,6 +886,7 @@ export class RoomStore {
     }
     this.put('messages', messageId, message);
   }
+
   private confirmChunkInside(id: string, messageId: string): void {
     const chunk = this.chunk(id);
     this.acknowledgeOwnMessage(
@@ -856,6 +906,7 @@ export class RoomStore {
     this.rotate(op);
     if (!this.nextChunk(op.id)) this.complete(op, false);
   }
+
   /** Receipt, queue rotation, shared history and peer activation commit together. */
   confirmChunk(id: string, messageId: string): void {
     this.tx(() => {
@@ -874,6 +925,7 @@ export class RoomStore {
       });
     });
   }
+
   cooldown(account: string, at: number): void {
     this.tx(() =>
       this.put(
@@ -883,6 +935,7 @@ export class RoomStore {
       ),
     );
   }
+
   /** Reservation is account-scoped and persisted before attempting HTTP. */
   reserve(account: string, history: boolean): number | null {
     return this.tx(() => {
@@ -911,6 +964,7 @@ export class RoomStore {
       return null;
     });
   }
+
   /** Keep pending/in-flight source material even when that exceeds the soft cache limit. */
   prune(limit = 1000): number {
     return this.tx(() => {
@@ -939,6 +993,7 @@ export class RoomStore {
     });
   }
 }
+
 function byId(a: { id: string }, b: { id: string }): number {
   return BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0;
 }

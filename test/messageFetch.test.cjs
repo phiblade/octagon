@@ -5,6 +5,7 @@ const {
 } = require('../dist/messageFetch');
 process.env.CONTENT_PREPEND_SPEAKER = 'no';
 let channelId = 0;
+
 function fixture(count, botId = 'bot') {
   const calls = [];
   let history = [];
@@ -47,6 +48,7 @@ function fixture(count, botId = 'bot') {
     },
   };
 }
+
 const texts = (messages) => messages.map((m) => Number(m.text));
 
 test('fills 200 using two pages, keeps chronological order, then checks just 10', async () => {
