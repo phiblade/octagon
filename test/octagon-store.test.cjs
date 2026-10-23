@@ -14,13 +14,13 @@ test('one shared history, per-Kin receipts, exact controls and durable rotation'
   f.store.observe(message());
   const a = finish(f, 'host', 'next.');
   assert.match(a.payload, /0 \| 2$/);
-  assert.deepEqual(f.store.queue(), ['host', 'guest', 'narrator']);
+  assert.deepEqual(f.store.queue(), ['host', 'guest', 'visitor']);
   assert.equal(f.store.counts('host').pending, 0);
   assert.equal(f.store.counts('guest').pending, 1);
   finish(f, 'guest', 'done.');
-  assert.deepEqual(f.store.queue(), ['host', 'narrator', 'guest']);
+  assert.deepEqual(f.store.queue(), ['host', 'visitor', 'guest']);
   f.reopen();
-  assert.deepEqual(f.store.queue(), ['host', 'narrator', 'guest']);
+  assert.deepEqual(f.store.queue(), ['host', 'visitor', 'guest']);
   f.store.confirmNative(a.id, { text: 'next.' });
   assert.equal(f.store.cycle('host').stage, 1);
 });
@@ -65,7 +65,7 @@ test('public receipt rotates once, acknowledges own history, activates peers; ga
     timestamp: f.clock.now(),
   });
   f.store.observe(event);
-  assert.deepEqual(f.store.queue(), ['guest', 'narrator', 'host']);
+  assert.deepEqual(f.store.queue(), ['guest', 'visitor', 'host']);
   const peer = f.store.cycle('guest'),
     host = f.store.cycle('host');
   f.store.confirmChunk(chunk.id, event.id);
@@ -83,15 +83,15 @@ test('split public reply rotates on first confirmed chunk only and keeps one unf
   f.store.begin('chunks', chunk.id);
   f.store.confirmChunk(chunk.id, '100000');
   assert.equal(f.store.exchange(b.id).complete, false);
-  assert.deepEqual(f.store.queue(), ['guest', 'narrator', 'host']);
+  assert.deepEqual(f.store.queue(), ['guest', 'visitor', 'host']);
   finish(f, 'guest', 'done.');
-  assert.deepEqual(f.store.queue(), ['narrator', 'host', 'guest']);
+  assert.deepEqual(f.store.queue(), ['visitor', 'host', 'guest']);
   let id = 100001;
   while ((chunk = f.store.nextChunk(b.id))) {
     f.store.begin('chunks', chunk.id);
     f.store.confirmChunk(chunk.id, String(id++));
   }
-  assert.deepEqual(f.store.queue(), ['narrator', 'host', 'guest']);
+  assert.deepEqual(f.store.queue(), ['visitor', 'host', 'guest']);
   assert.equal(f.store.exchange(b.id).complete, true);
 });
 test('catch-up fragments preserve stage, payload budget, Unicode and source progress', (t) => {
@@ -257,4 +257,61 @@ test('a second process cannot claim the active SQLite database', (t) => {
     { encoding: 'utf8' },
   );
   assert.equal(result.status, 0, result.stderr);
+});
+
+const { narratorConfig } = require('./helpers/octagon.cjs');
+test('narrator catch-up progress and proactive deadline survive restart without quiet turns', (t) => {
+  const c = narratorConfig();
+  c.delivery.max_chars = 256;
+  const f = fixture(t, c);
+  f.store.observe(message('100', 'x'.repeat(600)));
+  finish(f, 'narrator', 'next.');
+  assert.ok(f.store.counts('narrator').pending > 0);
+  const cycle = f.store.cycle('narrator');
+  f.reopen();
+  assert.deepEqual(f.store.cycle('narrator'), cycle);
+  while (f.store.counts('narrator').pending)
+    assert.ok(finish(f, 'narrator', 'next.').payload.endsWith(' | 0'));
+  assert.equal(f.store.cycle('narrator').due, null);
+  assert.deepEqual(f.store.queue(), ['host', 'guest']);
+});
+test('changing a participant to narrator cancels unsent reactive work and preserves other queue positions', (t) => {
+  const c = narratorConfig();
+  c.kins.narrator.role = 'participant';
+  c.response.queue.initial_order.push('narrator');
+  const f = fixture(t, c);
+  f.store.observe(message());
+  finish(f, 'host', 'done.');
+  const unsent = ready(f, 'narrator');
+  assert.equal(unsent.attempts, 0);
+  c.kins.narrator.role = 'narrator';
+  f.reopen();
+  assert.deepEqual(f.store.queue(), ['guest', 'host']);
+  assert.equal(f.store.active('narrator'), undefined);
+  assert.equal(f.store.cycle('narrator').due, null);
+  assert.equal(f.store.counts('narrator').pending, 1);
+  assert.equal(f.store.nextDue('narrator'), 32000);
+  c.kins.narrator.role = 'participant';
+  f.reopen();
+  assert.deepEqual(f.store.queue(), ['guest', 'host', 'narrator']);
+  f.store.observe(message('101'));
+  assert.ok(f.store.cycle('narrator').due !== null);
+});
+test('role change preserves uncertain sends for reconciliation without continuing the old reactive cycle', (t) => {
+  const c = narratorConfig();
+  c.kins.narrator.role = 'participant';
+  c.response.queue.initial_order.push('narrator');
+  c.delivery.max_chars = 256;
+  const f = fixture(t, c);
+  f.store.observe(message('100', 'x'.repeat(600)));
+  const op = ready(f, 'narrator');
+  f.store.begin('batches', op.id);
+  c.kins.narrator.role = 'narrator';
+  f.reopen();
+  assert.equal(f.store.active('narrator').state, 'uncertain');
+  assert.equal(f.store.active('narrator').payload, op.payload);
+  f.store.confirmNative(op.id, { text: 'next.' });
+  assert.equal(f.store.cycle('narrator').due, null);
+  assert.ok(f.store.counts('narrator').pending > 0);
+  assert.deepEqual(f.store.queue(), ['host', 'guest']);
 });

@@ -10,9 +10,8 @@ test('three-Kin offline simulation shows quiet follow-up, queue rotation and hos
   assert.ok(
     lines.some((line) => line.includes('34.0s syzygy: ids=[] footer="0 | 2"')),
   );
-  assert.ok(
-    lines.some((line) => line.includes('queue=mara > narrator > syzygy')),
-  );
+  assert.ok(lines.some((line) => line.includes('queue=mara > syzygy')));
+  assert.ok(!lines.some((line) => /s narrator:/.test(line)));
   assert.ok(
     lines.some(
       (line) =>
@@ -24,7 +23,7 @@ test('three-Kin offline simulation shows quiet follow-up, queue rotation and hos
     lines.some(
       (line) =>
         line ===
-        'final narrator: cached=3 pending=0 reactive=dormant proactive=disabled',
+        'final narrator: cached=3 pending=3 reactive=dormant proactive=disabled',
     ),
   );
 });

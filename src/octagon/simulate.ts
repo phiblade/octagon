@@ -27,7 +27,7 @@ export async function simulate(
         event_pushback_seconds: 2,
       },
     };
-  c.response.queue.initial_order = Object.keys(c.kins);
+  c.response.queue.initial_order = ['syzygy', 'mara'];
   for (const [index, phase] of (
     ['initial', 'settlement', 'reflection'] as const
   ).entries())
@@ -56,7 +56,7 @@ export async function simulate(
       'done.',
     ],
     mara: ['done.', 'next.', 'done.'],
-    narrator: ['done.'],
+    narrator: [],
   };
   let messageId = 100000n;
   const stamp = () =>
@@ -88,7 +88,7 @@ export async function simulate(
   }
   const room = new OctagonRoom(store, apis, clock);
   write(
-    'Offline Octagon simulation: three Kins, host-only proactive timer, accelerated fake clock.',
+    'Offline Octagon simulation: two participants, an inactive proactive-only narrator, accelerated fake clock.',
   );
   write(
     'Simulation timing: 5/6/7-second curves, no fuzz, 30-second proactive period, 2-second event pushback.',

@@ -1,6 +1,6 @@
 # Octagon
 
-Octagon brings several Kins into one Discord room, with shared durable history and independent response cycles. The **first offline implementation** now includes YAML configuration, SQLite delivery state, queue-based timing discounts, and proactive host/narrator machinery. Public speech or `done.` yields priority; `next.` retains it. Only the host is proactively enabled in the sample.
+Octagon brings several Kins into one Discord room, with shared durable history and independent response cycles. The **first offline implementation** now includes YAML configuration, SQLite delivery state, queue-based timing discounts, and proactive host/narrator machinery. Public speech or `done.` yields priority; `next.` retains it. Narrators have a proactive voice only: room messages do not trigger them, and they occupy no priority slot. Only the host is proactively enabled in the sample.
 
 Review the [implementation checkpoints](docs/octagon-implementation-plan.md), [design](docs/octagon-design.md), [configuration](docs/octagon-configuration.md), and [character instructions](docs/octagon-kin-instructions.md).
 
@@ -12,7 +12,7 @@ npm run test:octagon
 npm run simulate:octagon
 ```
 
-The simulation uses fake APIs, a fake clock, and disposable SQLite state. It traces a three-Kin conversation, queue rotation, quiet follow-ups, and host initiation.
+The simulation uses fake APIs, a fake clock, and disposable SQLite state. It traces two participating Kins, queue rotation, quiet follow-ups, and host initiation. The third Kin is a narrator whose proactive timer is disabled, so it caches context without speaking.
 
 **Live Octagon adapters and database migration are not implemented yet.** `npm start` still runs the inherited single-Kin bridge described below. Keep its existing protocol instructions until a deliberate cutover.
 

@@ -53,7 +53,7 @@ test('separate Kins overlap, each Kin stays serialized, and a late result cannot
   await flush();
   assert.equal(s.apis.host.kin.active, 1);
   assert.equal(s.apis.guest.kin.calls.length, 1);
-  assert.equal(s.apis.narrator.kin.calls.length, 1);
+  assert.equal(s.apis.visitor.kin.calls.length, 1);
   s.room.ingest(message('101', 'while host thinks', { timestamp: 5000 }));
   await flush();
   assert.equal(s.apis.host.kin.calls.length, 1);
@@ -281,7 +281,7 @@ test('only enabled host initiates; quiet periods coalesce after long downtime; o
   await s.advance(300000);
   assert.equal(s.apis.host.kin.calls.length, 1);
   assert.equal(s.apis.guest.kin.calls.length, 0);
-  assert.equal(s.apis.narrator.kin.calls.length, 0);
+  assert.equal(s.apis.visitor.kin.calls.length, 0);
   assert.equal(s.f.store.cycle('host').proactiveDue, 330000);
   s.room.ingest(message('100', 'activity', { timestamp: s.f.clock.now() }));
   await s.room.settled();
@@ -438,4 +438,103 @@ test('control replies tolerate surrounding whitespace but not quotation marks', 
   await s.room.settled();
   await s.advance(5000);
   assert.equal(s.apis.host.discord.calls[0].content, '"done."');
+});
+
+const { narratorConfig } = require('./helpers/octagon.cjs');
+test('disabled narrator caches human, bot, mention and backfill activity without participating', async (t) => {
+  const s = scenario(t, narratorConfig(false));
+  s.room.beginRecovery();
+  s.room.ingest(message('100', 'backfill'));
+  s.room.completeRecovery('100');
+  await s.room.settled();
+  await s.advance(5000);
+  s.room.ingest(message('101', '<@902> hello narrator'));
+  s.room.ingest(message('102', 'manual narrator post', { authorId: '902' }));
+  await s.room.settled();
+  await s.advance(60000);
+  assert.equal(s.apis.narrator.kin.calls.length, 0);
+  assert.equal(s.f.store.counts('narrator').pending, 3);
+  assert.equal(s.f.store.cycle('narrator').due, null);
+  assert.equal(s.f.store.cycle('narrator').revision, 0);
+  assert.deepEqual(s.f.store.queue(), ['host', 'guest']);
+});
+test('narrator proactively posts queued context, pushes its timer once per event, and activates participants', async (t) => {
+  const s = scenario(t, narratorConfig());
+  s.apis.narrator.kin.onSend = async () => ({
+    text: 'A bell rings from the empty tower.',
+  });
+  s.room.ingest(message());
+  s.room.ingest(message());
+  await s.room.settled();
+  assert.equal(s.f.store.cycle('narrator').proactiveDue, 32000);
+  assert.equal(s.f.store.cycle('guest').due, 5000);
+  await s.advance(31999);
+  assert.equal(s.apis.narrator.kin.calls.length, 0);
+  await s.advance(1);
+  assert.equal(s.apis.narrator.kin.calls.length, 1);
+  assert.match(s.apis.narrator.kin.calls[0].payload, /Hello/);
+  assert.ok(s.apis.narrator.kin.calls[0].payload.endsWith('0 | 0'));
+  assert.equal(s.apis.narrator.discord.posts.length, 1);
+  assert.equal(s.f.store.counts('narrator').pending, 0);
+  assert.equal(s.f.store.counts('host').pending, 1);
+  assert.equal(s.f.store.cycle('host').due, 35000);
+  assert.equal(s.f.store.cycle('narrator').proactiveDue, 64000);
+  assert.deepEqual(s.f.store.queue(), ['host', 'guest']);
+});
+test('narrator next catches up in batches with zero extra turns, then waits for its proactive timer', async (t) => {
+  const c = narratorConfig();
+  c.delivery.max_chars = 256;
+  const s = scenario(t, c);
+  s.apis.narrator.kin.onSend = async () => ({ text: 'next.' });
+  s.room.ingest(message('100', 'x'.repeat(600)));
+  await s.room.settled();
+  await s.advance(32000);
+  assert.ok(s.apis.narrator.kin.calls.length > 1);
+  assert.ok(s.apis.narrator.kin.calls.every((b) => b.payload.endsWith(' | 0')));
+  assert.equal(s.f.store.counts('narrator').pending, 0);
+  assert.equal(s.f.store.cycle('narrator').due, null);
+  const calls = s.apis.narrator.kin.calls.length;
+  await s.advance(15000);
+  assert.equal(s.apis.narrator.kin.calls.length, calls);
+  assert.deepEqual(s.f.store.queue(), ['host', 'guest']);
+});
+test('incoming activity during narrator generation does not create another response cycle', async (t) => {
+  const s = scenario(t, narratorConfig());
+  let release;
+  s.apis.narrator.kin.onSend = () =>
+    new Promise((resolve) => (release = resolve));
+  s.room.start();
+  await s.room.settled();
+  s.f.clock.advance(30000);
+  await flush();
+  const revision = s.f.store.cycle('narrator').revision;
+  s.room.ingest(
+    message('100', 'arrived during narration', { timestamp: 30000 }),
+  );
+  assert.equal(s.f.store.cycle('narrator').revision, revision);
+  release({ text: 'done.' });
+  await s.room.settled();
+  assert.equal(s.f.store.cycle('narrator').due, null);
+  assert.equal(s.f.store.cycle('narrator').proactiveDue, 62000);
+  assert.equal(s.f.store.counts('narrator').pending, 1);
+  await s.advance(5000);
+  assert.equal(s.apis.narrator.kin.calls.length, 1);
+});
+test('narrator-only room needs no priority queue and next creates no quiet follow-up', async (t) => {
+  const c = narratorConfig();
+  delete c.kins.host;
+  delete c.kins.guest;
+  c.response.queue.initial_order = [];
+  const s = scenario(t, c);
+  s.apis.narrator.kin.onSend = async () => ({ text: 'next.' });
+  s.room.start();
+  await s.room.settled();
+  await s.advance(30000);
+  assert.equal(s.apis.narrator.kin.calls.length, 1);
+  assert.ok(s.apis.narrator.kin.calls[0].payload.endsWith('0 | 0'));
+  assert.deepEqual(s.f.store.queue(), []);
+  await s.advance(29999);
+  assert.equal(s.apis.narrator.kin.calls.length, 1);
+  await s.advance(1);
+  assert.equal(s.apis.narrator.kin.calls.length, 2);
 });

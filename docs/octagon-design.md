@@ -4,7 +4,7 @@ Status: first offline implementation, October 22, 2026. The core, SQLite state, 
 
 ## Purpose
 
-Octagon supports a shared fantasy environment inhabited by several Kins and humans. Syzygy is the initial host: a bartender/matriarch who starts conversations and observes the room's development. A narrator has a separate purpose: periodically offering fictional events. Both roles use the same proactive mechanism; only the host is enabled in the sample configuration. Neither role coordinates other Kins in software or automatically changes a personality.
+Octagon supports a shared fantasy environment inhabited by several Kins and humans. Syzygy is the initial host: a bartender/matriarch who starts conversations and observes the room's development. A narrator has a separate purpose: periodically offering fictional events. Narrators are proactive-only: they do not join reactive conversation or receive settlement/reflection turns. Both roles use the same proactive mechanism; only the host is enabled in the sample configuration. Neither role coordinates other Kins in software or automatically changes a personality.
 
 The original [single-Kin connector](https://github.com/phiblade/kindroid-discord-native) remains a separate product. Its deployment, database, and character instructions are outside this implementation.
 
@@ -12,13 +12,13 @@ The original [single-Kin connector](https://github.com/phiblade/kindroid-discord
 
 Each Kin has its own async delivery loop within the Node process. Kins may generate simultaneously. A Kin finishes or reconciles its own exchange and Discord publication before starting another. There is no room-wide generation lock.
 
-One persistent ordered list contains all roster aliases. Public speech or `done.` moves that Kin to the bottom, preserving everyone else's relative order. `next.` keeps its position. The list changes timing discounts only; a slow or uncertain Kin does not hold up its peers.
+One persistent ordered list contains host and participant aliases. Narrators are excluded from the list and from rank calculations. Public speech or `done.` moves that Kin to the bottom, preserving everyone else's relative order. `next.` keeps its position. The list changes timing discounts only; a slow or uncertain Kin does not hold up its peers.
 
 Each phase—initial, settlement, reflection—has its own fuzzy logarithmic delay curve. The three example curves are close together. Queue rank is sampled when arming a timer; private rotations do not change timers already armed. Sampled deadlines survive restart. See the [configuration reference](octagon-configuration.md).
 
-Every newly observed public message resets peers' initial countdowns. Trailing activity therefore batches together, without an extra maximum debounce wait. A Kin's own confirmed native reply does not activate itself. An event received during generation creates a newer activation; the older request's result cannot end that newer cycle.
+Every newly observed public message resets participating peers' initial countdowns. Narrators still cache it and apply proactive pushback, but it never activates a narrator response, even when it mentions that narrator. Trailing activity therefore batches together, without an extra maximum debounce wait. A Kin's own confirmed native reply does not activate itself. An event received during generation creates a newer activation; the older request's result cannot end that newer cycle.
 
-The footer is `remaining-messages | remaining-opportunities`. The latter excludes the current opportunity and follows **2 → 1 → 0**:
+For hosts and participants, the footer is `remaining-messages | remaining-opportunities`. The latter excludes the current opportunity and follows **2 → 1 → 0**:
 
 - `next.` with pending context continues catch-up without spending a timed opportunity.
 - `next.` when caught up arms the next phase, measured from confirmation of that reply.
@@ -56,9 +56,11 @@ Account limits are shared by account alias: 10 requests per 30 seconds, plus 600
 
 Enabled host/narrator/participant entries use the same timer. Periods are ranges in seconds; equal endpoints give fixed periods. A new public message, including the Kin's own post, adds the configured pushback once. Edits/deletes do not push it back.
 
-A ready proactive invitation can coalesce with an already-due reactive invitation. It cannot bypass an active debounce or overlap that Kin's unresolved exchange. Missed proactive periods never accumulate as multiple pending invitations.
+For hosts and participants, a ready proactive invitation can coalesce with an already-due reactive invitation. It cannot bypass an active debounce or overlap that Kin's unresolved exchange. Missed proactive periods never accumulate as multiple pending invitations.
 
 Rearm after that proactive opportunity completes, using a newly sampled period. Fixed event increments received during the opportunity carry into the new deadline; an overdue clock adjustment is not counted again as an increment. Ordinary reactive replies preserve the existing proactive deadline.
+
+Narrator invitations always have zero remaining timed opportunities. During a proactive invitation, `next.` can drain pending context in further batches; once caught up, it creates no quiet follow-up. `done.` or public speech ends the invitation. Room activity during narration stays pending without creating another response cycle. Narrator speech activates the room's participants and applies the usual proactive pushback, but never rotates the priority queue. With proactive participation disabled, a narrator makes no new invitations and its unread context remains durable.
 
 The compact empty invitation is just batch ID, a blank line, and footer. There is no additional role/reason field in the wire format. Character instructions supply the host/narrator purpose.
 

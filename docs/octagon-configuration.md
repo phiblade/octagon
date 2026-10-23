@@ -8,17 +8,17 @@ Use stable lowercase aliases as keys under `kins`. Each entry identifies a nativ
 
 Accounts contain `api_key_env`, naming an environment variable rather than containing its secret. Kins using the same Kindroid account must reference the same account alias so reservations and cooldowns are shared. The parser does not read the environment. `resolveCredentials()` is a separate step for future real-adapter wiring; offline tests and simulations do not use it.
 
-Roles are `host`, `narrator`, and `participant`. The initial host is Syzygy. A host starts conversations; a narrator offers fictional events. Role alone does not enable proactive invitations or alter a personality. Each Kin has an explicit `proactive.enabled` boolean, defaulting to false.
+Roles are `host`, `narrator`, and `participant`. The initial host is Syzygy. A host starts conversations and participates in them; a narrator only offers proactive fictional events. Narrators have no reactive timers, timed follow-up turns, or priority-queue slot. Role alone does not enable proactive invitations or alter a personality. Each Kin has an explicit `proactive.enabled` boolean, defaulting to false.
 
-See the tracked YAML for a complete single-host example. Copying its Kin entry with distinct identities and adding the new alias to `initial_order` describes a larger room; it does not migrate an existing database.
+See the tracked YAML for a complete single-host example. Copying its Kin entry with distinct identities and adding a host/participant alias to `initial_order` describes a larger room; it does not migrate an existing database.
 
 ## Persistent queue
 
-`response.queue.initial_order` must include every Kin alias exactly once. It seeds a new database only; restart restores the persisted order, even if the seed changes.
+`response.queue.initial_order` must include every host and participant alias exactly once. Narrators are omitted; narrator entries in older seeds are accepted and filtered out. A narrator-only room uses `initial_order: []`. It seeds a new database only; restart restores the persisted order, even if the seed changes.
 
 Public speech and confirmed `done.` move the Kin to the bottom. `next.` leaves it in place. Other Kins retain relative order. Public rotation occurs on the first confirmed Discord chunk, once per native reply; a private `done.` rotates on native confirmation.
 
-All configured Kins count toward rank, including dormant ones. Queue position changes delay, not permission to generate. It is not an exclusive turn queue or a persistent opt-out mechanism.
+All hosts and participants count toward rank, including dormant ones; narrators never affect rank or rotate the queue. Queue position changes delay, not permission to generate. It is not an exclusive turn queue or a persistent opt-out mechanism.
 
 ## Three independent fuzzy curves
 
@@ -44,7 +44,7 @@ The implementation rounds up to milliseconds. With multiple Kins, the front gets
 
 The example uses bases 10/12/14 seconds, a 5-second maximum discount for each phase, shape 1, and ±1 second fuzz. These are starting values for review. There are no tiers, activity metrics, or random-only operation mode.
 
-Each new room event resets the initial timer using current rank and a fresh fuzz sample. Duplicates and restart do not resample. Private queue rotations do not change already-armed deadlines; public messages reset peers after rotation. Follow-up timers start after confirmed `next.`; catch-up batches do not spend follow-up opportunities. A newer activation supersedes an old cycle without changing its in-flight payload.
+For hosts and participants, each new room event resets the initial timer using current rank and a fresh fuzz sample. Duplicates and restart do not resample. Private queue rotations do not change already-armed deadlines; public messages reset peers after rotation. Follow-up timers start after confirmed `next.`; catch-up batches do not spend follow-up opportunities. A newer activation supersedes an old cycle without changing its in-flight payload.
 
 ## Proactive settings
 
@@ -66,7 +66,9 @@ due = max(due, eventObservedAt) + eventPushbackSeconds
 
 Duplicates, edits, and deletions do not add pushback. Backfill uses original message times and applies newly discovered events once after recovery. Live debounce/pushback uses observation time.
 
-A ready proactive invitation coalesces with ready reactive work but cannot bypass debounce or start a second request to the same Kin. After completion, sample the next period, preserving fixed pushback increments received during that invitation. Ordinary reactive replies do not reset the proactive clock. Overdue periods coalesce; they do not accumulate missed invitations. A busy room can postpone proactive initiation indefinitely.
+For hosts and participants, a ready proactive invitation coalesces with ready reactive work but cannot bypass debounce or start a second request to the same Kin. After completion, sample the next period, preserving fixed pushback increments received during that invitation. Ordinary reactive replies do not reset the proactive clock. Overdue periods coalesce; they do not accumulate missed invitations. A busy room can postpone proactive initiation indefinitely.
+
+Narrators only start invitations from their proactive timer. Room activity is retained as context and pushes that timer back without triggering generation. A narrator can use `next.` to catch up in batches, but its footer always reports zero further timed opportunities, and it waits for the next proactive interval once caught up. Public narrator posts still activate hosts and participants.
 
 Only Syzygy is proactively enabled in the example. A narrator can later use precisely these settings with its own personality and explicit enablement.
 
@@ -101,7 +103,7 @@ The character budget includes the full payload and footer, measured in UTF-16 un
 
 Configuration is startup-only. Existing sampled deadlines and prepared payloads remain unchanged when curves, presentation, intervals, or the initial queue seed change. New timers/batches use the new settings. Disabling proactive participation clears its deadline; enabling it samples a new one.
 
-Changing room identity, roster membership, native IDs, Discord bot IDs, or account assignment is rejected pending explicit migration. The store also rejects inherited single-Kin databases. Changing a role or environment-variable reference does not itself migrate conversation state; switching to a different account/token behind an unchanged reference requires operator care.
+Changing room identity, roster membership, native IDs, Discord bot IDs, or account assignment is rejected pending explicit migration. The store also rejects inherited single-Kin databases. Changing to or from the narrator role reconciles queue membership on restart, preserving the other participants' order and appending a returning participant at the bottom. It clears the old response cycle and discards only prepared exchanges with no send attempts; attempted work still finishes or reconciles without continuing the old reactive cycle. Narrator catch-up already in progress survives ordinary restarts. Changing an environment-variable reference does not itself migrate conversation state; switching to a different account/token behind an unchanged reference requires operator care.
 
 The default database path is `data/octagon.sqlite`. Use the new store only with a disposable/new database during review. It owns the SQLite file exclusively; a second process cannot share it. The live runner and migration command are not implemented.
 

@@ -88,3 +88,23 @@ test('independent fuzzy curves: endpoints, large rooms, singleton, clamp and det
     22500,
   );
 });
+
+test('narrators are excluded from queue seeds, including older all-Kin seeds', () => {
+  const { narratorConfig } = require('./helpers/octagon.cjs');
+  const c = narratorConfig();
+  assert.deepEqual(validateConfig(c).response.queue.initial_order, [
+    'host',
+    'guest',
+  ]);
+  c.response.queue.initial_order = ['narrator', 'guest', 'host'];
+  assert.deepEqual(validateConfig(c).response.queue.initial_order, [
+    'guest',
+    'host',
+  ]);
+  c.response.queue.initial_order = ['narrator', 'host'];
+  assert.throws(() => validateConfig(c), /participating Kin/);
+  delete c.kins.host;
+  delete c.kins.guest;
+  c.response.queue.initial_order = [];
+  assert.deepEqual(validateConfig(c).response.queue.initial_order, []);
+});

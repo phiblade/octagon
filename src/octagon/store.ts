@@ -40,6 +40,7 @@ export interface Cycle {
   due: number | null;
   proactiveDue: number | null;
   pushbacks: number;
+  proactiveOnly?: boolean;
 }
 export interface Exchange extends Batch {
   revision: number;
@@ -151,7 +152,9 @@ export class RoomStore {
         if (!existing) {
           this.put('meta', 'room', {
             identity,
-            queue: [...config.response.queue.initial_order],
+            queue: config.response.queue.initial_order.filter(
+              (id) => config.kins[id].role !== 'narrator',
+            ),
             boundary: null,
             cursor: null,
             recovering: false,
@@ -160,16 +163,39 @@ export class RoomStore {
             this.put('cycles', id, {
               id,
               revision: 0,
-              stage: 0,
+              stage: k.role === 'narrator' ? 2 : 0,
               due: null,
+              proactiveOnly: k.role === 'narrator',
               pushbacks: 0,
               proactiveDue: k.proactive.enabled
                 ? now() + proactivePeriod(k.proactive.period_seconds, random)
                 : null,
             });
         } else {
+          // Role changes preserve the relative order of remaining participants.
+          const participating = config.response.queue.initial_order.filter(
+            (id) => config.kins[id].role !== 'narrator',
+          );
+          existing.queue = existing.queue.filter((id) =>
+            participating.includes(id),
+          );
+          existing.queue.push(
+            ...participating.filter((id) => !existing.queue.includes(id)),
+          );
+          this.put('meta', 'room', existing);
           for (const [id, k] of Object.entries(config.kins)) {
             const c = this.cycle(id);
+            const proactiveOnly = k.role === 'narrator';
+            if (Boolean(c.proactiveOnly) !== proactiveOnly) {
+              c.revision++;
+              c.stage = proactiveOnly ? 2 : 0;
+              c.due = null;
+              // Never discard attempted work; it still needs acknowledgement/recovery.
+              const op = this.active(id);
+              if (op?.state === 'prepared' && op.attempts === 0)
+                this.remove('batches', op.id);
+            }
+            c.proactiveOnly = proactiveOnly;
             if (!k.proactive.enabled) c.proactiveDue = null;
             else if (c.proactiveDue === null)
               c.proactiveDue =
@@ -376,7 +402,7 @@ export class RoomStore {
     if (message.activated) return;
     for (const [kin, k] of Object.entries(this.config.kins)) {
       const c = this.cycle(kin);
-      if (message.knownTo !== kin) {
+      if (k.role !== 'narrator' && message.knownTo !== kin) {
         if (message.authorId === k.discord_bot_id)
           message.authorActivation = {
             revision: c.revision + 1,
@@ -491,7 +517,7 @@ export class RoomStore {
       const c = this.cycle(kin);
       if (c.due === null) {
         c.revision++;
-        c.stage = 0;
+        c.stage = this.config.kins[kin].role === 'narrator' ? 2 : 0;
         c.due = this.now();
         this.put('cycles', kin, c);
       }
@@ -645,6 +671,7 @@ export class RoomStore {
   private rotate(op: Exchange): void {
     if (op.rotated) return;
     const room = this.room();
+    if (!room.queue.includes(op.bridge_id)) return;
     room.queue = room.queue
       .filter((id) => id !== op.bridge_id)
       .concat(op.bridge_id);
@@ -658,7 +685,7 @@ export class RoomStore {
       k = this.config.kins[op.bridge_id];
     if (c.revision === op.revision) {
       if (next && this.pending(op.bridge_id).length) c.due = this.now();
-      else if (next && c.stage < 2) {
+      else if (next && k.role !== 'narrator' && c.stage < 2) {
         c.stage++;
         c.due = this.now() + this.delay(op.bridge_id, c.stage);
       } else c.due = null;

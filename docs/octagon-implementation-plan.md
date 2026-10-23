@@ -9,6 +9,8 @@ Status: first offline implementation complete, October 22, 2026. Work is on `cod
 3. **Independent delivery loops** — `662321f`: concurrent per-Kin fake-ready workers, exact `done.`/`next.` semantics, proactive/reactive coalescing, native/Discord reconciliation, account cooldowns, own-reply correlation, and fault tests. This checkpoint also refines store behavior discovered during integration.
 4. **Offline simulation and review docs** — this checkpoint: a readable three-Kin trace, npm scripts, configuration reference, character instructions, and explicit next-phase boundaries.
 
+The follow-up narrator-role commit makes narrators proactive-only, excludes them from the priority queue, and adds tests for queued context, zero extra turns, and safe role changes on restart.
+
 The previous documentation commits record the design discussion. Review the implementation commits individually, or compare the feature branch to `main`. Prettier runs before each commit through both an explicit format pass and the installed hook.
 
 ## Reproduce locally
@@ -36,7 +38,7 @@ The simulation uses a disposable temporary SQLite database, fake APIs, an accele
 - Three finite timed opportunities; catch-up does not consume them; `next.` at zero stays dormant.
 - Exactly-once queue rotation after `done.` or first confirmed public chunk.
 - Public replies enter peers' history; nonce-first, HTTP-first, and nonce-less echoes do not create self-dialogue.
-- Host-only proactive enablement, fixed/random range sampling, additive event pushback, restart persistence, and collision coalescing.
+- Host-only proactive enablement in the sample, narrator-only proactive invitations with no reactive turns or queue slot, fixed/random range sampling, additive event pushback, restart persistence, and collision coalescing.
 - Immutable retry payloads, lost native/Discord acknowledgements, split-post recovery, and conservative blocking for unknown outcomes.
 - Local transaction faults before/after commit, ownership guards, and rejection of inherited databases.
 - Persisted account quotas/cooldowns, private logs, safe mention allowlists, and source retention for lagging Kins.

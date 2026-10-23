@@ -8,13 +8,13 @@ function config(count = 3) {
   const c = parseConfig(readFileSync('octagon.example.yaml', 'utf8'));
   const template = structuredClone(c.kins.syzygy);
   c.kins = {};
-  const names = ['host', 'guest', 'narrator'].slice(0, count);
+  const names = ['host', 'guest', 'visitor'].slice(0, count);
   for (const [i, id] of names.entries())
     c.kins[id] = {
       ...structuredClone(template),
       kindroid_id: id,
       discord_bot_id: String(900 + i),
-      role: i === 0 ? 'host' : i === 2 ? 'narrator' : 'participant',
+      role: i === 0 ? 'host' : 'participant',
       proactive: {
         enabled: false,
         period_seconds: [30, 30],
@@ -98,3 +98,16 @@ function transports(c, clock) {
   );
 }
 module.exports = { config, fixture, message, ready, finish, transports };
+
+function narratorConfig(enabled = true) {
+  const c = config(2);
+  c.kins.narrator = {
+    ...structuredClone(c.kins.guest),
+    role: 'narrator',
+    kindroid_id: 'narrator',
+    discord_bot_id: '902',
+  };
+  c.kins.narrator.proactive.enabled = enabled;
+  return c;
+}
+module.exports.narratorConfig = narratorConfig;

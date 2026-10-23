@@ -193,11 +193,13 @@ export function validateConfig(value: unknown): OctagonConfig {
   const order = queue.initial_order;
   if (
     !Array.isArray(order) ||
-    order.length !== keys.length ||
-    new Set(order).size !== keys.length ||
-    order.some((key) => !keys.includes(key))
+    new Set(order).size !== order.length ||
+    order.some((key) => !keys.includes(key)) ||
+    keys.some((key) => kins[key].role !== 'narrator' && !order.includes(key))
   )
-    throw new Error('initial_order must list every Kin exactly once');
+    throw new Error(
+      'initial_order must list every participating Kin exactly once',
+    );
   const rawCurves = object(response.curves, 'curves', [...phases]);
   const curves = Object.fromEntries(
     phases.map((phase) => {
@@ -247,7 +249,13 @@ export function validateConfig(value: unknown): OctagonConfig {
     ),
     accounts,
     kins,
-    response: { queue: { initial_order: [...order] }, curves },
+    response: {
+      // Accept older seeds containing narrators, but exclude them from ranking.
+      queue: {
+        initial_order: order.filter((key) => kins[key].role !== 'narrator'),
+      },
+      curves,
+    },
     presentation,
     delivery: {
       max_chars: integer(d.max_chars ?? 4000, 'max_chars', 256, 100000),
