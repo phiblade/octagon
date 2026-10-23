@@ -1,12 +1,12 @@
 # Octagon configuration
 
-Status: implemented for the offline core, October 22, 2026. [`octagon.example.yaml`](../octagon.example.yaml) is parsed and tested. The inherited `.env.example` still describes the single-Kin runtime; `npm start` does not load this YAML. A live Octagon entrypoint is the next phase.
+Status: real-adapter wiring ready for local testing, October 22, 2026. `npm start` loads [`octagon.example.yaml`](../octagon.example.yaml) after you copy it to `octagon.yaml`; `.env.example` supplies the referenced credentials. `npm run check:octagon` validates without opening SQLite or making network calls. Automated checks use mocks; live verification is still pending.
 
 ## Roster and secrets
 
 Use stable lowercase aliases as keys under `kins`. Each entry identifies a native Kin, Discord bot user, account alias, bot-token environment reference, role, and proactive settings. Discord IDs must be quoted numeric strings. Native IDs and Discord bot IDs must be unique.
 
-Accounts contain `api_key_env`, naming an environment variable rather than containing its secret. Kins using the same Kindroid account must reference the same account alias so reservations and cooldowns are shared. The parser does not read the environment. `resolveCredentials()` is a separate step for future real-adapter wiring; offline tests and simulations do not use it.
+Accounts contain `api_key_env`, naming an environment variable rather than containing its secret. Kins using the same Kindroid account must reference the same account alias so reservations and cooldowns are shared. The parser does not read the environment. The live runner separately resolves credential references before opening SQLite or creating clients. Missing values, duplicate bot tokens, or the same API key under different account aliases fail startup without printing secrets. Offline core tests and simulation need no credentials.
 
 Roles are `host`, `narrator`, and `participant`. The initial host is Syzygy. A host starts conversations and participates in them; a narrator only offers proactive fictional events. Narrators have no reactive timers, timed follow-up turns, or priority-queue slot. Role alone does not enable proactive invitations or alter a personality. Each Kin has an explicit `proactive.enabled` boolean, defaulting to false.
 
@@ -85,7 +85,7 @@ presentation:
   roomId: false
 ```
 
-These preserve the inherited transcript format, adding ` | remaining-opportunities` to its footer. Dates/times remain UTC. Room-label presentation requires the embedding adapter to call `setRoomLabel()` before generating; labels come from Discord, not from the roster alias.
+These preserve the inherited transcript format, adding ` | remaining-opportunities` to its footer. Dates/times remain UTC. The Discord adapter sets the room label before enabling generation; labels come from Discord, not from the roster alias.
 
 Optional `delivery` defaults:
 
@@ -103,7 +103,7 @@ The character budget includes the full payload and footer, measured in UTF-16 un
 
 Configuration is startup-only. Existing sampled deadlines and prepared payloads remain unchanged when curves, presentation, intervals, or the initial queue seed change. New timers/batches use the new settings. Disabling proactive participation clears its deadline; enabling it samples a new one.
 
-The `kins` table stores durable state keyed by the YAML alias. Its `start_message_id` is an inclusive, permanent delivery boundary. Initially it is null. A newly added alias also records `start_after_message_id`, the largest known Discord message ID at registration, including pruned/deleted IDs and the recovery cursor. Its first accepted message after that exclusive cutoff establishes `start_message_id` atomically with the delivery receipt. Earlier messages receive no receipt for that Kin and cannot activate its response cycle or push back its proactive timer. New Kins in an empty database begin with the first eligible room message.
+The `kins` table stores durable state keyed by the YAML alias. Its `start_message_id` is an inclusive, permanent delivery boundary. Initially it is null. A newly added alias also records `start_after_message_id`, the largest known Discord message ID at registration, including pruned/deleted IDs and the recovery cursor. Its first accepted message after that exclusive cutoff establishes `start_message_id` atomically with the delivery receipt. During startup/reconnect recovery, a null boundary is finalized oldest-first after all pages are staged, so descending history pages and overlapping live messages cannot skip the earliest eligible message. Earlier messages receive no receipt for that Kin and cannot activate its response cycle or push back its proactive timer. New Kins in an empty database begin with the first eligible room message.
 
 The joining cutoff reflects stored history, not a live Discord lookup. Previously unseen messages newer than that cutoff remain eligible during catch-up. To join at the current room end after a long outage, finish catch-up with the existing roster before adding the new alias. Once registered, dormant Kins still accumulate pending context; restarting or enabling proactive generation does not move their boundary or discard their backlog.
 
@@ -111,6 +111,25 @@ Schema version 2 upgrades version-1 Octagon databases in one transaction. Existi
 
 Changing to or from the narrator role reconciles queue membership on restart, preserving the other participants' order and appending a returning participant at the bottom. It clears the old response cycle and discards only prepared exchanges with no send attempts; attempted work still finishes or reconciles without continuing the old reactive cycle. Narrator catch-up already in progress survives ordinary restarts. Changing an environment-variable reference does not itself migrate conversation state; switching to a different account/token behind an unchanged reference requires operator care.
 
-The default database path is `data/octagon.sqlite`. Use the new store only with a disposable/new database during review. It owns the SQLite file exclusively; a second process cannot share it. The live runner and migration command for the inherited single-Kin database are not implemented.
+The default database path is `data/octagon.sqlite`, resolved relative to the YAML file. Use a new database for the local trial. The store owns the SQLite file exclusively; a second process cannot share it. Migration from the inherited single-Kin database is not implemented.
 
 Unknown keys, duplicate YAML keys, aliases, invalid IDs, malformed ranges, invalid curves, and incomplete queue seeds fail validation. Errors avoid including YAML source snippets or credential values.
+
+## Live runner and timeouts
+
+The first Kin in YAML is the shared Discord event/history reader. Every Kin has a separate bot client for publication. All configured bots must log in and pass identity, channel, and permission checks before delivery begins. Reader disconnects gate new native requests until catch-up finishes; other bot disconnects pause only their Kin. Failed history fetches retry behind that gate. There is no automatic reader failover.
+
+Optional `runtime` defaults, in milliseconds:
+
+```yaml
+runtime:
+  kindroid_timeout_ms: 180000
+  discord_ready_timeout_ms: 60000
+  shutdown_timeout_ms: 30000
+```
+
+Native request and startup timeouts accept 1,000–900,000 ms. Shutdown grace accepts 1,000–120,000 ms. Discord REST calls use a 30-second timeout and no automatic server-error resend. Native timeout/abort outcomes are uncertain and reconcile before another send. The startup deadline includes login, validation, and initial catch-up; increase it for a large retained backlog.
+
+`OCTAGON_CONFIG` selects the YAML file (default `octagon.yaml`). `OCTAGON_ENV_FILE` selects the dotenv file (default `.env`); set it in the shell before launching. Shell values take precedence over dotenv values. YAML is loaded once, and Ctrl-C/SIGTERM stop timers, abort native requests, close Discord clients, and preserve unfinished work for restart. The CLI exits after the shutdown grace period if a pending operation does not settle.
+
+See the [local testing guide](octagon-local-testing.md) for a staged trial, log meanings, and recovery limits. The inherited single-Kin runner remains `npm run start:native` and uses `.env.native.example` instead of this YAML.

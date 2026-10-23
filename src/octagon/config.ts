@@ -32,6 +32,11 @@ export interface OctagonConfig {
   };
   kins: Record<string, KinConfig>;
   presentation: Presentation;
+  runtime: {
+    kindroid_timeout_ms: number;
+    discord_ready_timeout_ms: number;
+    shutdown_timeout_ms: number;
+  };
   delivery: {
     max_chars: number;
     retry_base_ms: number;
@@ -121,6 +126,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'kins',
     'presentation',
     'delivery',
+    'runtime',
   ]);
   if (root.version !== 1)
     throw new Error('Unsupported Octagon configuration version');
@@ -241,6 +247,11 @@ export function validateConfig(value: unknown): OctagonConfig {
     'max_reconcile_checks',
   ]);
   const base = integer(d.retry_base_ms ?? 2000, 'retry_base_ms', 1, 86400000);
+  const runtime = object(root.runtime ?? {}, 'runtime', [
+    'kindroid_timeout_ms',
+    'discord_ready_timeout_ms',
+    'shutdown_timeout_ms',
+  ]);
   return {
     version: 1,
     room: {
@@ -260,6 +271,26 @@ export function validateConfig(value: unknown): OctagonConfig {
       curves,
     },
     presentation,
+    runtime: {
+      kindroid_timeout_ms: integer(
+        runtime.kindroid_timeout_ms ?? 180000,
+        'kindroid_timeout_ms',
+        1000,
+        900000,
+      ),
+      discord_ready_timeout_ms: integer(
+        runtime.discord_ready_timeout_ms ?? 60000,
+        'discord_ready_timeout_ms',
+        1000,
+        900000,
+      ),
+      shutdown_timeout_ms: integer(
+        runtime.shutdown_timeout_ms ?? 30000,
+        'shutdown_timeout_ms',
+        1000,
+        120000,
+      ),
+    },
     delivery: {
       max_chars: integer(d.max_chars ?? 4000, 'max_chars', 256, 100000),
       retry_base_ms: base,
@@ -278,7 +309,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     },
   };
 }
-/** Resolve only when wiring real adapters. Offline simulations never read credentials. */
+/** Resolve only when checking/running live configuration. Never log the returned values. */
 export function resolveCredentials(
   config: OctagonConfig,
   env: Record<string, string | undefined>,
@@ -289,7 +320,7 @@ export function resolveCredentials(
       throw new Error(`Missing credential environment variable ${key}`);
     return value;
   };
-  return Object.fromEntries(
+  const resolved = Object.fromEntries(
     Object.entries(config.kins).map(([id, kin]) => [
       id,
       {
@@ -298,4 +329,19 @@ export function resolveCredentials(
       },
     ]),
   );
+  const accountKeys = new Map<string, string>(),
+    botTokens = new Set<string>();
+  for (const [id, credentials] of Object.entries(resolved)) {
+    const account = config.kins[id].account,
+      previous = accountKeys.get(credentials.kindroidApiKey);
+    if (previous !== undefined && previous !== account)
+      throw new Error(
+        'Kins sharing an API key must use the same account alias',
+      );
+    accountKeys.set(credentials.kindroidApiKey, account);
+    if (botTokens.has(credentials.discordBotToken))
+      throw new Error('Each Kin must use a distinct Discord bot token');
+    botTokens.add(credentials.discordBotToken);
+  }
+  return resolved;
 }

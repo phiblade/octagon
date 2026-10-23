@@ -1,11 +1,11 @@
 {
-  "name": "kindroid-discord-native",
+  "name": "octagon",
   "version": "1.0.1",
-  "description": "Durable Discord home-room connector for the native Kindroid API",
-  "main": "dist/index.js",
+  "description": "Multi-Kin Discord room bridge with durable delivery and independent response cycles",
+  "main": "dist/octagon/main.js",
   "scripts": {
-    "start": "npm run build && node dist/index.js",
-    "dev": "ts-node-dev --respawn src/index.ts",
+    "start": "npm run build && node dist/octagon/main.js",
+    "dev": "ts-node-dev --respawn src/octagon/main.ts",
     "build": "tsc",
     "watch": "tsc -w",
     "lint": "eslint \"src/**/*.ts\"",
@@ -19,7 +19,10 @@
     "prepare": "node scripts/install-hooks.cjs",
     "start:legacy": "npm run build && node dist/legacy-index.js",
     "test:octagon": "npm run build && node --test test/octagon-*.test.cjs",
-    "simulate:octagon": "npm run build && node dist/octagon/simulate.js"
+    "simulate:octagon": "npm run build && node dist/octagon/simulate.js",
+    "start:octagon": "npm start",
+    "start:native": "npm run build && node dist/index.js",
+    "check:octagon": "npm run build && node dist/octagon/main.js --check"
   },
   "keywords": [
     "discord",

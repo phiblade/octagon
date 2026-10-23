@@ -1,6 +1,6 @@
 # Octagon: multi-Kin room design
 
-Status: first offline implementation, October 22, 2026. The core, SQLite state, fake transports, response cycles, and per-Kin starting boundaries are implemented under `src/octagon/`. **Live Octagon adapters and migration from the inherited single-Kin database are still future work.** `npm start` continues to run the inherited single-Kin connector.
+Status: real-adapter wiring ready for local testing, October 22, 2026. The core, SQLite state, response cycles, per-Kin boundaries, real Discord/Kindroid adapters, and local runner are implemented under `src/octagon/`. `npm start` runs Octagon; the inherited connector remains `npm run start:native`. Automated checks use mocked networks. Live verification, deployment, and migration from the inherited single-Kin database remain pending.
 
 ## Purpose
 
@@ -44,7 +44,7 @@ A database has one process owner, enforced through SQLite exclusive locking plus
 
 ## Recovery and boundaries
 
-The first accepted room message establishes the shared ingestion boundary. Each Kin also has an inclusive `start_message_id`, fixed when its first eligible message is stored. Adding an alias on restart creates a `kins` record with an exclusive `start_after_message_id` cutoff at the latest stored room ID, including tombstones and the recovery cursor. The new Kin receives only messages beyond that cutoff, while existing Kins keep all pending progress. Until the first eligible message arrives, the cutoff persists across restarts. Excluded old messages do not trigger timers or proactive pushback for the newcomer.
+The first accepted room message establishes the shared ingestion boundary. Each Kin also has an inclusive `start_message_id`, fixed with its first eligible receipt. Recovery defers new boundaries until all pages are staged, then finalizes them oldest-first. Adding an alias on restart creates a `kins` record with an exclusive `start_after_message_id` cutoff at the latest stored room ID, including tombstones and the recovery cursor. The new Kin receives only messages beyond that cutoff, while existing Kins keep all pending progress. Until the first eligible message arrives, the cutoff persists across restarts. Excluded old messages do not trigger timers or proactive pushback for the newcomer.
 
 This cutoff uses local history. Backfilled messages newer than it are eligible, even if they occurred while the bridge was offline. Finish catch-up before adding a Kin when its intended joining point is the current room end. A Kin already registered but dormant retains its backlog. Version-1 Octagon databases upgrade atomically to version 2, seeding existing Kins from the original room boundary without resetting delivery state. Alias additions are supported; removal and identity reassignment still require explicit migration.
 
@@ -52,9 +52,17 @@ The core exposes `beginRecovery()`, normal deduplicated ingestion, and `complete
 
 Already-staged events survive restart. Their activity is applied once after recovery, using original message times. Overdue work coalesces into one current opportunity, not a burst of missed polls. Live events use receipt time for debounce while retaining original timestamps in the transcript.
 
-Send intent is committed before calling either API. Unknown outcomes reconcile against remote history/receipts; absence is never permission to resend. Definitive rejection can retry the same payload. Reconciliation eventually blocks that Kin if evidence remains insufficient. A database-transition failure stops the affected worker and surfaces through `settled()`; raw provider errors are not logged because they may contain private data.
+Send intent is committed before calling either API. Unknown outcomes reconcile against remote history/receipts; absence is never permission to resend. Definitive rejection can retry the same payload. Reconciliation eventually blocks that Kin if evidence remains insufficient. A database-transition failure stops the affected worker and surfaces through `settled()`; the live runner shuts down the process on that fatal event. Raw provider errors are not logged because they may contain private data.
 
-Account limits are shared by account alias: 10 requests per 30 seconds, plus 600 history lookups per 24 hours, following the inherited adapter's policy. Reservations and provider cooldowns persist. Waiting for quota does not spend an opportunity or freeze an outdated new batch. A future HTTP adapter must account for every request, including pagination, without double-reserving requests already accounted for by the core.
+Account limits are shared by account alias: 10 requests per 30 seconds, plus 600 history lookups per 24 hours, following the inherited adapter's policy. Reservations and provider cooldowns persist. Waiting for quota does not spend an opportunity or freeze an outdated new batch. The HTTP adapter uses the core reservation for its first request and reserves every subsequent history page separately. Per-batch history cursors and matched user-message IDs survive restart. Exhausting the daily history quota delays reconciliation without blocking ordinary sends; provider cooldowns still apply across the account.
+
+## Live connection ownership
+
+The first configured Kin's Discord client reads the shared room once, while each Kin posts through its own bot. All clients pass identity, guild-channel, and permission checks before startup completes. A fresh database begins with its first new eligible gateway message, not the historical room contents. Existing databases recover from their saved cursor before new native requests.
+
+Reader disconnects invalidate any in-progress recovery, gate new native requests, and trigger catch-up when the reader returns. Non-reader disconnects pause only their Kin. A fetch failure leaves the recovery gate closed and retries. Live events overlapping catch-up are deduplicated; the saved cursor advances only when every required history page succeeds. Discord HTTP receipts and gateway nonces share the same durable publication records.
+
+Ctrl-C/SIGTERM abort native HTTP, cancel future timers, destroy clients, drain in-progress operations, and close SQLite. The CLI bounds shutdown with a configurable grace period; an interrupted operation reconciles after restart. Configuration preflight makes no network calls and opens no database. See the [local testing guide](octagon-local-testing.md).
 
 ## Proactive opportunities
 
@@ -70,8 +78,8 @@ The compact empty invitation is just batch ID, a blank line, and footer. There i
 
 ## Review boundary
 
-The [review guide](octagon-implementation-plan.md) maps the implementation to commits and reproducible offline checks. [Kin instructions](octagon-kin-instructions.md) are provided for review, not installation on the existing service.
+The [review guide](octagon-implementation-plan.md) maps the implementation to commits and reproducible offline checks. [Kin instructions](octagon-kin-instructions.md) must be installed for the Octagon local trial; they do not belong on a Kin still served by the inherited connector.
 
-Live Discord fan-in/backfill, real multi-Kin API wiring, account pagination integration, roster removal/reassignment, and cutover/rollback need the next implementation phase. Images, reactions, room whitelists, random-only response mode, weighted activity scoring, and a separate scripted narrator engine remain deferred.
+Live provider verification, roster removal/reassignment, inherited-database migration, and cutover/rollback remain separate work. Images, reactions, room whitelists, random-only response mode, weighted activity scoring, and a separate scripted narrator engine remain deferred.
 
 Continuous activity may keep resetting initial timers; multiple Kins may sustain a conversation indefinitely by activating one another. No starvation deadline, global conversation budget, or automatic engagement scoring has been added.

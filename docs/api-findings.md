@@ -1,6 +1,6 @@
 # API limits and recovery findings
 
-Checked October 21, 2026. These findings separate published behavior from assumptions for the native bridge.
+Native Kindroid and Discord contracts rechecked October 22, 2026; Railway/SQLite findings below were checked October 21. These findings separate published behavior from assumptions for the native bridge and Octagon.
 
 ## Kindroid message size
 
@@ -15,6 +15,8 @@ Include headers, batch ID, labels, and separators in the budget. A batch may con
 The API uses Bearer authentication. `POST /v1/send-message` takes `ai_id`, `message`, and `stream`; non-streaming replies are plain text. A successful HTTP status can still carry a generation error prefixed `<<ERROR>>`. The documented account-wide rate limit is 10 requests per 30 seconds.
 
 `GET /v1/get-chat-messages` provides history with sender metadata and message IDs, oldest-first, using timestamp pagination. Its additional limit is 600 requests per 24 hours. Use it for uncertain-outcome recovery rather than continual polling. No send-message idempotency parameter is documented. [Native API reference](https://kindroid.ai/v2/docs/api-documentation/)
+
+Octagon reserves the first request in its delivery loop and every additional history page in the native adapter. All Kins sharing an account share the quota. History cursors and exact-payload match evidence persist per exchange. A local history-quota wait does not become an account-wide cooldown for ordinary sends. This wiring is covered by mocked requests; live reconciliation and the input-size assumption still require controlled verification.
 
 ## Discord posting
 

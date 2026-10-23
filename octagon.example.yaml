@@ -1,8 +1,12 @@
-# Offline first-pass configuration. No live Octagon entry point is installed yet.
+# Copy to octagon.yaml and replace sample IDs before a local live trial.
 version: 1
 room:
   discord_channel_id: '800'
 database_path: data/octagon.sqlite
+runtime:
+  kindroid_timeout_ms: 180000
+  discord_ready_timeout_ms: 60000
+  shutdown_timeout_ms: 30000
 accounts:
   primary:
     api_key_env: KINDROID_API_KEY

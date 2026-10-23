@@ -1,139 +1,73 @@
 # Octagon
 
-Octagon brings several Kins into one Discord room, with shared durable history and independent response cycles. The **first offline implementation** now includes YAML configuration, SQLite delivery state, queue-based timing discounts, and proactive host/narrator machinery. Public speech or `done.` yields priority; `next.` retains it. Narrators have a proactive voice only: room messages do not trigger them, and they occupy no priority slot. Only the host is proactively enabled in the sample.
+Octagon connects several Kindroids to one Discord room in a single Node process. It keeps shared history in SQLite, tracks delivery separately for each Kin, and gives each character an independent response cycle. Public speech or `done.` yields queue priority; `next.` retains it. Narrators only offer proactive events and do not occupy a queue slot.
 
-Review the [implementation checkpoints](docs/octagon-implementation-plan.md), [design](docs/octagon-design.md), [configuration](docs/octagon-configuration.md), and [character instructions](docs/octagon-kin-instructions.md).
+The real Discord and Kindroid adapters are wired for **local testing**. Automated tests use mocked networks; this version has not been tested against live services or deployed.
 
-Use Node 22.13 or newer to try it without credentials:
+## Local setup
+
+Use Node **22.13 or newer**:
 
 ```sh
 npm ci
-npm run test:octagon
-npm run simulate:octagon
-```
-
-The simulation uses fake APIs, a fake clock, and disposable SQLite state. It traces two participating Kins, queue rotation, quiet follow-ups, and host initiation. The third Kin is a narrator whose proactive timer is disabled, so it caches context without speaking.
-
-**Live Octagon adapters and migration from the inherited single-Kin database are not implemented yet.** Octagon's own database supports adding Kins with individual starting boundaries and upgrades its earlier schema without resetting delivery progress. `npm start` still runs the inherited single-Kin bridge described below. Keep its existing protocol instructions until a deliberate cutover.
-
-## Inherited single-Kin bridge
-
-The instructions below describe the working baseline, including its existing `none.` / `more.` controls. Do not replace a live Kin's instructions with the proposed Octagon protocol yet.
-
-Connect one Discord home room to a dedicated Kindroid through its native API. The bridge stores incoming messages in SQLite, delivers them in batches, and posts the Kin's replies back to the room. Messages do not need to mention the bot. DMs and other rooms are ignored.
-
-## Setup
-
-Use Node **22.13 or later**. Install dependencies and create `.env` if it does not already exist:
-
-```sh
-npm install
+test -f octagon.yaml || cp octagon.example.yaml octagon.yaml
 test -f .env || cp .env.example .env
 ```
 
-Set these values in `.env`:
+Edit `octagon.yaml` with the room's numeric Discord channel ID, each Kin's native ID and Discord bot user ID, and its credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-Kin `.env` needs the variable names referenced by the YAML, such as `SYZYGY_DISCORD_BOT_TOKEN`.
 
-| Variable                  | Value                                         |
-| ------------------------- | --------------------------------------------- |
-| `DISCORD_BOT_TOKEN`       | Discord bot token                             |
-| `DISCORD_BOT_ID`          | Numeric bot user ID, without `@`              |
-| `DISCORD_HOME_CHANNEL_ID` | Numeric home-channel ID, without `#`          |
-| `KINDROID_AI_ID`          | Native Kin ID                                 |
-| `KINDROID_API_KEY`        | Native Kindroid API key                       |
-| `BRIDGE_DATABASE_PATH`    | SQLite path; defaults to `data/native.sqlite` |
-
-Enable **Message Content Intent** for the Discord bot. Give it **View Channel**, **Read Message History**, and **Send Messages** permissions in its home room. A thread needs **Send Messages in Threads**.
-
-Give the Kin the [bridge instructions](docs/milestone-3.md#kin-instructions), then start:
+Each Kin needs its own Discord bot token. Kins on the same Kindroid account share one account alias and API key. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). DMs and other rooms are ignored.
 
 ```sh
+npm run check:octagon
 npm start
 ```
 
-This builds the application, catches up on missed Discord messages, delivers queued messages to Kindroid, and posts replies. Use one process for this bot/Kin/database; stop a local instance before starting it on another host.
+The check command validates YAML and credential references without opening SQLite or making network calls; it does not verify credentials with providers. `npm start` logs in all bots, validates identities/permissions, completes room catch-up, and enables delivery. Before starting, give each participating Kin the [Octagon instructions](docs/octagon-kin-instructions.md) and stop any other bridge using those same Kins or bots. Start the local trial with one Kin and proactive generation disabled, then add a second after checking the basic flow.
 
-For intake only, without Kindroid requests or Discord replies:
+`OCTAGON_CONFIG` selects another YAML file; `OCTAGON_ENV_FILE` selects another dotenv file. Database paths are relative to the YAML file. Defaults are `octagon.yaml`, `.env`, and `data/octagon.sqlite`. Local configuration, credentials, databases, and journals are ignored by Git.
 
-```sh
-npm run ingest:native
-```
+Use **Ctrl-C** to stop. Native requests are aborted, unfinished work remains durable, and restart reconciles uncertain outcomes. See the [local testing and recovery guide](docs/octagon-local-testing.md) before experimenting with interrupted requests or moving the live conversation.
 
-Run either intake or full delivery, not both against the same database. `.env` and local database files are excluded from Git.
+## Behavior
 
-## Conversation format
+- The first new room message establishes a fresh database's history boundary. Restart fetches available messages since its saved catch-up cursor before new native requests.
+- Each Kin has an independent delivery boundary. A new roster alias starts after stored room history; existing Kins retain pending progress. Finish catch-up before adding a Kin if it should join at the current room end after an outage.
+- The first configured Kin's bot reads the shared room. Every Kin posts through its own bot. A reader disconnect pauses new generations until catch-up; other bot disconnects pause only their own Kin.
+- Response phases use three configurable fuzzy logarithmic curves. New messages reset participating Kins' initial countdowns. `next.` catches up or waits for a remaining opportunity; `done.` and public speech end that cycle. New activity can begin another.
+- Proactive timers accept fixed or random ranges in seconds and are pushed back by public activity. Only the host is enabled in the example. Narrators never join reactive conversation.
+- Text and readable embed text are supported. Images, attachments, reactions, and multiple rooms are deferred. Edits affect unattempted context; live deletions omit unattempted messages. Offline deletions are not reconciled.
 
-A default delivery looks like this:
+A delivery retains the compact format with a two-number footer:
 
 ```text
 9c78273d-48e1-4e84-b7fd-4f0a92b51366
 234567890123456789 Bob
-345678901234567890 Phil
 
-10/21 09:41 **Bob**
-Hey, how's everyone doing?
+10/22 19:41 **Bob**
+Anyone know why the lantern outside went out?
 
-10/21 09:42 **Phil**
-Pretty good. What do you think?
-
-0
+0 | 2
 ```
 
-The header contains the unique batch ID and one `author-ID Name` line per speaker. Double newlines separate the header, messages, and final remaining-message count. Message dates/times are original Discord posting times in UTC. Repeated line breaks in delivered message bodies collapse to one; original text remains in SQLite.
+The footer is `remaining-messages | remaining-opportunities`. Dates/times are UTC. Only exact lowercase `done.` and `next.`, after trimming whitespace, stay private. Other valid replies are posted, including during catch-up. Long replies split into ordered Discord chunks; role/everyone notifications are disabled.
 
-The Kin chooses whether to speak:
-
-- Exact lowercase `none.` means no public reply.
-- Exact lowercase `more.` continues catch-up when messages remain.
-- Other nonempty, non-error replies are posted, even during catch-up. Replies longer than 2,000 UTF-16 units are split into ordered chunks.
-
-Control replies tolerate surrounding whitespace, but quotation marks or additional text make them public speech. Deliberate `<@ID>` mentions can notify known participants; role and everyone notifications are disabled.
-
-## Presentation settings
-
-These `.env` switches accept `yes` or `no`:
-
-```dotenv
-CONTENT_PREPEND_MESSAGE_ID=no
-CONTENT_PREPEND_DATE=yes
-CONTENT_PREPEND_TIME=yes
-CONTENT_PREPEND_ROOM_LABEL=no
-CONTENT_PREPEND_ROOM_ID=no
-```
-
-Message headers put enabled fields in this order: message ID, `MM/DD`, `HH:mm`, then the bold speaker name. Enabled room metadata appears immediately after the batch ID. Restart after changing settings; only newly prepared batches use the new format. Saved batches keep their original text for retries and recovery.
-
-See [`.env.example`](.env.example) for batch-size, timeout, and retry settings. The default complete-message budget is 4,000 UTF-16 units, including metadata; this is an initial assumption based on the chat limit, not a verified native API maximum.
-
-## Persistence and recovery
-
-The first new eligible message establishes a permanent history boundary. Older room history is excluded. Startup/reconnect backfill recovers available messages after that boundary before new Kindroid requests begin. Repeated events are deduplicated by Discord ID, and the bot's own messages are not sent back to the Kin.
-
-New arrivals are saved while generation is in progress. Edits update unattempted queued text; prepared snapshots stay immutable and later edits are not redelivered. Live deletions cancel unattempted work. Deletions that happen while the bridge is offline are not reconciled yet.
-
-SQLite preserves pending input, exact outgoing batches, replies, and posting receipts. Unknown request outcomes are reconciled conservatively and eventually blocked when evidence is insufficient; absence from history never authorizes a blind resend. See the [recovery runbook](docs/milestone-3.md#api-and-durable-recovery) before resolving blocked work or restoring a backup.
-
-Keep the database and its journals on persistent storage and back them up together using a SQLite-aware backup or coordinated snapshot. For Railway, configure one process and a volume mounted at `/data`, with `BRIDGE_DATABASE_PATH=/data/native.sqlite`. Moving the existing database preserves its boundary and delivery history; a fresh database starts a new boundary. Deployment configuration and restore verification are separate operational steps, not performed by `npm start`.
-
-## Current scope
-
-The bridge handles text messages, embed text, live edits/deletions, and one home room. Embed titles, descriptions, fields (`Name: value`), and destination links follow the ordinary message text. Decorative icons, thumbnails, and colors are omitted. Images, attachments, reactions, and room whitelists are not implemented. It does not reset or configure the Kin's personality automatically.
-
-GitHub commit notifications are delivered as readable embed text, including the commit description and links. Restart the bridge after updating to enable new ingestion behavior; messages already delivered to the Kin are not replayed.
-
-Normal delivery has been exercised locally. Automated tests use fake transports or mocked HTTP/Discord responses; live interrupted-generation recovery and backup restoration still need controlled verification.
-
-## Development
+## Development and review
 
 ```sh
+npm run test:octagon
+npm run simulate:octagon
 npm test
 npm run lint
-npm run simulate:native
 npm run format:check
 ```
 
-Prettier runs on staged files before every commit through Husky/lint-staged. `npm run format` formats the repository; `npm run prepare` reinstalls the hook. Tests and simulation do not send live messages.
+Tests and simulation need no credentials. Prettier runs before each commit through Husky/lint-staged; `npm run format` formats the repository. Reviewable work remains on the feature branch until an explicit merge/deployment decision.
 
-- [Kin instructions and runtime details](docs/milestone-3.md)
-- [Design](docs/design.md)
-- [Implementation milestones](docs/implementation-plan.md)
-- [API findings and verification checklist](docs/api-findings.md)
+- [Configuration](docs/octagon-configuration.md)
+- [Design](docs/octagon-design.md)
+- [Implementation checkpoints](docs/octagon-implementation-plan.md)
+- [Character instructions](docs/octagon-kin-instructions.md)
+- [API findings](docs/api-findings.md)
+
+The inherited single-Kin connector remains available as `npm run start:native`, using `.env.native.example` and the [original protocol/setup](docs/native-bridge.md). Octagon does not automatically migrate that database or change existing Kin personalities.
