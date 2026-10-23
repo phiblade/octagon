@@ -15,6 +15,8 @@ import { Exchange, RoomStore } from './store';
 export interface Transports {
   kin: KinTransport;
   discord: DiscordTransport;
+  /** Reconnect/permission checks wake the room when this Kin can operate again. */
+  available?: () => boolean;
 }
 export type Log = (
   event: string,
@@ -142,6 +144,7 @@ class Worker {
   }
   private async drain(): Promise<void> {
     while (!this.stopped) {
+      if (this.api.available && !this.api.available()) return;
       const active = this.store.active(this.id);
       if (active?.state === 'confirmed') {
         const chunk = this.store.nextChunk(active.id);

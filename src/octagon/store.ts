@@ -448,30 +448,38 @@ export class RoomStore {
       knownTo,
     };
     this.put('messages', event.id, message);
-    for (const kin of Object.keys(this.config.kins)) {
-      const state = this.kin(kin);
-      if (state.start_message_id !== null) {
-        if (BigInt(event.id) < BigInt(state.start_message_id)) continue;
-      } else {
-        if (
-          state.start_after_message_id !== null &&
-          BigInt(event.id) <= BigInt(state.start_after_message_id)
-        )
-          continue;
-        state.start_message_id = event.id;
-        this.put('kins', kin, state);
-      }
-      this.put('receipts', this.receiptId(kin, event.id), {
-        kin,
-        message: event.id,
-        version: message.version,
-        offset: kin === knownTo ? event.content.length : 0,
-        attempted: kin === knownTo,
-        delivered: kin === knownTo,
-      });
-    }
+    this.ensureReceipts(message, room.recovering);
     if (!room.recovering) this.activate(message);
     return 'created';
+  }
+  private ensureReceipts(message: Message, recovering: boolean): void {
+    for (const kin of Object.keys(this.config.kins)) {
+      const key = this.receiptId(kin, message.id);
+      if (this.get<Receipt>('receipts', key)) continue;
+      const state = this.kin(kin);
+      if (state.start_message_id !== null) {
+        if (BigInt(message.id) < BigInt(state.start_message_id)) continue;
+      } else {
+        // Discord pages arrive newest-first. Stage sources durably, then choose
+        // a newcomer's first message oldest-first when recovery completes.
+        if (recovering) continue;
+        if (
+          state.start_after_message_id !== null &&
+          BigInt(message.id) <= BigInt(state.start_after_message_id)
+        )
+          continue;
+        state.start_message_id = message.id;
+        this.put('kins', kin, state);
+      }
+      this.put('receipts', key, {
+        kin,
+        message: message.id,
+        version: message.version,
+        offset: kin === message.knownTo ? message.content.length : 0,
+        attempted: kin === message.knownTo,
+        delivered: kin === message.knownTo,
+      });
+    }
   }
   private activate(message: Message): void {
     if (message.activated) return;
@@ -524,8 +532,10 @@ export class RoomStore {
       room.recovering = false;
       room.cursor = cursor;
       this.put('meta', 'room', room);
-      for (const message of this.all<Message>('messages').sort(byId))
+      for (const message of this.all<Message>('messages').sort(byId)) {
+        this.ensureReceipts(message, false);
         this.activate(message);
+      }
     });
   }
   pending(kin: string): StoredMessage[] {
@@ -566,6 +576,13 @@ export class RoomStore {
   }
   chunk(id: string): Chunk {
     return this.get<Chunk>('chunks', id)!;
+  }
+  discordReceipt(nonce: string): string | undefined {
+    return (
+      this.all<Chunk>('chunks').find(
+        (c) => c.nonce === nonce && c.state === 'confirmed',
+      )?.discord_id ?? undefined
+    );
   }
   nextChunk(batch: string): Chunk | undefined {
     return this.all<Chunk>('chunks')

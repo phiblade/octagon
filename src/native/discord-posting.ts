@@ -4,7 +4,6 @@ import {
   Message,
   PermissionFlagsBits,
 } from 'discord.js';
-import { BridgeStore } from './store';
 import { discordMessage } from './discord-ingestion';
 import {
   Chunk,
@@ -12,13 +11,21 @@ import {
   PermanentFailure,
   Reconciliation,
   RejectedRequest,
+  IncomingMessage,
 } from './types';
+
+/** The native and multi-Kin stores expose the same small posting boundary. */
+export interface DiscordPostingStore {
+  config(id: string): { channelId: string; botId: string };
+  ingest(id: string, message: IncomingMessage): unknown;
+  discordReceipt(nonce: string): string | undefined;
+}
 
 /** Uses the client's rate limiter, but disables automatic 5xx/network retries in the runtime. */
 export class DiscordPosting implements DiscordTransport {
   private readonly config;
   constructor(
-    private readonly store: BridgeStore,
+    private readonly store: DiscordPostingStore,
     private readonly bridgeId: string,
     private readonly client: Client,
   ) {
