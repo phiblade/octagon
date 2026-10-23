@@ -1,4 +1,12 @@
-# Kindroid Discord Native
+# Octagon
+
+Octagon is a planned multi-Kin Discord room system, starting from the [Kindroid Discord Native](https://github.com/phiblade/kindroid-discord-native) connector. **The code currently implements only the inherited single-Kin bridge.** Multi-Kin configuration, the new reply protocol, and scheduling are not implemented.
+
+Start with the [Octagon design discussion](docs/octagon-design.md) and [implementation/review plan](docs/octagon-implementation-plan.md). Scheduling behavior is tentative; the examples in those documents are not an approved implementation specification.
+
+## Inherited single-Kin bridge
+
+The instructions below describe the working baseline, including its existing `none.` / `more.` controls. Do not replace a live Kin's instructions with the proposed Octagon protocol yet.
 
 Connect one Discord home room to a dedicated Kindroid through its native API. The bridge stores incoming messages in SQLite, delivers them in batches, and posts the Kin's replies back to the room. Messages do not need to mention the bot. DMs and other rooms are ignored.
 

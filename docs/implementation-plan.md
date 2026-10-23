@@ -1,5 +1,7 @@
 # Native bridge implementation plan
 
+This is the inherited single-Kin project's plan, retained for reference. Octagon work follows the separate [implementation/review plan](octagon-implementation-plan.md). The Railway trial below is historical planning, not the current deployment plan.
+
 This plan implements [the agreed design](design.md) incrementally. Milestones 1–3 are implemented with automated tests. `npm start` now runs the native connector; [milestone 3](milestone-3.md) describes setup and the remaining live verification.
 
 ## Milestone 1 Storage and delivery simulation
