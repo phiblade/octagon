@@ -57,6 +57,7 @@ export interface Exchange extends Batch {
   pushbacks: number;
   complete: boolean;
   rotated: boolean;
+  native_recovery?: { cursor: number | null; matched_id: string | null };
 }
 interface Room {
   queue: string[];
@@ -573,6 +574,26 @@ export class RoomStore {
   }
   exchange(id: string): Exchange {
     return this.get<Exchange>('batches', id)!;
+  }
+  nativeRecovery(id: string): {
+    cursor: number | null;
+    matched_id: string | null;
+  } {
+    const op = this.exchange(id);
+    if (!op) throw new Error('Unknown exchange');
+    return op.native_recovery ?? { cursor: null, matched_id: null };
+  }
+  saveNativeRecovery(
+    id: string,
+    cursor: number | null,
+    matchedId: string | null,
+  ): void {
+    this.tx(() => {
+      const op = this.exchange(id);
+      if (!op) throw new Error('Unknown exchange');
+      op.native_recovery = { cursor, matched_id: matchedId };
+      this.put('batches', id, op);
+    });
   }
   chunk(id: string): Chunk {
     return this.get<Chunk>('chunks', id)!;

@@ -213,6 +213,7 @@ class Worker {
     if (
       kind === 'batches' &&
       error instanceof RejectedRequest &&
+      !(error instanceof RetryLater) &&
       error.retryAfterMs !== undefined
     )
       this.store.cooldown(this.store.config.kins[this.id].account, at);

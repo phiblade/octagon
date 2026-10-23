@@ -1,4 +1,3 @@
-import { BridgeStore } from './store';
 import {
   Batch,
   KinTransport,
@@ -8,6 +7,28 @@ import {
   RejectedRequest,
   RetryLater,
 } from './types';
+
+export interface KindroidStore {
+  reserveApiRequest(now: number, history: boolean): number;
+  deferApiUntil(until: number): void;
+  nativeRecovery(batchId: string): {
+    cursor: number | null;
+    matched_id: string | null;
+  };
+  saveNativeRecovery(
+    batchId: string,
+    cursor: number | null,
+    matchedId: string | null,
+  ): void;
+}
+export interface KindroidOptions {
+  fetch?: typeof fetch;
+  now?: () => number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** Octagon reserves the first request before freezing a batch; extra pages reserve here. */
+  firstRequestReserved?: boolean;
+}
 
 type HistoryMessage = {
   id: string;
@@ -67,23 +88,24 @@ export function retryAfter(value: string | null, now: number): number {
   return Number.isFinite(delay) && delay >= 0 ? Math.max(1000, delay) : 30000;
 }
 
-/** One account per SQLite database. No automatic HTTP retries or conversation mutations on recovery. */
+/** State is scoped to one account. No hidden HTTP retries or conversation mutations on recovery. */
 export class NativeKindroid implements KinTransport {
   constructor(
-    private readonly store: BridgeStore,
+    private readonly store: KindroidStore,
     private readonly apiKey: string,
-    private readonly options: {
-      fetch?: typeof fetch;
-      now?: () => number;
-      timeoutMs?: number;
-      signal?: AbortSignal;
-    } = {},
+    private readonly options: KindroidOptions = {},
   ) {
     if (!apiKey.trim()) throw new Error('KINDROID_API_KEY is required');
   }
-  private async request(path: string, body?: object): Promise<Response> {
+  private async request(
+    path: string,
+    body?: object,
+    reserved = false,
+  ): Promise<Response> {
     const now = this.options.now?.() ?? Date.now();
-    const wait = this.store.reserveApiRequest(now, body === undefined);
+    const wait = reserved
+      ? 0
+      : this.store.reserveApiRequest(now, body === undefined);
     if (wait)
       throw new RetryLater('Kindroid account rate limit; waiting', wait);
     const timeout = AbortSignal.timeout(this.options.timeoutMs ?? 180000);
@@ -125,11 +147,15 @@ export class NativeKindroid implements KinTransport {
     return response;
   }
   async send(kinId: string, batch: Batch): Promise<NativeReply> {
-    const response = await this.request('send-message', {
-      ai_id: kinId,
-      message: batch.payload,
-      stream: false,
-    });
+    const response = await this.request(
+      'send-message',
+      {
+        ai_id: kinId,
+        message: batch.payload,
+        stream: false,
+      },
+      this.options.firstRequestReserved,
+    );
     if (response.headers.get('content-type')?.includes('application/json')) {
       await response.body?.cancel();
       throw new Error(
@@ -157,7 +183,11 @@ export class NativeKindroid implements KinTransport {
     for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
       const query = new URLSearchParams({ ai_id: kinId, limit: '100' });
       if (cursor !== null) query.set('start_after_timestamp', String(cursor));
-      const response = await this.request(`get-chat-messages?${query}`);
+      const response = await this.request(
+        `get-chat-messages?${query}`,
+        undefined,
+        pageNumber === 0 && this.options.firstRequestReserved,
+      );
       let data: unknown;
       try {
         data = await response.json();
