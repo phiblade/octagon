@@ -1,0 +1,38 @@
+# Offline first-pass configuration. No live Octagon entry point is installed yet.
+version: 1
+room:
+  discord_channel_id: '800'
+database_path: data/octagon.sqlite
+accounts:
+  primary:
+    api_key_env: KINDROID_API_KEY
+response:
+  queue:
+    initial_order: [syzygy]
+  curves:
+    initial:
+      base_seconds: 10
+      max_discount_seconds: 5
+      shape: 1
+      fuzz_seconds: 1
+    settlement:
+      base_seconds: 12
+      max_discount_seconds: 5
+      shape: 1
+      fuzz_seconds: 1
+    reflection:
+      base_seconds: 14
+      max_discount_seconds: 5
+      shape: 1
+      fuzz_seconds: 1
+kins:
+  syzygy:
+    role: host
+    kindroid_id: your_syzygy_kin_id
+    account: primary
+    discord_bot_id: '900'
+    discord_bot_token_env: SYZYGY_DISCORD_BOT_TOKEN
+    proactive:
+      enabled: true
+      period_seconds: [1800, 1800]
+      event_pushback_seconds: 30

@@ -1,0 +1,290 @@
+import { parseDocument } from 'yaml';
+import { Presentation, defaultPresentation } from '../native/presentation';
+
+export const phases = ['initial', 'settlement', 'reflection'] as const;
+export type Phase = (typeof phases)[number];
+export interface Curve {
+  base_seconds: number;
+  max_discount_seconds: number;
+  shape: number;
+  fuzz_seconds: number;
+}
+export interface KinConfig {
+  role: 'host' | 'narrator' | 'participant';
+  kindroid_id: string;
+  account: string;
+  discord_bot_id: string;
+  discord_bot_token_env: string;
+  proactive: {
+    enabled: boolean;
+    period_seconds: [number, number];
+    event_pushback_seconds: number;
+  };
+}
+export interface OctagonConfig {
+  version: 1;
+  room: { discord_channel_id: string };
+  database_path: string;
+  accounts: Record<string, { api_key_env: string }>;
+  response: {
+    queue: { initial_order: string[] };
+    curves: Record<Phase, Curve>;
+  };
+  kins: Record<string, KinConfig>;
+  presentation: Presentation;
+  delivery: {
+    max_chars: number;
+    retry_base_ms: number;
+    retry_max_ms: number;
+    max_reconcile_checks: number;
+  };
+}
+type MapValue = Record<string, unknown>;
+function object(value: unknown, path: string, keys?: string[]): MapValue {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error(`${path} must be a mapping`);
+  const result = value as MapValue;
+  if (keys && Object.keys(result).some((key) => !keys.includes(key)))
+    throw new Error(`${path} contains an unknown setting`);
+  return result;
+}
+function string(value: unknown, path: string): string {
+  if (typeof value !== 'string' || !value.trim())
+    throw new Error(`${path} must be a nonempty string`);
+  return value;
+}
+function number(value: unknown, path: string, min = 0, max = 86400): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max
+  )
+    throw new Error(`${path} must be a finite number from ${min} to ${max}`);
+  return value;
+}
+function integer(
+  value: unknown,
+  path: string,
+  min: number,
+  max: number,
+): number {
+  const result = number(value, path, min, max);
+  if (!Number.isSafeInteger(result))
+    throw new Error(`${path} must be an integer`);
+  return result;
+}
+function boolean(value: unknown, path: string): boolean {
+  if (typeof value !== 'boolean')
+    throw new Error(`${path} must be true or false`);
+  return value;
+}
+function id(value: unknown, path: string): string {
+  const result = string(value, path);
+  if (!/^[1-9]\d{0,19}$/.test(result))
+    throw new Error(`${path} must be a quoted numeric Discord ID`);
+  return result;
+}
+function alias(value: string): void {
+  if (
+    !/^[a-z][a-z0-9_]*$/.test(value) ||
+    ['constructor', 'prototype'].includes(value)
+  )
+    throw new Error('Roster/account aliases must be lowercase identifiers');
+}
+function envName(value: unknown, path: string): string {
+  const result = string(value, path);
+  if (!/^[A-Z][A-Z0-9_]*$/.test(result))
+    throw new Error(`${path} must name an environment variable`);
+  return result;
+}
+export function parseConfig(source: string): OctagonConfig {
+  const doc = parseDocument(source, { uniqueKeys: true });
+  // Do not include YAML snippets in diagnostics: a mistaken config may contain secrets.
+  if (doc.errors.length || doc.warnings.length)
+    throw new Error('Invalid Octagon YAML');
+  let value: unknown;
+  try {
+    value = doc.toJS({ maxAliasCount: 0 });
+  } catch {
+    throw new Error('YAML aliases are not supported');
+  }
+  return validateConfig(value);
+}
+export function validateConfig(value: unknown): OctagonConfig {
+  const root = object(value, 'config', [
+    'version',
+    'room',
+    'database_path',
+    'accounts',
+    'response',
+    'kins',
+    'presentation',
+    'delivery',
+  ]);
+  if (root.version !== 1)
+    throw new Error('Unsupported Octagon configuration version');
+  const room = object(root.room, 'room', ['discord_channel_id']);
+  const accounts = Object.fromEntries(
+    Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
+      alias(key);
+      const row = object(value, 'account', ['api_key_env']);
+      return [key, { api_key_env: envName(row.api_key_env, 'api_key_env') }];
+    }),
+  );
+  const kins: Record<string, KinConfig> = Object.fromEntries(
+    Object.entries(object(root.kins, 'kins')).map(([key, value]) => {
+      alias(key);
+      const row = object(value, 'kin', [
+        'role',
+        'kindroid_id',
+        'account',
+        'discord_bot_id',
+        'discord_bot_token_env',
+        'proactive',
+      ]);
+      if (!['host', 'narrator', 'participant'].includes(String(row.role)))
+        throw new Error('Unknown Kin role');
+      const account = string(row.account, 'account');
+      if (!Object.prototype.hasOwnProperty.call(accounts, account))
+        throw new Error('Unknown Kin account');
+      const pro = object(row.proactive ?? {}, 'proactive', [
+        'enabled',
+        'period_seconds',
+        'event_pushback_seconds',
+      ]);
+      const range = pro.period_seconds ?? [1800, 1800];
+      if (!Array.isArray(range) || range.length !== 2)
+        throw new Error('period_seconds must have two bounds');
+      const low = number(range[0], 'period_seconds minimum', 0.001, 31536000);
+      const high = number(range[1], 'period_seconds maximum', low, 31536000);
+      return [
+        key,
+        {
+          role: row.role as KinConfig['role'],
+          kindroid_id: string(row.kindroid_id, 'kindroid_id'),
+          account,
+          discord_bot_id: id(row.discord_bot_id, 'discord_bot_id'),
+          discord_bot_token_env: envName(
+            row.discord_bot_token_env,
+            'discord_bot_token_env',
+          ),
+          proactive: {
+            enabled: boolean(pro.enabled ?? false, 'proactive.enabled'),
+            period_seconds: [low, high] as [number, number],
+            event_pushback_seconds: number(
+              pro.event_pushback_seconds ?? 30,
+              'event_pushback_seconds',
+            ),
+          },
+        },
+      ];
+    }),
+  );
+  const keys = Object.keys(kins);
+  if (!keys.length) throw new Error('Configure at least one Kin');
+  for (const field of ['kindroid_id', 'discord_bot_id'] as const)
+    if (
+      new Set(Object.values(kins).map((kin) => kin[field])).size !== keys.length
+    )
+      throw new Error(`Duplicate ${field}`);
+  const response = object(root.response, 'response', ['queue', 'curves']);
+  const queue = object(response.queue, 'queue', ['initial_order']);
+  const order = queue.initial_order;
+  if (
+    !Array.isArray(order) ||
+    order.length !== keys.length ||
+    new Set(order).size !== keys.length ||
+    order.some((key) => !keys.includes(key))
+  )
+    throw new Error('initial_order must list every Kin exactly once');
+  const rawCurves = object(response.curves, 'curves', [...phases]);
+  const curves = Object.fromEntries(
+    phases.map((phase) => {
+      const row = object(rawCurves[phase], phase, [
+        'base_seconds',
+        'max_discount_seconds',
+        'shape',
+        'fuzz_seconds',
+      ]);
+      return [
+        phase,
+        {
+          base_seconds: number(row.base_seconds, 'base_seconds'),
+          max_discount_seconds: number(
+            row.max_discount_seconds,
+            'max_discount_seconds',
+          ),
+          shape: number(row.shape, 'shape', 0.001, 1000),
+          fuzz_seconds: number(row.fuzz_seconds, 'fuzz_seconds'),
+        },
+      ];
+    }),
+  ) as Record<Phase, Curve>;
+  const rawPresentation = object(
+    root.presentation ?? {},
+    'presentation',
+    Object.keys(defaultPresentation),
+  );
+  const presentation = { ...defaultPresentation };
+  for (const key of Object.keys(rawPresentation) as (keyof Presentation)[])
+    presentation[key] = boolean(rawPresentation[key], `presentation.${key}`);
+  const d = object(root.delivery ?? {}, 'delivery', [
+    'max_chars',
+    'retry_base_ms',
+    'retry_max_ms',
+    'max_reconcile_checks',
+  ]);
+  const base = integer(d.retry_base_ms ?? 2000, 'retry_base_ms', 1, 86400000);
+  return {
+    version: 1,
+    room: {
+      discord_channel_id: id(room.discord_channel_id, 'discord_channel_id'),
+    },
+    database_path: string(
+      root.database_path ?? 'data/octagon.sqlite',
+      'database_path',
+    ),
+    accounts,
+    kins,
+    response: { queue: { initial_order: [...order] }, curves },
+    presentation,
+    delivery: {
+      max_chars: integer(d.max_chars ?? 4000, 'max_chars', 256, 100000),
+      retry_base_ms: base,
+      retry_max_ms: integer(
+        d.retry_max_ms ?? 60000,
+        'retry_max_ms',
+        base,
+        86400000,
+      ),
+      max_reconcile_checks: integer(
+        d.max_reconcile_checks ?? 5,
+        'max_reconcile_checks',
+        1,
+        100,
+      ),
+    },
+  };
+}
+/** Resolve only when wiring real adapters. Offline simulations never read credentials. */
+export function resolveCredentials(
+  config: OctagonConfig,
+  env: Record<string, string | undefined>,
+) {
+  const read = (key: string) => {
+    const value = env[key];
+    if (!value?.trim())
+      throw new Error(`Missing credential environment variable ${key}`);
+    return value;
+  };
+  return Object.fromEntries(
+    Object.entries(config.kins).map(([id, kin]) => [
+      id,
+      {
+        kindroidApiKey: read(config.accounts[kin.account].api_key_env),
+        discordBotToken: read(kin.discord_bot_token_env),
+      },
+    ]),
+  );
+}
