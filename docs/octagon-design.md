@@ -1,6 +1,6 @@
 # Octagon: multi-Kin room design
 
-Status: first offline implementation, October 22, 2026. The core, SQLite state, fake transports, and response cycles are implemented under `src/octagon/`. **Live Octagon adapters and database migration are still future work.** `npm start` continues to run the inherited single-Kin connector.
+Status: first offline implementation, October 22, 2026. The core, SQLite state, fake transports, response cycles, and per-Kin starting boundaries are implemented under `src/octagon/`. **Live Octagon adapters and migration from the inherited single-Kin database are still future work.** `npm start` continues to run the inherited single-Kin connector.
 
 ## Purpose
 
@@ -32,7 +32,7 @@ Public rotation happens on the first confirmed Discord chunk, once per native re
 
 ## Shared history and durable delivery
 
-SQLite stores each source message with versions, per-Kin receipts and fragment offsets, cycle revisions, queue order, exact prepared payloads, native replies, Discord chunks/nonces, and account reservations. WAL with full synchronization protects committed state; transactions never span network calls. Writes are synchronous and brief, so they do occupy Node's event loop while executing.
+SQLite stores each source message with versions, per-Kin starting boundaries in `kins`, receipts and fragment offsets, cycle revisions, queue order, exact prepared payloads, native replies, Discord chunks/nonces, and account reservations. Messages predating a Kin's joining boundary have no receipt for that Kin. WAL with full synchronization protects committed state; transactions never span network calls. Writes are synchronous and brief, so they do occupy Node's event loop while executing.
 
 Messages are deduplicated before activating cycles or pushing proactive deadlines. Edits update unattempted queued versions independently per Kin, without redelivery to Kins that already received them. Prepared payloads remain immutable. Live deletions omit unattempted queued messages; attempted fragments and prepared exchanges retain their recovery snapshots. Offline deletion reconciliation remains future work.
 
@@ -44,7 +44,11 @@ A database has one process owner, enforced through SQLite exclusive locking plus
 
 ## Recovery and boundaries
 
-The first accepted room message establishes the boundary. The core exposes `beginRecovery()`, normal deduplicated ingestion, and `completeRecovery(cursor)`. New native sends remain gated until all pages are staged; the cursor advances only on completion. Establish a fresh boundary oldest-first if explicitly seeding history. An adapter must gate before ingesting reconnect/live traffic and recover any missing older pages before completing.
+The first accepted room message establishes the shared ingestion boundary. Each Kin also has an inclusive `start_message_id`, fixed when its first eligible message is stored. Adding an alias on restart creates a `kins` record with an exclusive `start_after_message_id` cutoff at the latest stored room ID, including tombstones and the recovery cursor. The new Kin receives only messages beyond that cutoff, while existing Kins keep all pending progress. Until the first eligible message arrives, the cutoff persists across restarts. Excluded old messages do not trigger timers or proactive pushback for the newcomer.
+
+This cutoff uses local history. Backfilled messages newer than it are eligible, even if they occurred while the bridge was offline. Finish catch-up before adding a Kin when its intended joining point is the current room end. A Kin already registered but dormant retains its backlog. Version-1 Octagon databases upgrade atomically to version 2, seeding existing Kins from the original room boundary without resetting delivery state. Alias additions are supported; removal and identity reassignment still require explicit migration.
+
+The core exposes `beginRecovery()`, normal deduplicated ingestion, and `completeRecovery(cursor)`. New native sends remain gated until all pages are staged; the cursor advances only on completion. Establish a fresh boundary oldest-first if explicitly seeding history. An adapter must gate before ingesting reconnect/live traffic and recover any missing older pages before completing.
 
 Already-staged events survive restart. Their activity is applied once after recovery, using original message times. Overdue work coalesces into one current opportunity, not a burst of missed polls. Live events use receipt time for debounce while retaining original timestamps in the transcript.
 
@@ -68,6 +72,6 @@ The compact empty invitation is just batch ID, a blank line, and footer. There i
 
 The [review guide](octagon-implementation-plan.md) maps the implementation to commits and reproducible offline checks. [Kin instructions](octagon-kin-instructions.md) are provided for review, not installation on the existing service.
 
-Live Discord fan-in/backfill, real multi-Kin API wiring, account pagination integration, roster migrations, and cutover/rollback need the next implementation phase. Images, reactions, room whitelists, random-only response mode, weighted activity scoring, and a separate scripted narrator engine remain deferred.
+Live Discord fan-in/backfill, real multi-Kin API wiring, account pagination integration, roster removal/reassignment, and cutover/rollback need the next implementation phase. Images, reactions, room whitelists, random-only response mode, weighted activity scoring, and a separate scripted narrator engine remain deferred.
 
 Continuous activity may keep resetting initial timers; multiple Kins may sustain a conversation indefinitely by activating one another. No starvation deadline, global conversation budget, or automatic engagement scoring has been added.

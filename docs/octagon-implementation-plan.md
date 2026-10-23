@@ -11,6 +11,8 @@ Status: first offline implementation complete, October 22, 2026. Work is on `cod
 
 The follow-up narrator-role commit makes narrators proactive-only, excludes them from the priority queue, and adds tests for queued context, zero extra turns, and safe role changes on restart.
 
+The per-Kin boundary follow-up adds the `kins` table and additive roster changes. New aliases start after stored room history; existing aliases retain their delivery state. Version-1 Octagon databases upgrade atomically to version 2. Tests cover sparse receipts, pruned history, restart, upgrade rollback, and fake API delivery for a newly joined Kin.
+
 The previous documentation commits record the design discussion. Review the implementation commits individually, or compare the feature branch to `main`. Prettier runs before each commit through both an explicit format pass and the installed hook.
 
 ## Reproduce locally
@@ -33,6 +35,7 @@ The simulation uses a disposable temporary SQLite database, fake APIs, an accele
 ## What the tests establish
 
 - Shared message deduplication and independently frozen versions/fragment offsets.
+- Durable per-Kin starting boundaries, newcomer backlog exclusion, and transactional version-1 upgrades without resetting existing progress.
 - Overlapping generations across Kins with one unresolved exchange per Kin.
 - New events reset debounce; duplicates/edits do not; old outcomes cannot dismiss new activity.
 - Three finite timed opportunities; catch-up does not consume them; `next.` at zero stays dormant.
@@ -53,7 +56,7 @@ Next work, after reviewing the simulation:
 
 1. Add real Discord identity validation, shared room ingestion/backfill, and per-character posting. Exercise disconnects while catch-up is running.
 2. Adapt native transport/history pagination to the shared account limiter and confirm real error/reconciliation behavior with explicit live-test authorization.
-3. Define existing/new-Kin history boundaries and implement migration against a backup copy. The core rejects old databases and roster identity changes instead of guessing.
+3. Implement cutover from the inherited single-Kin database against a backup copy, and define removal/reassignment of existing aliases. New aliases already join after stored history; current-room onboarding after an outage should complete backfill before registering them.
 4. Provide blocked-exchange inspection/recovery tooling, database maintenance/backup guidance, and shutdown/network timeout handling for the live runner.
 5. Run a one-Kin trial, then a second Kin, before enabling the host's proactive timer.
 

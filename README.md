@@ -14,7 +14,7 @@ npm run simulate:octagon
 
 The simulation uses fake APIs, a fake clock, and disposable SQLite state. It traces two participating Kins, queue rotation, quiet follow-ups, and host initiation. The third Kin is a narrator whose proactive timer is disabled, so it caches context without speaking.
 
-**Live Octagon adapters and database migration are not implemented yet.** `npm start` still runs the inherited single-Kin bridge described below. Keep its existing protocol instructions until a deliberate cutover.
+**Live Octagon adapters and migration from the inherited single-Kin database are not implemented yet.** Octagon's own database supports adding Kins with individual starting boundaries and upgrades its earlier schema without resetting delivery progress. `npm start` still runs the inherited single-Kin bridge described below. Keep its existing protocol instructions until a deliberate cutover.
 
 ## Inherited single-Kin bridge
 

@@ -33,6 +33,13 @@ interface Receipt {
   attempted: boolean;
   delivered: boolean;
 }
+export interface KinState {
+  id: string;
+  /** Inclusive first message; fixed once the Kin observes eligible new context. */
+  start_message_id: string | null;
+  /** Exclusive stored-history cutoff captured when joining the room. */
+  start_after_message_id: string | null;
+}
 export interface Cycle {
   id: string;
   revision: number;
@@ -61,6 +68,7 @@ interface Room {
 }
 type Table =
   | 'meta'
+  | 'kins'
   | 'messages'
   | 'receipts'
   | 'cycles'
@@ -116,12 +124,20 @@ export class RoomStore {
       const version = (
         this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       ).user_version;
-      if (application && version !== 1)
+      if (application && version !== 1 && version !== 2)
         throw new Error('Unsupported Octagon database version');
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-      this.db.exec(`
-        BEGIN IMMEDIATE;
+      const roster = Object.entries(config.kins)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([id, k]) => [id, k.kindroid_id, k.discord_bot_id, k.account]);
+      const identity = JSON.stringify({
+        room: config.room.discord_channel_id,
+        kins: roster,
+      });
+      this.tx(() => {
+        this.db.exec(`
         CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS kins (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS cycles (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -133,22 +149,33 @@ export class RoomStore {
         CREATE INDEX IF NOT EXISTS receipt_kin ON receipts(json_extract(data,'$.kin'));
         CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(json_extract(data,'$.bridge_id'))
           WHERE json_extract(data,'$.complete')=0;
-        PRAGMA application_id=1329812551;
-        PRAGMA user_version=1;
-        COMMIT;
       `);
-      const identity = JSON.stringify({
-        room: config.room.discord_channel_id,
-        kins: Object.entries(config.kins)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([id, k]) => [id, k.kindroid_id, k.discord_bot_id, k.account]),
-      });
-      this.tx(() => {
         const existing = this.get<Room>('meta', 'room');
-        if (existing && existing.identity !== identity)
+        const previous: { room: string; kins: string[][] } | null = existing
+          ? JSON.parse(existing.identity)
+          : null;
+        // Additions are safe; removing/reassigning an existing identity still
+        // requires an explicit policy for its receipts and unfinished exchanges.
+        if (
+          previous &&
+          (previous.room !== config.room.discord_channel_id ||
+            previous.kins.some(
+              (old) =>
+                !roster.some(
+                  (current) =>
+                    current[0] === old[0] &&
+                    current.every((value, index) => value === old[index]),
+                ),
+            ))
+        )
           throw new Error(
             'Room/roster identity changed; explicit migration required',
           );
+        const known = new Set(previous?.kins.map(([id]) => id));
+        const joiningAfter =
+          existing && Object.keys(config.kins).some((id) => !known.has(id))
+            ? this.latestMessageId()
+            : null;
         if (!existing) {
           this.put('meta', 'room', {
             identity,
@@ -159,18 +186,6 @@ export class RoomStore {
             cursor: null,
             recovering: false,
           });
-          for (const [id, k] of Object.entries(config.kins))
-            this.put('cycles', id, {
-              id,
-              revision: 0,
-              stage: k.role === 'narrator' ? 2 : 0,
-              due: null,
-              proactiveOnly: k.role === 'narrator',
-              pushbacks: 0,
-              proactiveDue: k.proactive.enabled
-                ? now() + proactivePeriod(k.proactive.period_seconds, random)
-                : null,
-            });
         } else {
           // Role changes preserve the relative order of remaining participants.
           const participating = config.response.queue.initial_order.filter(
@@ -182,8 +197,35 @@ export class RoomStore {
           existing.queue.push(
             ...participating.filter((id) => !existing.queue.includes(id)),
           );
+          existing.identity = identity;
           this.put('meta', 'room', existing);
-          for (const [id, k] of Object.entries(config.kins)) {
+        }
+        for (const [id, k] of Object.entries(config.kins)) {
+          if (!known.has(id)) {
+            this.put('kins', id, {
+              id,
+              start_message_id: null,
+              start_after_message_id: joiningAfter,
+            });
+            this.put('cycles', id, {
+              id,
+              revision: 0,
+              stage: k.role === 'narrator' ? 2 : 0,
+              due: null,
+              proactiveOnly: k.role === 'narrator',
+              pushbacks: 0,
+              proactiveDue: k.proactive.enabled
+                ? now() + proactivePeriod(k.proactive.period_seconds, random)
+                : null,
+            });
+          } else {
+            if (version === 1)
+              this.put('kins', id, {
+                id,
+                start_message_id: existing!.boundary,
+                start_after_message_id: null,
+              });
+            else this.kin(id); // Missing persisted state must not reset a boundary.
             const c = this.cycle(id);
             const proactiveOnly = k.role === 'narrator';
             if (Boolean(c.proactiveOnly) !== proactiveOnly) {
@@ -209,6 +251,9 @@ export class RoomStore {
               op.state = 'uncertain';
               this.put(table, op.id, op);
             }
+        this.db.exec(
+          'PRAGMA application_id=1329812551; PRAGMA user_version=2;',
+        );
       });
     } catch (error) {
       this.db.close();
@@ -255,6 +300,23 @@ export class RoomStore {
   }
   room(): Room {
     return this.get<Room>('meta', 'room')!;
+  }
+  kin(id: string): KinState {
+    const value = this.get<KinState>('kins', id);
+    if (!value) throw new Error('Missing Kin state');
+    return value;
+  }
+  /** Include pruned/deleted IDs and the recovery cursor when joining a room. */
+  private latestMessageId(): string | null {
+    const room = this.room();
+    let latest: string | null = null;
+    const rows = this.db
+      .prepare('SELECT id FROM messages UNION SELECT id FROM tombstones')
+      .all() as { id: string }[];
+    for (const id of [room.boundary, room.cursor, ...rows.map((r) => r.id)])
+      if (id !== null && (latest === null || BigInt(id) > BigInt(latest)))
+        latest = id;
+    return latest;
   }
   cycle(kin: string): Cycle {
     const value = this.get<Cycle>('cycles', kin);
@@ -357,8 +419,8 @@ export class RoomStore {
       this.put('messages', event.id, existing);
       for (const kin of Object.keys(this.config.kins)) {
         const key = this.receiptId(kin, event.id),
-          r = this.get<Receipt>('receipts', key)!;
-        if (!r.attempted && !r.delivered) {
+          r = this.get<Receipt>('receipts', key);
+        if (r && !r.attempted && !r.delivered) {
           r.version = existing.version;
           this.put('receipts', key, r);
         }
@@ -386,7 +448,19 @@ export class RoomStore {
       knownTo,
     };
     this.put('messages', event.id, message);
-    for (const kin of Object.keys(this.config.kins))
+    for (const kin of Object.keys(this.config.kins)) {
+      const state = this.kin(kin);
+      if (state.start_message_id !== null) {
+        if (BigInt(event.id) < BigInt(state.start_message_id)) continue;
+      } else {
+        if (
+          state.start_after_message_id !== null &&
+          BigInt(event.id) <= BigInt(state.start_after_message_id)
+        )
+          continue;
+        state.start_message_id = event.id;
+        this.put('kins', kin, state);
+      }
       this.put('receipts', this.receiptId(kin, event.id), {
         kin,
         message: event.id,
@@ -395,12 +469,15 @@ export class RoomStore {
         attempted: kin === knownTo,
         delivered: kin === knownTo,
       });
+    }
     if (!room.recovering) this.activate(message);
     return 'created';
   }
   private activate(message: Message): void {
     if (message.activated) return;
     for (const [kin, k] of Object.entries(this.config.kins)) {
+      if (!this.get<Receipt>('receipts', this.receiptId(kin, message.id)))
+        continue;
       const c = this.cycle(kin);
       if (k.role !== 'narrator' && message.knownTo !== kin) {
         if (message.authorId === k.discord_bot_id)
@@ -706,11 +783,13 @@ export class RoomStore {
       throw new Error('Discord receipt belongs to a different author');
     message.knownTo = kin;
     const key = this.receiptId(kin, messageId),
-      receipt = this.get<Receipt>('receipts', key)!;
-    receipt.delivered = true;
-    receipt.attempted = true;
-    receipt.offset = message.versions[String(receipt.version)].content.length;
-    this.put('receipts', key, receipt);
+      receipt = this.get<Receipt>('receipts', key);
+    if (receipt) {
+      receipt.delivered = true;
+      receipt.attempted = true;
+      receipt.offset = message.versions[String(receipt.version)].content.length;
+      this.put('receipts', key, receipt);
+    }
     const c = this.cycle(kin);
     // An echo without a nonce may precede HTTP acknowledgement. Undo only
     // that echo's activation; never overwrite a later human/peer activation.
@@ -807,9 +886,9 @@ export class RoomStore {
       for (const m of messages) {
         if (messages.length - removed <= limit) break;
         if (active.has(m.id)) continue;
-        const receipts = Object.keys(this.config.kins).map((k) =>
-          this.get<Receipt>('receipts', this.receiptId(k, m.id))!,
-        );
+        const receipts = Object.keys(this.config.kins)
+          .map((k) => this.get<Receipt>('receipts', this.receiptId(k, m.id)))
+          .filter((r): r is Receipt => r !== undefined);
         if (receipts.some((r) => !r.delivered && !(m.deleted && !r.attempted)))
           continue;
         this.put('tombstones', m.id, true);
