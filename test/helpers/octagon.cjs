@@ -1,0 +1,100 @@
+const { readFileSync, mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { parseConfig } = require('../../dist/octagon/config');
+const { RoomStore } = require('../../dist/octagon/store');
+const { FakeClock, FakeKin, FakeDiscord } = require('../../dist/native/fakes');
+function config(count = 3) {
+  const c = parseConfig(readFileSync('octagon.example.yaml', 'utf8'));
+  const template = structuredClone(c.kins.syzygy);
+  c.kins = {};
+  const names = ['host', 'guest', 'narrator'].slice(0, count);
+  for (const [i, id] of names.entries())
+    c.kins[id] = {
+      ...structuredClone(template),
+      kindroid_id: id,
+      discord_bot_id: String(900 + i),
+      role: i === 0 ? 'host' : i === 2 ? 'narrator' : 'participant',
+      proactive: {
+        enabled: false,
+        period_seconds: [30, 30],
+        event_pushback_seconds: 2,
+      },
+    };
+  c.response.queue.initial_order = names;
+  for (const [i, phase] of ['initial', 'settlement', 'reflection'].entries())
+    c.response.curves[phase] = {
+      base_seconds: 5 + i,
+      max_discount_seconds: 2,
+      shape: 1,
+      fuzz_seconds: 0,
+    };
+  c.delivery.retry_base_ms = 10;
+  c.delivery.retry_max_ms = 100;
+  return c;
+}
+function fixture(t, c = config(), random = () => 0.5, fault) {
+  const dir = mkdtempSync(join(tmpdir(), 'octagon-test-')),
+    path = join(dir, 'room.sqlite'),
+    clock = new FakeClock();
+  let store = new RoomStore(path, c, () => clock.now(), random, fault);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return {
+    c,
+    clock,
+    path,
+    get store() {
+      return store;
+    },
+    reopen() {
+      store.close();
+      store = new RoomStore(path, c, () => clock.now(), random, fault);
+      return store;
+    },
+  };
+}
+const message = (id = '100', content = 'Hello', extra = {}) => ({
+  id,
+  channelId: '800',
+  authorId: '200',
+  speaker: 'Human',
+  content,
+  timestamp: 0,
+  ...extra,
+});
+function ready(f, kin = 'host') {
+  const due = f.store.nextDue(kin);
+  if (due > f.clock.now()) f.clock.advance(due - f.clock.now());
+  return f.store.prepare(kin);
+}
+function finish(f, kin, reply) {
+  const b = ready(f, kin);
+  f.store.begin('batches', b.id);
+  f.store.confirmNative(b.id, { text: reply });
+  return b;
+}
+function transports(c, clock) {
+  let sequence = 100000n;
+  return Object.fromEntries(
+    Object.keys(c.kins).map((id) => {
+      const kin = new FakeKin(),
+        discord = new FakeDiscord(clock);
+      kin.onSend = async () => ({ text: 'done.' });
+      discord.onPost = async (chunk) => {
+        const post = {
+          messageId: String(sequence++),
+          nonce: chunk.nonce,
+          content: chunk.content,
+          at: clock.now(),
+        };
+        discord.posts.push(post);
+        return { messageId: post.messageId };
+      };
+      return [id, { kin, discord }];
+    }),
+  );
+}
+module.exports = { config, fixture, message, ready, finish, transports };

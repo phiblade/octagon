@@ -1,0 +1,751 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { assembleBatch, splitReply } from '../native/batching';
+import {
+  Batch,
+  BatchMember,
+  Chunk,
+  IncomingMessage,
+  NativeReply,
+  StoredMessage,
+} from '../native/types';
+import { OctagonConfig, phases } from './config';
+import { proactivePeriod, Random, responseDelay } from './timing';
+
+interface Message extends IncomingMessage {
+  versions: Record<string, { content: string; speaker: string }>;
+  deleted: boolean;
+  activated: boolean;
+  activityAt: number;
+}
+interface Receipt {
+  kin: string;
+  message: string;
+  version: number;
+  offset: number;
+  attempted: boolean;
+  delivered: boolean;
+}
+export interface Cycle {
+  id: string;
+  revision: number;
+  stage: number;
+  due: number | null;
+  proactiveDue: number | null;
+  pushbacks: number;
+}
+export interface Exchange extends Batch {
+  revision: number;
+  stage: number;
+  members: BatchMember[];
+  proactive: boolean;
+  pushbacks: number;
+  complete: boolean;
+  rotated: boolean;
+}
+interface Room {
+  queue: string[];
+  boundary: string | null;
+  cursor: string | null;
+  recovering: boolean;
+  identity: string;
+  roomLabel?: string;
+}
+type Table =
+  | 'meta'
+  | 'messages'
+  | 'receipts'
+  | 'cycles'
+  | 'batches'
+  | 'chunks'
+  | 'tombstones';
+export type Fault = (point: 'before_commit' | 'after_commit') => void;
+const owners = new Set<string>();
+const appId = 0x4f435447;
+
+/** One SQLite owner per room. Transactions never cross an asynchronous API call. */
+export class RoomStore {
+  private db: DatabaseSync;
+  private path: string;
+  private claimed = false;
+  constructor(
+    path: string,
+    readonly config: OctagonConfig,
+    private readonly now: () => number,
+    private readonly random: Random = Math.random,
+    private readonly fault?: Fault,
+  ) {
+    if (path !== ':memory:')
+      mkdirSync(dirname(resolve(path)), { recursive: true });
+    this.path =
+      path === ':memory:'
+        ? randomUUID()
+        : resolve(realpathSync(dirname(resolve(path))), path.split('/').pop()!);
+    if (owners.has(this.path))
+      throw new Error('Octagon database already has an owner');
+    owners.add(this.path);
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec('PRAGMA busy_timeout=100; PRAGMA locking_mode=EXCLUSIVE;');
+      const application = (
+        this.db.prepare('PRAGMA application_id').get() as {
+          application_id: number;
+        }
+      ).application_id;
+      const tables = this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all();
+      if (
+        (application && application !== appId) ||
+        (!application && tables.length)
+      )
+        throw new Error('Not an Octagon database; explicit migration required');
+      const version = (
+        this.db.prepare('PRAGMA user_version').get() as { user_version: number }
+      ).user_version;
+      if (application && version !== 1)
+        throw new Error('Unsupported Octagon database version');
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+      this.db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cycles (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
+        CREATE INDEX IF NOT EXISTS receipt_kin ON receipts(json_extract(data,'$.kin'));
+        CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(json_extract(data,'$.bridge_id'))
+          WHERE json_extract(data,'$.complete')=0;
+        PRAGMA application_id=1329812551;
+        PRAGMA user_version=1;
+        COMMIT;
+      `);
+      const identity = JSON.stringify({
+        room: config.room.discord_channel_id,
+        kins: Object.entries(config.kins)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([id, k]) => [id, k.kindroid_id, k.discord_bot_id, k.account]),
+      });
+      this.tx(() => {
+        const existing = this.get<Room>('meta', 'room');
+        if (existing && existing.identity !== identity)
+          throw new Error(
+            'Room/roster identity changed; explicit migration required',
+          );
+        if (!existing) {
+          this.put('meta', 'room', {
+            identity,
+            queue: [...config.response.queue.initial_order],
+            boundary: null,
+            cursor: null,
+            recovering: false,
+          });
+          for (const [id, k] of Object.entries(config.kins))
+            this.put('cycles', id, {
+              id,
+              revision: 0,
+              stage: 0,
+              due: null,
+              pushbacks: 0,
+              proactiveDue: k.proactive.enabled
+                ? now() + proactivePeriod(k.proactive.period_seconds, random)
+                : null,
+            });
+        } else {
+          for (const [id, k] of Object.entries(config.kins)) {
+            const c = this.cycle(id);
+            if (!k.proactive.enabled) c.proactiveDue = null;
+            else if (c.proactiveDue === null)
+              c.proactiveDue =
+                now() + proactivePeriod(k.proactive.period_seconds, random);
+            this.put('cycles', id, c);
+          }
+        }
+        for (const table of ['batches', 'chunks'] as const)
+          for (const op of this.all<Exchange | Chunk>(table))
+            if (op.state === 'in_flight') {
+              op.state = 'uncertain';
+              this.put(table, op.id, op);
+            }
+      });
+    } catch (error) {
+      this.db.close();
+      owners.delete(this.path);
+      throw error;
+    }
+  }
+  private get<T>(table: Table, id: string): T | undefined {
+    const row = this.db
+      .prepare(`SELECT data FROM ${table} WHERE id=?`)
+      .get(id) as { data: string } | undefined;
+    return row ? (JSON.parse(row.data) as T) : undefined;
+  }
+  private all<T>(table: Table): T[] {
+    return this.db
+      .prepare(`SELECT data FROM ${table}`)
+      .all()
+      .map((row) => JSON.parse(row.data as string) as T);
+  }
+  private put(table: Table, id: string, data: unknown): void {
+    this.db
+      .prepare(
+        `INSERT INTO ${table}(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
+      )
+      .run(id, JSON.stringify(data));
+  }
+  private remove(table: Table, id: string): void {
+    this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+  }
+  private tx<T>(body: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    let committed = false;
+    try {
+      const result = body();
+      this.fault?.('before_commit');
+      this.db.exec('COMMIT');
+      committed = true;
+      this.fault?.('after_commit');
+      return result;
+    } catch (error) {
+      if (!committed) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  room(): Room {
+    return this.get<Room>('meta', 'room')!;
+  }
+  cycle(kin: string): Cycle {
+    const value = this.get<Cycle>('cycles', kin);
+    if (!value) throw new Error('Unknown Kin');
+    return value;
+  }
+  queue(): string[] {
+    return this.room().queue;
+  }
+  private delay(kin: string, stage: number): number {
+    const q = this.queue();
+    return responseDelay(
+      this.config.response.curves[phases[stage]],
+      q.indexOf(kin) + 1,
+      q.length,
+      this.random,
+    );
+  }
+  claim(): () => void {
+    if (this.claimed) throw new Error('Room already has a runtime');
+    this.claimed = true;
+    return () => {
+      this.claimed = false;
+    };
+  }
+  close(): void {
+    if (this.claimed)
+      throw new Error('Stop the runtime before closing its database');
+    this.db.close();
+    owners.delete(this.path);
+  }
+  setRoomLabel(label: string): void {
+    this.tx(() => {
+      const room = this.room();
+      room.roomLabel = label;
+      this.put('meta', 'room', room);
+    });
+  }
+  private receiptId(kin: string, message: string): string {
+    return kin + ':' + message;
+  }
+  private eligible(event: IncomingMessage): boolean {
+    if (event.isDM || event.channelId !== this.config.room.discord_channel_id)
+      return false;
+    if (
+      ![event.id, event.authorId].every((id) => /^[1-9]\d{0,19}$/.test(id)) ||
+      !Number.isFinite(event.timestamp) ||
+      Math.abs(event.timestamp) > 8.64e15 ||
+      !Number.isFinite(event.version ?? 0) ||
+      (event.version ?? 0) < 0 ||
+      typeof event.content !== 'string' ||
+      typeof event.speaker !== 'string'
+    )
+      throw new Error('Invalid Discord message');
+    return true;
+  }
+  /** Backfill and live observations use the same deduplication keys. */
+  observe(
+    event: IncomingMessage,
+  ): 'ignored' | 'duplicate' | 'edited' | 'created' {
+    if (!this.eligible(event)) return 'ignored';
+    return this.tx(() => this.observeInside(event));
+  }
+  private observeInside(
+    event: IncomingMessage,
+  ): 'ignored' | 'duplicate' | 'edited' | 'created' {
+    const room = this.room();
+    const ownKin = Object.entries(this.config.kins).find(
+      ([, k]) => k.discord_bot_id === event.authorId,
+    )?.[0];
+    // Gateway acknowledgement can arrive before post() resolves.
+    if (ownKin && event.nonce) {
+      const chunk = this.all<Chunk>('chunks').find(
+        (c) => c.nonce === event.nonce,
+      );
+      if (
+        chunk &&
+        this.exchange(chunk.batch_id).bridge_id === ownKin &&
+        chunk.attempts > 0 &&
+        chunk.content === event.content
+      )
+        this.confirmChunkInside(chunk.id, event.id);
+    }
+    if (this.get('tombstones', event.id)) return 'duplicate';
+    const existing = this.get<Message>('messages', event.id);
+    if (existing) {
+      if (existing.deleted || (event.version ?? 0) <= (existing.version ?? 0))
+        return 'duplicate';
+      existing.version = event.version ?? 0;
+      existing.content = event.content;
+      existing.speaker = event.speaker;
+      existing.versions[String(existing.version)] = {
+        content: event.content,
+        speaker: event.speaker,
+      };
+      this.put('messages', event.id, existing);
+      for (const kin of Object.keys(this.config.kins)) {
+        const key = this.receiptId(kin, event.id),
+          r = this.get<Receipt>('receipts', key)!;
+        if (!r.attempted && !r.delivered) {
+          r.version = existing.version;
+          this.put('receipts', key, r);
+        }
+      }
+      return 'edited';
+    }
+    if (room.boundary && BigInt(event.id) < BigInt(room.boundary))
+      return 'ignored';
+    if (!room.boundary && !ownKin) {
+      room.boundary = event.id;
+      this.put('meta', 'room', room);
+    }
+    if (!room.boundary && ownKin && !event.nonce) return 'ignored';
+    const message: Message = {
+      ...event,
+      version: event.version ?? 0,
+      versions: {
+        [event.version ?? 0]: {
+          content: event.content,
+          speaker: event.speaker,
+        },
+      },
+      deleted: false,
+      activated: false,
+      activityAt: room.recovering ? event.timestamp : this.now(),
+    };
+    this.put('messages', event.id, message);
+    for (const kin of Object.keys(this.config.kins))
+      this.put('receipts', this.receiptId(kin, event.id), {
+        kin,
+        message: event.id,
+        version: message.version,
+        offset: kin === ownKin ? event.content.length : 0,
+        attempted: kin === ownKin,
+        delivered: kin === ownKin,
+      });
+    if (!room.recovering) this.activate(message);
+    return 'created';
+  }
+  private activate(message: Message): void {
+    if (message.activated) return;
+    for (const [kin, k] of Object.entries(this.config.kins)) {
+      const c = this.cycle(kin);
+      if (message.authorId !== k.discord_bot_id) {
+        c.revision++;
+        c.stage = 0;
+        c.due = message.activityAt + this.delay(kin, 0);
+      }
+      if (c.proactiveDue !== null) {
+        const pushed =
+          Math.max(c.proactiveDue, message.activityAt) +
+          k.proactive.event_pushback_seconds * 1000;
+        c.pushbacks += pushed - c.proactiveDue;
+        c.proactiveDue = pushed;
+      }
+      this.put('cycles', kin, c);
+    }
+    message.activated = true;
+    this.put('messages', message.id, message);
+  }
+  deleteMessage(id: string): void {
+    this.tx(() => {
+      const m = this.get<Message>('messages', id);
+      if (m) {
+        m.deleted = true;
+        this.put('messages', id, m);
+      } else this.put('tombstones', id, true);
+    });
+  }
+  beginRecovery(): void {
+    this.tx(() => {
+      const room = this.room();
+      room.recovering = true;
+      this.put('meta', 'room', room);
+    });
+  }
+  /** Caller stages oldest-first when establishing a brand-new boundary. Cursor commits only after all pages. */
+  completeRecovery(cursor: string | null): void {
+    this.tx(() => {
+      const room = this.room();
+      room.recovering = false;
+      room.cursor = cursor;
+      this.put('meta', 'room', room);
+      for (const message of this.all<Message>('messages').sort(byId))
+        this.activate(message);
+    });
+  }
+  pending(kin: string): StoredMessage[] {
+    const result: StoredMessage[] = [];
+    for (const r of this.all<Receipt>('receipts')) {
+      if (r.kin !== kin || r.delivered) continue;
+      const m = this.get<Message>('messages', r.message)!;
+      if (m.deleted && !r.attempted) continue;
+      const v = m.versions[String(r.version)];
+      result.push({
+        bridge_id: kin,
+        id: m.id,
+        author_id: m.authorId,
+        speaker: v.speaker,
+        content: v.content,
+        timestamp: m.timestamp,
+        version: r.version,
+        observed_version: m.version ?? 0,
+        offset: r.offset,
+        state: 'pending',
+      });
+    }
+    return result.sort(byId);
+  }
+  counts(kin: string): { cached: number; pending: number } {
+    return {
+      cached: this.all<Message>('messages').length,
+      pending: this.pending(kin).length,
+    };
+  }
+  active(kin: string): Exchange | undefined {
+    return this.all<Exchange>('batches').find(
+      (b) => b.bridge_id === kin && !b.complete,
+    );
+  }
+  exchange(id: string): Exchange {
+    return this.get<Exchange>('batches', id)!;
+  }
+  chunk(id: string): Chunk {
+    return this.get<Chunk>('chunks', id)!;
+  }
+  nextChunk(batch: string): Chunk | undefined {
+    return this.all<Chunk>('chunks')
+      .filter((c) => c.batch_id === batch && c.state !== 'confirmed')
+      .sort((a, b) => a.position - b.position)[0];
+  }
+  nextDue(kin: string): number | null {
+    const active = this.active(kin);
+    if (active) {
+      const op =
+        active.state === 'confirmed' ? this.nextChunk(active.id) : active;
+      return !op || op.state === 'blocked' ? null : op.retry_at;
+    }
+    if (this.room().recovering) return null;
+    const c = this.cycle(kin);
+    // A proactive deadline cannot bypass a reactive debounce.
+    return c.due ?? c.proactiveDue;
+  }
+  prepare(kin: string): Exchange | undefined {
+    const active = this.active(kin);
+    if (active) return active;
+    if (this.room().recovering) return;
+    const due = this.nextDue(kin);
+    if (due === null || due > this.now()) return;
+    return this.tx(() => {
+      const c = this.cycle(kin);
+      if (c.due === null) {
+        c.revision++;
+        c.stage = 0;
+        c.due = this.now();
+        this.put('cycles', kin, c);
+      }
+      const id = randomUUID(),
+        pending = this.pending(kin),
+        remaining = 2 - c.stage;
+      const suffix = ' | ' + remaining;
+      const p = this.config.presentation,
+        room = this.room();
+      if (p.roomLabel && !room.roomLabel)
+        throw new Error('Room label required by presentation');
+      const roomLine = [
+        p.roomLabel ? '#' + room.roomLabel!.replace(/[\r\n]+/g, ' ') : '',
+        p.roomId ? this.config.room.discord_channel_id : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      const assembled = pending.length
+        ? assembleBatch(
+            id,
+            this.config.room.discord_channel_id,
+            pending,
+            this.config.delivery.max_chars - suffix.length,
+            p,
+            room.roomLabel,
+          )
+        : {
+            payload: [id, ...(roomLine ? [roomLine] : [])].join('\n') + '\n\n0',
+            members: [],
+          };
+      const op: Exchange = {
+        id,
+        bridge_id: kin,
+        payload: assembled.payload + suffix,
+        members: assembled.members,
+        state: 'prepared',
+        attempts: 0,
+        checks: 0,
+        retry_at: 0,
+        error: null,
+        reply: null,
+        native_id: null,
+        created_at: this.now(),
+        revision: c.revision,
+        stage: c.stage,
+        proactive: c.proactiveDue !== null && c.proactiveDue <= this.now(),
+        pushbacks: c.pushbacks,
+        complete: false,
+        rotated: false,
+      };
+      if (op.payload.length > this.config.delivery.max_chars)
+        throw new Error('Batch budget exceeded');
+      this.put('batches', id, op);
+      return op;
+    });
+  }
+  begin(kind: 'batches' | 'chunks', id: string): void {
+    this.tx(() => {
+      const op = this.get<Exchange | Chunk>(kind, id)!;
+      if (op.state !== 'prepared')
+        throw new Error('Operation is not ready to send');
+      op.state = 'in_flight';
+      op.attempts++;
+      this.put(kind, id, op);
+      if (kind === 'batches')
+        for (const m of (op as Exchange).members) {
+          const key = this.receiptId((op as Exchange).bridge_id, m.messageId);
+          const r = this.get<Receipt>('receipts', key)!;
+          // A prepared payload is immutable even if an edit arrived before its first attempt.
+          r.version = m.version;
+          r.attempted = true;
+          this.put('receipts', key, r);
+        }
+    });
+  }
+  defer(
+    kind: 'batches' | 'chunks',
+    id: string,
+    state: 'prepared' | 'uncertain' | 'blocked',
+    at: number,
+    error: string,
+    check = false,
+  ): void {
+    this.tx(() => {
+      const op = this.get<Exchange | Chunk>(kind, id)!;
+      if (op.state === 'confirmed') return;
+      op.state = state;
+      op.retry_at = at;
+      op.error = error;
+      if (check) op.checks++;
+      this.put(kind, id, op);
+    });
+  }
+  confirmNative(id: string, reply: NativeReply): void {
+    this.tx(() => {
+      const op = this.exchange(id);
+      if (op.state === 'confirmed') return;
+      op.state = 'confirmed';
+      op.reply = reply.text;
+      op.native_id = reply.nativeId ?? null;
+      op.error = null;
+      for (const m of op.members) {
+        const key = this.receiptId(op.bridge_id, m.messageId),
+          r = this.get<Receipt>('receipts', key)!;
+        const source = this.get<Message>('messages', m.messageId)!.versions[
+          String(m.version)
+        ].content;
+        r.version = m.version;
+        r.offset = m.end;
+        r.delivered = m.end === source.length;
+        this.put('receipts', key, r);
+      }
+      this.put('batches', id, op);
+      if (reply.text === 'done.' || reply.text === 'next.') {
+        if (reply.text === 'done.') this.rotate(op);
+        this.complete(op, reply.text === 'next.');
+      } else {
+        const allowed = new Set(
+          this.all<Message>('messages').map((m) => m.authorId),
+        );
+        const users = [
+          ...new Set([...reply.text.matchAll(/<@!?(\d+)>/g)].map((m) => m[1])),
+        ]
+          .filter((id) => allowed.has(id))
+          .slice(0, 100);
+        for (const [position, content] of splitReply(reply.text).entries()) {
+          const chunk: Chunk = {
+            id: randomUUID(),
+            batch_id: id,
+            position,
+            content,
+            nonce: randomUUID().replace(/-/g, '').slice(0, 25),
+            allowed_mentions: JSON.stringify({
+              parse: [],
+              users,
+              replied_user: false,
+            }),
+            state: 'prepared',
+            attempts: 0,
+            checks: 0,
+            retry_at: 0,
+            error: null,
+            discord_id: null,
+          };
+          this.put('chunks', chunk.id, chunk);
+        }
+      }
+    });
+  }
+  private rotate(op: Exchange): void {
+    if (op.rotated) return;
+    const room = this.room();
+    room.queue = room.queue
+      .filter((id) => id !== op.bridge_id)
+      .concat(op.bridge_id);
+    this.put('meta', 'room', room);
+    op.rotated = true;
+    this.put('batches', op.id, op);
+  }
+  private complete(op: Exchange, next: boolean): void {
+    if (op.complete) return;
+    const c = this.cycle(op.bridge_id),
+      k = this.config.kins[op.bridge_id];
+    if (c.revision === op.revision) {
+      if (next && this.pending(op.bridge_id).length) c.due = this.now();
+      else if (next && c.stage < 2) {
+        c.stage++;
+        c.due = this.now() + this.delay(op.bridge_id, c.stage);
+      } else c.due = null;
+    }
+    if (op.proactive && k.proactive.enabled)
+      c.proactiveDue =
+        this.now() +
+        proactivePeriod(k.proactive.period_seconds, this.random) +
+        (c.pushbacks - op.pushbacks);
+    this.put('cycles', op.bridge_id, c);
+    op.complete = true;
+    this.put('batches', op.id, op);
+  }
+  private confirmChunkInside(id: string, messageId: string): void {
+    const chunk = this.chunk(id);
+    if (chunk.state === 'confirmed') {
+      if (chunk.discord_id !== messageId)
+        throw new Error('Conflicting Discord receipt');
+      return;
+    }
+    chunk.state = 'confirmed';
+    chunk.discord_id = messageId;
+    chunk.error = null;
+    this.put('chunks', id, chunk);
+    const op = this.exchange(chunk.batch_id);
+    this.rotate(op);
+    if (!this.nextChunk(op.id)) this.complete(op, false);
+  }
+  /** Receipt, queue rotation, shared history and peer activation commit together. */
+  confirmChunk(id: string, messageId: string): void {
+    this.tx(() => {
+      const chunk = this.chunk(id),
+        op = this.exchange(chunk.batch_id),
+        k = this.config.kins[op.bridge_id];
+      this.confirmChunkInside(id, messageId);
+      this.observeInside({
+        id: messageId,
+        channelId: this.config.room.discord_channel_id,
+        authorId: k.discord_bot_id,
+        speaker: op.bridge_id,
+        content: chunk.content,
+        timestamp: this.now(),
+        nonce: chunk.nonce,
+      });
+    });
+  }
+  cooldown(account: string, at: number): void {
+    this.tx(() =>
+      this.put(
+        'meta',
+        'cooldown:' + account,
+        Math.max(at, this.get<number>('meta', 'cooldown:' + account) ?? 0),
+      ),
+    );
+  }
+  /** Reservation is account-scoped and persisted before attempting HTTP. */
+  reserve(account: string, history: boolean): number | null {
+    return this.tx(() => {
+      const now = this.now();
+      const cooldown = this.get<number>('meta', 'cooldown:' + account) ?? 0;
+      if (cooldown > now) return cooldown;
+      this.db.prepare('DELETE FROM requests WHERE at<=?').run(now - 86400000);
+      const recent = this.db
+        .prepare('SELECT at FROM requests WHERE account=? AND at>? ORDER BY at')
+        .all(account, now - 30000) as { at: number }[];
+      const daily = this.db
+        .prepare(
+          'SELECT at FROM requests WHERE account=? AND history=1 ORDER BY at',
+        )
+        .all(account) as { at: number }[];
+      if (recent.length >= 10) return recent[recent.length - 10].at + 30000;
+      if (history && daily.length >= 600)
+        return daily[daily.length - 600].at + 86400000;
+      this.db
+        .prepare('INSERT INTO requests(account,at,history) VALUES(?,?,?)')
+        .run(account, now, history ? 1 : 0);
+      return null;
+    });
+  }
+  /** Keep pending/in-flight source material even when that exceeds the soft cache limit. */
+  prune(limit = 1000): number {
+    return this.tx(() => {
+      const messages = this.all<Message>('messages').sort(byId);
+      let removed = 0;
+      const active = new Set(
+        this.all<Exchange>('batches')
+          .filter((b) => !b.complete)
+          .flatMap((b) => b.members.map((m) => m.messageId)),
+      );
+      for (const m of messages) {
+        if (messages.length - removed <= limit) break;
+        if (active.has(m.id)) continue;
+        const receipts = Object.keys(this.config.kins).map((k) =>
+          this.get<Receipt>('receipts', this.receiptId(k, m.id))!,
+        );
+        if (receipts.some((r) => !r.delivered && !(m.deleted && !r.attempted)))
+          continue;
+        this.put('tombstones', m.id, true);
+        this.remove('messages', m.id);
+        for (const r of receipts)
+          this.remove('receipts', this.receiptId(r.kin, m.id));
+        removed++;
+      }
+      return removed;
+    });
+  }
+}
+function byId(a: { id: string }, b: { id: string }): number {
+  return BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0;
+}
