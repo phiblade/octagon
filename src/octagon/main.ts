@@ -2,7 +2,7 @@ import { config as loadEnv } from 'dotenv';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseConfig, resolveCredentials } from './config';
-import { createLiveOctagon } from './live';
+import { createConversationBridge } from './conversations';
 
 export function loadOctagonConfig(path: string) {
   let source: string;
@@ -52,9 +52,11 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     }, config.runtime.shutdown_timeout_ms);
     deadline.unref();
   };
-  let live: ReturnType<typeof createLiveOctagon>;
+  let live: ReturnType<typeof createConversationBridge>;
   try {
-    live = createLiveOctagon(config, process.env, { onStopping: armDeadline });
+    live = createConversationBridge(config, process.env, {
+      onStopping: armDeadline,
+    });
   } catch {
     throw new Error(
       'Cannot initialize Octagon; check database path, ownership, schema and roster compatibility',

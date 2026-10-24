@@ -16,13 +16,13 @@ Use a new Octagon database for the trial. The inherited single-Kin database is r
 
 ## Check the behavior
 
-- Send one ordinary message in the room, without mentioning the bot. Confirm the initial delay, one Kindroid delivery, and the response/control outcome. DMs and other rooms should do nothing.
+- Send one ordinary message in the room, without mentioning the bot. Confirm the initial delay, one Kindroid delivery, and the response/control outcome. Unlisted DMs and rooms should do nothing. For enabled chats, follow the [multi-chat checks](octagon-conversations.md).
 - Send several trailing messages. They should restart the initial countdown and arrive together. Verify `next.` with no pending messages produces settlement/reflection opportunities, then stops at zero. `done.` ends the cycle; other valid text posts publicly.
 - Stop with Ctrl-C and restart. The first delivery should not repeat; a message sent while the bridge was stopped should arrive through backfill. Completed history may be fetched again but is deduplicated.
 - Add a second Kin with its own bot token/IDs and an entry in `response.queue.initial_order`. New aliases append to the saved queue and start after locally stored history. Finish catch-up with the existing roster before adding one if the bridge has been offline for a long time. Confirm each Kin speaks through the correct bot and sees the other's public replies once.
 - Enable the host's proactive timer after reviewing the first interactions. Restore the intended period range and response curves; the offline simulation's short timings are separate from the sample YAML.
 
-Narrators are proactive-only, even when mentioned. A disabled narrator accumulates context without making requests; enabling it later retains that backlog.
+In rooms, narrators are proactive-only, even when mentioned; allowlisted DMs are conversational. A disabled narrator accumulates context without making requests; enabling it later retains that backlog.
 
 ## Logs
 

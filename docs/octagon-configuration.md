@@ -8,9 +8,13 @@ Use stable lowercase aliases as keys under `kins`. Each entry identifies a nativ
 
 Accounts contain `api_key_env`, naming an environment variable rather than containing its secret. Kins using the same Kindroid account must reference the same account alias so reservations and cooldowns are shared. The parser does not read the environment. The live runner separately resolves credential references before opening SQLite or creating clients. Missing values, duplicate bot tokens, or the same API key under different account aliases fail startup without printing secrets. Offline core tests and simulation need no credentials.
 
-Roles are `host`, `narrator`, and `participant`. The initial host is Syzygy. A host starts conversations and participates in them; a narrator only offers proactive fictional events. Narrators have no reactive timers, timed follow-up turns, or priority-queue slot. Role alone does not enable proactive invitations or alter a personality. Each Kin has an explicit `proactive.enabled` boolean, defaulting to false.
+Roles are `host`, `narrator`, and `participant`. The initial host is Syzygy. A host starts conversations and participates in them; a narrator only offers proactive fictional events in rooms, and can respond normally in allowlisted DMs. Narrators have no reactive timers, timed follow-up turns, or priority-queue slot. Role alone does not enable proactive invitations or alter a personality. Each Kin has an explicit `proactive.enabled` boolean, defaulting to false.
 
 See the tracked YAML for a complete single-host example. Add a Kin by copying its entry with a new alias and distinct identities, and add a host/participant alias to `initial_order`. Restart to register the addition; existing participants keep their queue order and new participants join at the bottom. New Kins start after stored room history as described below.
+
+## Rooms and DMs
+
+Each Kin may specify `channels: ['channel-ID', ...]` and `dm_users: ['user-ID', ...]`. Omitted channels default to `room.discord_channel_id`; an empty channel list disables room participation. DMs default to disabled. Both lists reject invalid or duplicate numeric IDs. `dm_delay_seconds` defaults to 2. These are startup settings; restart after editing. See [conversation routing](octagon-conversations.md) for persistence, recovery, and private-context limitations.
 
 ## Persistent queue
 
