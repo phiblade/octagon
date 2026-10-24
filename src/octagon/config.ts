@@ -13,6 +13,8 @@ export interface Curve {
 }
 
 export interface KinConfig {
+  channels?: string[];
+  dm_users?: string[];
   role: 'host' | 'narrator' | 'participant';
   kindroid_id: string;
   account: string;
@@ -26,6 +28,7 @@ export interface KinConfig {
 }
 
 export interface OctagonConfig {
+  dm_delay_seconds?: number;
   version: 1;
   room: { discord_channel_id: string };
   database_path: string;
@@ -142,6 +145,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'presentation',
     'delivery',
     'runtime',
+    'dm_delay_seconds',
   ]);
   if (root.version !== 1)
     throw new Error('Unsupported Octagon configuration version');
@@ -163,6 +167,8 @@ export function validateConfig(value: unknown): OctagonConfig {
         'discord_bot_id',
         'discord_bot_token_env',
         'proactive',
+        'channels',
+        'dm_users',
       ]);
       if (
         typeof row.role !== 'string' ||
@@ -182,9 +188,20 @@ export function validateConfig(value: unknown): OctagonConfig {
         throw new Error('period_seconds must have two bounds');
       const low = number(range[0], 'period_seconds minimum', 0.001, 31536000);
       const high = number(range[1], 'period_seconds maximum', low, 31536000);
+      const whitelist = (field: 'channels' | 'dm_users') => {
+        if (row[field] === undefined) return {};
+        if (!Array.isArray(row[field]))
+          throw new Error(`${field} must be a list of numeric IDs`);
+        const entries = (row[field] as unknown[]).map((v) => id(v, field));
+        if (new Set(entries).size !== entries.length)
+          throw new Error(`${field} contains duplicate IDs`);
+        return { [field]: entries };
+      };
       return [
         key,
         {
+          ...whitelist('channels'),
+          ...whitelist('dm_users'),
           role: row.role as KinConfig['role'],
           kindroid_id: string(row.kindroid_id, 'kindroid_id'),
           account,
@@ -268,6 +285,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'shutdown_timeout_ms',
   ]);
   return {
+    dm_delay_seconds: number(root.dm_delay_seconds ?? 2, 'dm_delay_seconds'),
     version: 1,
     room: {
       discord_channel_id: id(room.discord_channel_id, 'discord_channel_id'),

@@ -17,16 +17,17 @@ export class OctagonKindroid implements KinTransport {
     private readonly id: string,
     apiKey: string,
     options: Omit<KindroidOptions, 'firstRequestReserved'> = {},
+    rateStore: Pick<RoomStore, 'reserve' | 'cooldown'> = store,
   ) {
     const kin = store.config.kins[id];
     if (!kin) throw new Error('Unknown Kin');
     this.native = new NativeKindroid(
       {
         reserveApiRequest: (now, history) => {
-          const until = store.reserve(kin.account, history);
+          const until = rateStore.reserve(kin.account, history);
           return until === null ? 0 : Math.max(1, until - now);
         },
-        deferApiUntil: (until) => store.cooldown(kin.account, until),
+        deferApiUntil: (until) => rateStore.cooldown(kin.account, until),
         nativeRecovery: (batch) => store.nativeRecovery(batch),
         saveNativeRecovery: (batch, cursor, matched) =>
           store.saveNativeRecovery(batch, cursor, matched),

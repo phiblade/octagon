@@ -21,8 +21,9 @@ export function createDiscordClient(): Client {
       GatewayIntentBits.Guilds,
       GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
+      GatewayIntentBits.DirectMessages,
     ],
-    partials: [Partials.Message],
+    partials: [Partials.Message, Partials.Channel],
     rest: { retries: 0, timeout: 30000 },
   });
 }
@@ -42,7 +43,11 @@ export async function checkDiscordRoom(
   if (
     !channel ||
     !channel.isTextBased() ||
-    channel.isDMBased() ||
+    (store.conversation
+      ? !channel.isDMBased() ||
+        !('recipientId' in channel) ||
+        channel.recipientId !== store.conversation.userId
+      : channel.isDMBased()) ||
     !('send' in channel)
   )
     throw new PermanentFailure(
@@ -52,6 +57,7 @@ export async function checkDiscordRoom(
     ? PermissionFlagsBits.SendMessagesInThreads
     : PermissionFlagsBits.SendMessages;
   if (
+    !channel.isDMBased() &&
     !channel
       .permissionsFor(client.user!)
       ?.has([
@@ -75,6 +81,7 @@ export function connectOctagonDiscord(
     clock?: Clock;
     log?: Log;
     onFatal?: () => void;
+    sharedClients?: boolean;
   } = {},
 ) {
   const ids = Object.keys(store.config.kins),
@@ -195,7 +202,8 @@ export function connectOctagonDiscord(
         if (stopped || revisions.get(id) !== revision || !clients[id].isReady())
           return;
         guard(() => {
-          if (id === reader) store.setRoomLabel(channel.name);
+          if (id === reader)
+            store.setRoomLabel('name' in channel ? channel.name : 'DM');
           ready.add(id);
           log('discord_ready', { kin: id });
           if (id === reader || !initialized) recover();
@@ -296,6 +304,7 @@ export function connectOctagonDiscord(
           config: () => ({
             channelId: store.config.room.discord_channel_id,
             botId: store.config.kins[id].discord_bot_id,
+            dmUserId: store.conversation?.userId,
           }),
           ingest: (_id, message) => {
             const result = store.observe(message);
@@ -315,6 +324,7 @@ export function connectOctagonDiscord(
     posting,
     intake,
     whenReady,
+    refresh: () => ids.forEach(validate),
     available: (id: string) =>
       !stopped && initialized && ready.has(id) && clients[id].isReady(),
     stop(): Promise<void> {
@@ -327,7 +337,9 @@ export function connectOctagonDiscord(
       rejectReady(new Error('Discord connection stopped'));
       stopping = Promise.all([
         intake.stop(),
-        ...ids.map((id) => clients[id].destroy()),
+        ...(options.sharedClients
+          ? []
+          : ids.map((id) => clients[id].destroy())),
       ]).then(() => {});
       return stopping;
     },

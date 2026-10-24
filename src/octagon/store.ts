@@ -100,6 +100,7 @@ export class RoomStore {
     private readonly now: () => number,
     private readonly random: Random = Math.random,
     private readonly fault?: Fault,
+    readonly conversation?: { kind: 'dm'; userId: string },
   ) {
     if (path !== ':memory:')
       mkdirSync(dirname(resolve(path)), { recursive: true });
@@ -161,6 +162,15 @@ export class RoomStore {
           WHERE json_extract(data,'$.complete')=0;
       `);
         const existing = this.get<Room>('meta', 'room');
+        const scope = this.get<unknown>('meta', 'conversation');
+        if (
+          existing &&
+          JSON.stringify(scope ?? null) !== JSON.stringify(conversation ?? null)
+        )
+          throw new Error(
+            'Conversation identity changed; explicit migration required',
+          );
+        this.put('meta', 'conversation', conversation ?? null);
         const previous: { room: string; kins: string[][] } | null = existing
           ? JSON.parse(existing.identity)
           : null;
@@ -318,6 +328,17 @@ export class RoomStore {
     return this.get<Room>('meta', 'room')!;
   }
 
+  registerConversations(routes: string[]): void {
+    this.tx(() => {
+      const previous = this.get<string[]>('meta', 'conversations') ?? [];
+      if (previous.some((route) => !routes.includes(route)))
+        throw new Error(
+          'Conversation removal requires explicit migration; retain its whitelist until pending work is resolved',
+        );
+      this.put('meta', 'conversations', routes);
+    });
+  }
+
   kin(id: string): KinState {
     const value = this.get<KinState>('kins', id);
     if (!value) throw new Error('Missing Kin state');
@@ -385,7 +406,18 @@ export class RoomStore {
   }
 
   private eligible(event: IncomingMessage): boolean {
-    if (event.isDM || event.channelId !== this.config.room.discord_channel_id)
+    if (
+      Boolean(event.isDM) !== Boolean(this.conversation) ||
+      event.channelId !== this.config.room.discord_channel_id
+    )
+      return false;
+    if (
+      this.conversation &&
+      event.authorId !== this.conversation.userId &&
+      !Object.values(this.config.kins).some(
+        (k) => k.discord_bot_id === event.authorId,
+      )
+    )
       return false;
     if (
       ![event.id, event.authorId].every((id) => /^[1-9]\d{0,19}$/.test(id)) ||
@@ -681,8 +713,11 @@ export class RoomStore {
       }
       const id = randomUUID(),
         pending = this.pending(kin),
-        remaining = 2 - c.stage;
+        remaining = this.conversation ? 0 : 2 - c.stage;
       const suffix = ' | ' + remaining;
+      const source = this.conversation
+        ? `Source: DM with ${this.conversation.userId} | ${this.config.room.discord_channel_id}\n`
+        : `Source: room ${this.config.room.discord_channel_id}\n`;
       const p = this.config.presentation,
         room = this.room();
       if (p.roomLabel && !room.roomLabel)
@@ -698,7 +733,7 @@ export class RoomStore {
             id,
             this.config.room.discord_channel_id,
             pending,
-            this.config.delivery.max_chars - suffix.length,
+            this.config.delivery.max_chars - suffix.length - source.length,
             p,
             room.roomLabel,
           )
@@ -709,7 +744,7 @@ export class RoomStore {
       const op: Exchange = {
         id,
         bridge_id: kin,
-        payload: assembled.payload + suffix,
+        payload: source + assembled.payload + suffix,
         members: assembled.members,
         state: 'prepared',
         attempts: 0,
@@ -848,7 +883,12 @@ export class RoomStore {
       k = this.config.kins[op.bridge_id];
     if (c.revision === op.revision) {
       if (next && this.pending(op.bridge_id).length) c.due = this.now();
-      else if (next && k.role !== 'narrator' && c.stage < 2) {
+      else if (
+        next &&
+        !this.conversation &&
+        k.role !== 'narrator' &&
+        c.stage < 2
+      ) {
         c.stage++;
         c.due = this.now() + this.delay(op.bridge_id, c.stage);
       } else c.due = null;
@@ -922,6 +962,7 @@ export class RoomStore {
         content: chunk.content,
         timestamp: this.now(),
         nonce: chunk.nonce,
+        isDM: Boolean(this.conversation),
       });
     });
   }

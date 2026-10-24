@@ -111,7 +111,7 @@ export class OctagonIngestion {
         for (const message of page) {
           if (
             message.channelId !== this.store.config.room.discord_channel_id ||
-            message.isDM ||
+            Boolean(message.isDM) !== Boolean(this.store.conversation) ||
             !/^[1-9]\d{0,19}$/.test(message.id)
           )
             throw new Error('Invalid Discord room history page');

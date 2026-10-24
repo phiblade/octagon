@@ -16,7 +16,7 @@ import {
 
 /** The native and multi-Kin stores expose the same small posting boundary. */
 export interface DiscordPostingStore {
-  config(id: string): { channelId: string; botId: string };
+  config(id: string): { channelId: string; botId: string; dmUserId?: string };
   ingest(id: string, message: IncomingMessage): unknown;
   discordReceipt(nonce: string): string | undefined;
 }
@@ -46,7 +46,11 @@ export class DiscordPosting implements DiscordTransport {
     if (
       !channel ||
       !channel.isTextBased() ||
-      channel.isDMBased() ||
+      (this.config.dmUserId
+        ? !channel.isDMBased() ||
+          !('recipientId' in channel) ||
+          channel.recipientId !== this.config.dmUserId
+        : channel.isDMBased()) ||
       !('send' in channel)
     )
       throw new PermanentFailure('Home room is not a writable guild channel');
@@ -71,7 +75,10 @@ export class DiscordPosting implements DiscordTransport {
       const permission = channel.isThread()
         ? PermissionFlagsBits.SendMessagesInThreads
         : PermissionFlagsBits.SendMessages;
-      if (!channel.permissionsFor(this.client.user!)?.has(permission))
+      if (
+        !channel.isDMBased() &&
+        !channel.permissionsFor(this.client.user!)?.has(permission)
+      )
         throw new PermanentFailure('Missing Discord send permission');
       const message = await channel.send({
         content: chunk.content,

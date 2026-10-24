@@ -13,6 +13,9 @@ import { systemClock } from '../native/delivery';
 import { Exchange, RoomStore } from './store';
 
 export interface Transports {
+  canGenerate?: () => boolean;
+  reserve?: (account: string, history: boolean) => number | null;
+  cooldown?: (account: string, at: number) => void;
   kin: KinTransport;
   discord: DiscordTransport;
   /** Reconnect/permission checks wake the room when this Kin can operate again. */
@@ -35,6 +38,7 @@ export class OctagonRoom {
     transports: Record<string, Transports>,
     private readonly clock: Clock = systemClock,
     log: Log = () => {},
+    wakeOthers: () => void = () => {},
   ) {
     for (const id of Object.keys(store.config.kins))
       if (!transports[id]?.kin || !transports[id]?.discord)
@@ -42,7 +46,17 @@ export class OctagonRoom {
     this.release = store.claim();
     this.workers = Object.keys(store.config.kins).map(
       (id) =>
-        new Worker(store, id, transports[id], clock, () => this.wake(), log),
+        new Worker(
+          store,
+          id,
+          transports[id],
+          clock,
+          () => {
+            this.wake();
+            wakeOthers();
+          },
+          log,
+        ),
     );
   }
 
@@ -188,8 +202,11 @@ class Worker {
       const uncertain =
         !!active &&
         (active.state === 'uncertain' || active.state === 'in_flight');
+      if (this.api.canGenerate && !this.api.canGenerate()) return;
       const account = this.store.config.kins[this.id].account;
-      const limited = this.store.reserve(account, uncertain);
+      const limited = this.api.reserve
+        ? this.api.reserve(account, uncertain)
+        : this.store.reserve(account, uncertain);
       if (limited !== null) {
         this.wait(limited);
         return;
@@ -234,7 +251,10 @@ class Worker {
       !(error instanceof RetryLater) &&
       error.retryAfterMs !== undefined
     )
-      this.store.cooldown(this.store.config.kins[this.id].account, at);
+      (this.api.cooldown ?? this.store.cooldown.bind(this.store))(
+        this.store.config.kins[this.id].account,
+        at,
+      );
     this.store.defer(
       kind,
       op.id,
@@ -249,6 +269,7 @@ class Worker {
     );
     this.log(state, { kin: this.id, kind, id: op.id, retry_at: at });
     this.wait(state === 'blocked' ? null : at);
+    this.wakeRoom();
   }
 
   private async deliverNative(
@@ -262,7 +283,7 @@ class Worker {
       batch: op.id,
       messages: op.members.length,
       characters: op.payload.length,
-      opportunities: 2 - op.stage,
+      opportunities: this.store.conversation ? 0 : 2 - op.stage,
       ...this.store.counts(this.id),
     });
     let reply: NativeReply;
@@ -284,6 +305,7 @@ class Worker {
       return false;
     }
     this.store.confirmNative(op.id, reply);
+    this.wakeRoom();
     this.log('kindroid_confirmed', {
       kin: this.id,
       batch: op.id,
@@ -291,7 +313,9 @@ class Worker {
       control:
         reply.text.trim() === 'next.' || reply.text.trim() === 'done.'
           ? reply.text.trim()
-          : 'public',
+          : this.store.conversation
+            ? 'private'
+            : 'public',
     });
     // Private queue rotations affect future arming, not timers already running.
     return true;
