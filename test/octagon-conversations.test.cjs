@@ -4,6 +4,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { Events } = require('discord.js');
+const { parse } = require('yaml');
 const { createConversationBridge } = require('../dist/octagon/conversations');
 const { validateConfig } = require('../dist/octagon/config');
 const { FakeClock } = require('../dist/native/fakes');
@@ -169,25 +170,27 @@ test('each room and DM receives a separate source-labelled batch and replies ret
   ]) {
     const call = f.calls.find((c) => c.message.includes(content));
     assert.ok(call);
-    assert.match(
-      call.message,
-      new RegExp(
-        '^[^\\n]+\n' +
-          channel +
-          ' ' +
-          (channel === '900200' ? '@user-200' : '#room-' + channel) +
-          '\n',
-      ),
-    );
+    if (channel === '900200')
+      assert.deepEqual(parse(call.message).source, {
+        type: 'dm',
+        id: channel,
+        name: 'user-200',
+      });
+    else
+      assert.match(
+        call.message,
+        new RegExp('^[^\\n]+\n' + channel + ' #room-' + channel + '\n'),
+      );
     for (const other of ['room one', 'room two', 'private'].filter(
       (x) => x !== content,
     ))
       assert.ok(!call.message.includes(other));
     assert.equal(f.conversations.get('host:' + channel).posts.length, 1);
   }
-  assert.match(
-    f.calls.find((c) => c.message.includes('private')).message,
-    /0 \| 0$/,
+  assert.equal(
+    parse(f.calls.find((c) => c.message.includes('private')).message)
+      .messages_remaining,
+    undefined,
   );
 });
 

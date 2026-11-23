@@ -9,9 +9,11 @@ import {
   Chunk,
   IncomingMessage,
   NativeReply,
+  PermanentFailure,
   StoredMessage,
 } from '../native/types';
 import { OctagonConfig, phases } from './config';
+import { assembleDMBatch, DMResponse, parseDMResponse } from './dm-protocol';
 import { proactivePeriod, Random, responseDelay } from './timing';
 
 interface Message extends IncomingMessage {
@@ -61,7 +63,15 @@ export interface Exchange extends Batch {
   pushbacks: number;
   complete: boolean;
   rotated: boolean;
+  response_action?: 'reply' | 'note' | 'ignore' | 'next' | 'done';
   native_recovery?: { cursor: number | null; matched_id: string | null };
+}
+
+export interface PrivateNote {
+  id: string;
+  agent: string;
+  text: string;
+  created_at: number;
 }
 
 interface Room {
@@ -82,6 +92,7 @@ type Table =
   | 'cycles'
   | 'batches'
   | 'chunks'
+  | 'notes'
   | 'tombstones';
 
 export type Fault = (point: 'before_commit' | 'after_commit') => void;
@@ -165,6 +176,7 @@ export class RoomStore {
         CREATE TABLE IF NOT EXISTS cycles (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
@@ -377,6 +389,13 @@ export class RoomStore {
 
   queue(): string[] {
     return this.room().queue;
+  }
+
+  privateNotes(agent: string): PrivateNote[] {
+    if (!this.config.agents[agent]) throw new Error('Unknown agent');
+    return this.all<PrivateNote>('notes')
+      .filter((note) => note.agent === agent)
+      .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
   private delay(kin: string, stage: number): number {
@@ -726,18 +745,49 @@ export class RoomStore {
       const id = randomUUID(),
         pending = this.pending(kin),
         remaining = this.conversation ? 0 : 2 - c.stage;
+      if (this.conversation) {
+        if (!pending.length)
+          throw new Error('Cannot prepare a DM exchange without messages');
+        const room = this.room();
+        const assembled = assembleDMBatch(
+          id,
+          this.config.room.discord_channel_id,
+          room.roomLabel ?? this.conversation.userId,
+          pending,
+          this.config.delivery.max_chars,
+          this.config.presentation.messageId,
+        );
+        const op: Exchange = {
+          id,
+          bridge_id: kin,
+          payload: assembled.payload,
+          members: assembled.members,
+          state: 'prepared',
+          attempts: 0,
+          checks: 0,
+          retry_at: 0,
+          error: null,
+          reply: null,
+          native_id: null,
+          created_at: this.now(),
+          revision: c.revision,
+          stage: c.stage,
+          proactive: false,
+          pushbacks: c.pushbacks,
+          complete: false,
+          rotated: false,
+        };
+        this.put('batches', id, op);
+        return op;
+      }
       const suffix = ' | ' + remaining;
       const room = this.room();
-      const label = (
-        room.roomLabel ??
-        this.conversation?.userId ??
-        'unknown'
-      ).replace(/[\r\n]+/g, ' ');
-      const topic = !this.conversation && room.roomTopic?.trim();
+      const label = (room.roomLabel ?? 'unknown').replace(/[\r\n]+/g, ' ');
+      const topic = room.roomTopic?.trim();
       const quotedTopic = topic
         ? ' ' + JSON.stringify(topic.replace(/[\r\n]+/g, ' '))
         : '';
-      const source = `${this.config.room.discord_channel_id} ${this.conversation ? '@' : '#'}${label}${quotedTopic}\n`;
+      const source = `${this.config.room.discord_channel_id} #${label}${quotedTopic}\n`;
       const p = {
         ...this.config.presentation,
         roomLabel: false,
@@ -823,7 +873,21 @@ export class RoomStore {
     });
   }
 
+  private dmResponse(op: Exchange, text: string): DMResponse | undefined {
+    if (!this.conversation) return;
+    try {
+      return parseDMResponse(text);
+    } catch {
+      const agent = this.config.agents[op.bridge_id];
+      if (this.config.accounts[agent.account].provider === 'kindroid') return;
+      throw new PermanentFailure('Invalid DM response protocol');
+    }
+  }
+
   confirmNative(id: string, reply: NativeReply): void {
+    const current = this.exchange(id);
+    if (current.state === 'confirmed') return;
+    const dm = this.dmResponse(current, reply.text);
     this.tx(() => {
       const op = this.exchange(id);
       if (op.state === 'confirmed') return;
@@ -843,42 +907,70 @@ export class RoomStore {
         this.put('receipts', key, r);
       }
       this.put('batches', id, op);
+      if (dm) {
+        op.response_action = dm.action;
+        this.put('batches', id, op);
+        if (dm.action === 'note') {
+          this.put('notes', id, {
+            id,
+            agent: op.bridge_id,
+            text: dm.text,
+            created_at: this.now(),
+          } satisfies PrivateNote);
+          this.complete(op, this.pending(op.bridge_id).length > 0);
+          return;
+        }
+        if (dm.action === 'ignore') {
+          this.complete(op, this.pending(op.bridge_id).length > 0);
+          return;
+        }
+        this.prepareReplyChunks(op, dm.text);
+        return;
+      }
       const control = reply.text.trim();
       if (control === 'done.' || control === 'next.') {
+        op.response_action = control === 'done.' ? 'done' : 'next';
+        this.put('batches', id, op);
         if (control === 'done.') this.rotate(op);
         this.complete(op, control === 'next.');
       } else {
-        const allowed = new Set(
-          this.all<Message>('messages').map((m) => m.authorId),
-        );
-        const users = [
-          ...new Set([...reply.text.matchAll(/<@!?(\d+)>/g)].map((m) => m[1])),
-        ]
-          .filter((id) => allowed.has(id))
-          .slice(0, 100);
-        for (const [position, content] of splitReply(reply.text).entries()) {
-          const chunk: Chunk = {
-            id: randomUUID(),
-            batch_id: id,
-            position,
-            content,
-            nonce: randomUUID().replace(/-/g, '').slice(0, 25),
-            allowed_mentions: JSON.stringify({
-              parse: [],
-              users,
-              replied_user: false,
-            }),
-            state: 'prepared',
-            attempts: 0,
-            checks: 0,
-            retry_at: 0,
-            error: null,
-            discord_id: null,
-          };
-          this.put('chunks', chunk.id, chunk);
-        }
+        op.response_action = 'reply';
+        this.put('batches', id, op);
+        this.prepareReplyChunks(op, reply.text);
       }
     });
+  }
+
+  private prepareReplyChunks(op: Exchange, text: string): void {
+    const allowed = new Set(
+      this.all<Message>('messages').map((message) => message.authorId),
+    );
+    const users = [
+      ...new Set([...text.matchAll(/<@!?(\d+)>/g)].map((match) => match[1])),
+    ]
+      .filter((id) => allowed.has(id))
+      .slice(0, 100);
+    for (const [position, content] of splitReply(text).entries()) {
+      const chunk: Chunk = {
+        id: randomUUID(),
+        batch_id: op.id,
+        position,
+        content,
+        nonce: randomUUID().replace(/-/g, '').slice(0, 25),
+        allowed_mentions: JSON.stringify({
+          parse: [],
+          users,
+          replied_user: false,
+        }),
+        state: 'prepared',
+        attempts: 0,
+        checks: 0,
+        retry_at: 0,
+        error: null,
+        discord_id: null,
+      };
+      this.put('chunks', chunk.id, chunk);
+    }
   }
 
   private rotate(op: Exchange): void {
@@ -960,7 +1052,11 @@ export class RoomStore {
     this.put('chunks', id, chunk);
     const op = this.exchange(chunk.batch_id);
     this.rotate(op);
-    if (!this.nextChunk(op.id)) this.complete(op, false);
+    if (!this.nextChunk(op.id))
+      this.complete(
+        op,
+        Boolean(this.conversation && this.pending(op.bridge_id).length),
+      );
   }
 
   /** Receipt, queue rotation, shared history and peer activation commit together. */

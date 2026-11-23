@@ -310,23 +310,25 @@ class Worker {
         /^\s*<<(HTTP_)?ERROR>>/.test(reply.text)
       )
         throw new Error('Invalid agent reply');
+      this.store.confirmNative(op.id, reply);
     } catch (error) {
       this.failure('batches', op, error, uncertain);
       return false;
     }
-    this.store.confirmNative(op.id, reply);
     this.wakeRoom();
+    const confirmed = this.store.exchange(op.id);
     this.log('agent_confirmed', {
       kin: this.id,
       provider: this.api.provider ?? 'test',
       batch: op.id,
       reply_characters: reply.text.length,
       control:
-        reply.text.trim() === 'next.' || reply.text.trim() === 'done.'
+        confirmed.response_action ??
+        (reply.text.trim() === 'next.' || reply.text.trim() === 'done.'
           ? reply.text.trim()
           : this.store.conversation
             ? 'private'
-            : 'public',
+            : 'public'),
     });
     // Private queue rotations affect future arming, not timers already running.
     return true;
