@@ -43,11 +43,7 @@ export class OctagonIngestion {
 
   delete(channelId: string, ids: string[]): void {
     const boundary = this.store.room().boundary;
-    if (
-      channelId !== this.store.config.room.discord_channel_id ||
-      boundary === null
-    )
-      return;
+    if (channelId !== this.store.channelId || boundary === null) return;
     const eligible = [...new Set(ids)].filter(
       (id) => /^[1-9]\d{0,19}$/.test(id) && BigInt(id) >= BigInt(boundary),
     );
@@ -110,7 +106,7 @@ export class OctagonIngestion {
         if (!this.online || epoch !== this.epoch) break;
         for (const message of page) {
           if (
-            message.channelId !== this.store.config.room.discord_channel_id ||
+            message.channelId !== this.store.channelId ||
             Boolean(message.isDM) !== Boolean(this.store.conversation) ||
             !/^[1-9]\d{0,19}$/.test(message.id)
           )

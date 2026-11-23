@@ -341,7 +341,7 @@ class Worker {
     chunk = this.store.chunk(chunk.id);
     let messageId: string;
     try {
-      const channel = this.store.config.room.discord_channel_id;
+      const channel = this.store.channelId;
       if (uncertain) {
         const result = await this.api.discord.reconcile(channel, chunk);
         if (result.status !== 'found') throw new Error('Unknown outcome');

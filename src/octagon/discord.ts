@@ -37,9 +37,7 @@ export async function checkDiscordRoom(
     throw new PermanentFailure(
       'Discord bot identity does not match the roster',
     );
-  const channel = await client.channels.fetch(
-    store.config.room.discord_channel_id,
-  );
+  const channel = await client.channels.fetch(store.channelId);
   if (
     !channel ||
     !channel.isTextBased() ||
@@ -252,10 +250,7 @@ export function connectOctagonDiscord(
   }
   const client = clients[reader];
   on(client, Events.ChannelUpdate, (_old, channel) => {
-    if (
-      channel.id === store.config.room.discord_channel_id &&
-      'name' in channel
-    )
+    if (channel.id === store.channelId && 'name' in channel)
       guard(() =>
         store.setRoomLabel(
           channel.name,
@@ -268,12 +263,11 @@ export function connectOctagonDiscord(
       guard(() => store.setRoomLabel(user.username));
   });
   on(client, Events.MessageCreate, (message: Message) => {
-    if (message.channelId === store.config.room.discord_channel_id)
+    if (message.channelId === store.channelId)
       guard(() => intake.create(discordMessage(message)));
   });
   on(client, Events.MessageUpdate, (_old, message) => {
-    if (stopped || message.channelId !== store.config.room.discord_channel_id)
-      return;
+    if (stopped || message.channelId !== store.channelId) return;
     if (!message.partial) {
       guard(() => intake.edit(discordMessage(message)));
       return;
@@ -325,7 +319,7 @@ export function connectOctagonDiscord(
       new DiscordPosting(
         {
           config: () => ({
-            channelId: store.config.room.discord_channel_id,
+            channelId: store.channelId,
             botId: store.config.agents[id].discord_bot_id,
             dmUserId: store.conversation?.userId,
           }),

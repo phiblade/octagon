@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, rmSync } = require('node:fs');
+const { DatabaseSync } = require('node:sqlite');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { Events } = require('discord.js');
@@ -150,6 +151,31 @@ test('allowlists validate IDs and duplicates, and empty DMs remain disabled', ()
   assert.throws(() => validateConfig(c), /numeric/);
   c.agents.host.dm_users = [];
   assert.deepEqual(validateConfig(c).agents.host.dm_users, []);
+});
+
+test('rooms, DMs and the shared ledger occupy one physical database', async (t) => {
+  const f = fixture(t);
+  const bridge = f.create();
+  await bridge.start();
+  assert.equal(bridge.scopes.length, 3);
+  await bridge.stop();
+  assert.equal(existsSync(f.c.database_path + '.chats'), false);
+  const db = new DatabaseSync(f.c.database_path, { readOnly: true });
+  try {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+    const scopes = db
+      .prepare("SELECT id FROM meta WHERE id LIKE '%|room' ORDER BY id")
+      .all()
+      .map(({ id }) => id.slice(0, -5));
+    assert.deepEqual(scopes, [
+      'dm:host:200:900200',
+      'ledger',
+      'room:800',
+      'room:801',
+    ]);
+  } finally {
+    db.close();
+  }
 });
 
 test('each room and DM receives a separate source-labelled batch and replies return to their source', async (t) => {

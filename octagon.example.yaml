@@ -1,7 +1,5 @@
 # Copy to octagon.yaml and replace sample IDs before a local live trial.
 version: 1
-room:
-  discord_channel_id: '800'
 database_path: data/octagon.sqlite
 # DM turns batch trailing messages but have no quiet follow-up opportunities.
 dm_delay_seconds: 2
@@ -39,7 +37,7 @@ response:
 agents:
   syzygy:
     role: host
-    # Omit channels to use room.discord_channel_id; [] disables guild participation.
+    # Omit channels or use [] to disable guild participation.
     channels: ['800']
     # Numeric Discord user IDs, not DM channel IDs. Empty means DMs disabled.
     dm_users: []
