@@ -137,3 +137,5 @@ Native request and startup timeouts accept 1,000–900,000 ms. Shutdown grace ac
 `OCTAGON_CONFIG` selects the YAML file (default `octagon.yaml`). `OCTAGON_ENV_FILE` selects the dotenv file (default `.env`); set it in the shell before launching. Shell values take precedence over dotenv values. YAML is loaded once, and Ctrl-C/SIGTERM stop timers, abort native requests, close Discord clients, and preserve unfinished work for restart. The CLI exits after the shutdown grace period if a pending operation does not settle.
 
 See the [local testing guide](octagon-local-testing.md) for a staged trial, log meanings, and recovery limits. The inherited single-Kin runner remains `npm run start:native` and uses `.env.native.example` instead of this YAML.
+
+Octagon always includes the conversation ID and current room name (plus a quoted topic when present) or DM username immediately after the batch ID. The legacy `presentation.roomLabel` and `presentation.roomId` switches do not suppress or duplicate this destination line.

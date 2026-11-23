@@ -41,8 +41,8 @@ Use **Ctrl-C** to stop. Native requests are aborted, unfinished work remains dur
 A delivery retains the compact format with a two-number footer:
 
 ```text
-Source: room 800
 9c78273d-48e1-4e84-b7fd-4f0a92b51366
+800 #the-bar
 234567890123456789 Bob
 
 10/22 19:41 **Bob**

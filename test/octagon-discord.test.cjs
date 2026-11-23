@@ -213,6 +213,24 @@ test('all bot identities validate before delivery; only the shared reader ingest
     assert.equal(f.store.pending('host')[0].speaker, 'Room Name');
     assert.equal(f.store.cycle('host').revision, 1);
     assert.equal(f.store.room().roomLabel, 'the-bar');
+    bots.host.emit(Events.ChannelUpdate, {}, { id: '801', name: 'other' });
+    assert.equal(f.store.room().roomLabel, 'the-bar');
+    bots.host.emit(
+      Events.ChannelUpdate,
+      {},
+      { id: '800', name: 'now-playing', topic: 'Track: "Blue"\nArtist' },
+    );
+    assert.equal(f.store.room().roomLabel, 'now-playing');
+    assert.equal(f.store.cycle('host').revision, 1);
+    f.clock.advance(f.store.cycle('host').due - f.clock.now());
+    const batch = f.store.prepare('host');
+    assert.equal(
+      batch.payload.split('\n')[1],
+      '800 #now-playing ' + JSON.stringify('Track: "Blue" Artist'),
+    );
+    bots.host.emit(Events.ChannelUpdate, {}, { id: '800', name: 'next-song' });
+    assert.equal(f.store.prepare('host').payload, batch.payload);
+    assert.equal(f.store.room().roomTopic, undefined);
   } finally {
     await adapter.stop();
   }

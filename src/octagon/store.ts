@@ -71,6 +71,7 @@ interface Room {
   recovering: boolean;
   identity: string;
   roomLabel?: string;
+  roomTopic?: string;
 }
 
 type Table =
@@ -393,10 +394,11 @@ export class RoomStore {
     owners.delete(this.path);
   }
 
-  setRoomLabel(label: string): void {
+  setRoomLabel(label: string, topic?: string | null): void {
     this.tx(() => {
       const room = this.room();
       room.roomLabel = label;
+      room.roomTopic = topic ?? undefined;
       this.put('meta', 'room', room);
     });
   }
@@ -715,19 +717,22 @@ export class RoomStore {
         pending = this.pending(kin),
         remaining = this.conversation ? 0 : 2 - c.stage;
       const suffix = ' | ' + remaining;
-      const source = this.conversation
-        ? `Source: DM with ${this.conversation.userId} | ${this.config.room.discord_channel_id}\n`
-        : `Source: room ${this.config.room.discord_channel_id}\n`;
-      const p = this.config.presentation,
-        room = this.room();
-      if (p.roomLabel && !room.roomLabel)
-        throw new Error('Room label required by presentation');
-      const roomLine = [
-        p.roomLabel ? '#' + room.roomLabel!.replace(/[\r\n]+/g, ' ') : '',
-        p.roomId ? this.config.room.discord_channel_id : '',
-      ]
-        .filter(Boolean)
-        .join(' | ');
+      const room = this.room();
+      const label = (
+        room.roomLabel ??
+        this.conversation?.userId ??
+        'unknown'
+      ).replace(/[\r\n]+/g, ' ');
+      const topic = !this.conversation && room.roomTopic?.trim();
+      const quotedTopic = topic
+        ? ' ' + JSON.stringify(topic.replace(/[\r\n]+/g, ' '))
+        : '';
+      const source = `${this.config.room.discord_channel_id} ${this.conversation ? '@' : '#'}${label}${quotedTopic}\n`;
+      const p = {
+        ...this.config.presentation,
+        roomLabel: false,
+        roomId: false,
+      };
       const assembled = pending.length
         ? assembleBatch(
             id,
@@ -738,13 +743,14 @@ export class RoomStore {
             room.roomLabel,
           )
         : {
-            payload: [id, ...(roomLine ? [roomLine] : [])].join('\n') + '\n\n0',
+            payload: id + '\n\n0',
             members: [],
           };
       const op: Exchange = {
         id,
         bridge_id: kin,
-        payload: source + assembled.payload + suffix,
+        payload:
+          assembled.payload.replace(id + '\n', id + '\n' + source) + suffix,
         members: assembled.members,
         state: 'prepared',
         attempts: 0,

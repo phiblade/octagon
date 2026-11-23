@@ -203,7 +203,14 @@ export function connectOctagonDiscord(
           return;
         guard(() => {
           if (id === reader)
-            store.setRoomLabel('name' in channel ? channel.name : 'DM');
+            store.setRoomLabel(
+              channel.isDMBased() && 'recipient' in channel
+                ? (channel.recipient?.username ?? store.conversation!.userId)
+                : 'name' in channel
+                  ? channel.name
+                  : store.conversation!.userId,
+              'topic' in channel ? channel.topic : undefined,
+            );
           ready.add(id);
           log('discord_ready', { kin: id });
           if (id === reader || !initialized) recover();
@@ -244,6 +251,22 @@ export function connectOctagonDiscord(
       });
   }
   const client = clients[reader];
+  on(client, Events.ChannelUpdate, (_old, channel) => {
+    if (
+      channel.id === store.config.room.discord_channel_id &&
+      'name' in channel
+    )
+      guard(() =>
+        store.setRoomLabel(
+          channel.name,
+          'topic' in channel ? channel.topic : undefined,
+        ),
+      );
+  });
+  on(client, Events.UserUpdate, (_old, user) => {
+    if (store.conversation?.userId === user.id)
+      guard(() => store.setRoomLabel(user.username));
+  });
   on(client, Events.MessageCreate, (message: Message) => {
     if (message.channelId === store.config.room.discord_channel_id)
       guard(() => intake.create(discordMessage(message)));

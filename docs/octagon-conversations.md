@@ -17,11 +17,11 @@ At startup the bridge opens Discord DM channels for allowlisted users without se
 
 ## Delivery and replies
 
-Every newly prepared payload begins with a source line:
+Every newly prepared payload begins with the batch ID, then `CHANNEL-ID #room-name` or `DM-CHANNEL-ID @username`. An optional topic follows the room name in double quotes, with quotes and backslashes escaped as in JSON and internal newlines flattened. Room names and topics track live Discord channel updates; a rename alone does not trigger a generation:
 
 ```text
-Source: room 800
 <batch-ID>
+800 #the-bar
 <speaker list>
 
 <messages>
@@ -30,8 +30,8 @@ Source: room 800
 ```
 
 ```text
-Source: DM with 200 | 900200
 <batch-ID>
+900200 @erich
 200 Erich
 
 10/24 09:30 **Erich**

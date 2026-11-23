@@ -27,8 +27,9 @@ test('DM store rejects other authors and conversation types, freezes source-labe
       'created',
     );
     now = store.cycle('host').due;
+    store.setRoomLabel('alice');
     const batch = store.prepare('host');
-    assert.match(batch.payload, /^Source: DM with 200 \| 800\n/);
+    assert.match(batch.payload, /^[^\n]+\n800 @alice\n/);
     assert.match(batch.payload, /0 \| 0$/);
     store.begin('batches', batch.id);
     store.observe(

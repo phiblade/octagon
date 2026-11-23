@@ -38,6 +38,7 @@ function fixture(t, count = 1) {
         id: channelId,
         name: 'room-' + channelId,
         recipientId: userId,
+        recipient: userId ? { username: 'user-' + userId } : null,
         isTextBased: () => true,
         isDMBased: () => !!userId,
         isThread: () => false,
@@ -171,10 +172,10 @@ test('each room and DM receives a separate source-labelled batch and replies ret
     assert.match(
       call.message,
       new RegExp(
-        '^Source: ' +
-          (channel === '900200'
-            ? 'DM with 200 \\| 900200'
-            : 'room ' + channel) +
+        '^[^\\n]+\n' +
+          channel +
+          ' ' +
+          (channel === '900200' ? '@user-200' : '#room-' + channel) +
           '\n',
       ),
     );
