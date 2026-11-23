@@ -14,9 +14,9 @@ test -f octagon.yaml || cp octagon.example.yaml octagon.yaml
 test -f .env || cp .env.example .env
 ```
 
-Edit `octagon.yaml` with the room's numeric Discord channel ID, each agent's provider target and Discord bot user ID, and its credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-Kin `.env` needs the variable names referenced by the YAML, such as `SYZYGY_DISCORD_BOT_TOKEN`.
+Edit `octagon.yaml` with each agent's allowed numeric Discord channel and DM-user IDs, provider target, Discord bot user ID, and credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-Kin `.env` needs the variable names referenced by the YAML, such as `SYZYGY_DISCORD_BOT_TOKEN`.
 
-Each agent needs its own Discord bot token. Agents using the same provider credential share one account alias and API key. A Kindroid target uses its Kin ID; an OpenAI target uses a model name such as `gpt-5.1`, optional instructions, and optionally an existing `conv_...` conversation ID for provider-side continuity. OpenAI API models are supported; custom GPTs created in the ChatGPT product are not API-addressable. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each agent's `channels` and `dm_users` whitelists to enable additional rooms and private conversations; unlisted conversations are ignored.
+Each agent needs its own Discord bot token. Agents using the same provider credential share one account alias and API key. A Kindroid target uses its Kin ID; an OpenAI target uses a model name such as `gpt-5.1`, optional instructions, and optionally an existing `conv_...` conversation ID for provider-side continuity. OpenAI API models are supported; custom GPTs created in the ChatGPT product are not API-addressable. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each agent's `channels` and `dm_users` whitelists to enable rooms and private conversations; unlisted conversations are ignored.
 
 ```sh
 npm run check:octagon

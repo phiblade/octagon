@@ -237,53 +237,18 @@ test('boundaries and receipts commit atomically, including a failure after commi
   );
 });
 
-function asVersionOne(db) {
-  db.exec('DROP TABLE kins; PRAGMA user_version=1;');
-}
-
-test('version-one upgrade preserves old boundaries, fragments and unfinished exchanges while adding a Kin', (t) => {
+test('legacy schemas fail explicitly and remain untouched', (t) => {
   const f = editableFixture(t);
-  f.c.delivery.max_chars = 256;
-  f.store.observe(message('100', 'x'.repeat(600)));
-  finish(f, 'host', 'next.');
-  const pending = f.store.pending('host');
-  assert.ok(pending[0].offset > 0);
-  const op = ready(f);
-  f.store.begin('batches', op.id);
-  const cycle = f.store.cycle('host');
-  addGuest(f.c);
-  f.reopen(asVersionOne);
-  assert.equal(f.store.kin('host').start_message_id, '100');
-  assert.equal(f.store.kin('guest').start_after_message_id, '100');
-  assert.deepEqual(f.store.pending('host'), pending);
-  assert.deepEqual(f.store.cycle('host'), cycle);
-  assert.equal(f.store.active('host').state, 'uncertain');
-  assert.equal(f.store.active('host').payload, op.payload);
-  assert.equal(f.store.counts('guest').pending, 0);
-  f.reopen((db) => {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 2);
-  });
-  assert.equal(f.store.kin('host').start_message_id, '100');
-});
-
-test('version-one upgrade rolls back schema and records together on startup failure', (t) => {
-  let fail = false;
-  const f = editableFixture(t, (point) => {
-    if (fail && point === 'before_commit') throw Error('disk fault');
-  });
   f.store.observe(message('100'));
-  fail = true;
-  assert.throws(() => f.reopen(asVersionOne), /disk fault/);
-  fail = false;
-  f.reopen((db) => {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
-    assert.equal(
-      db.prepare("SELECT name FROM sqlite_master WHERE name='kins'").get(),
-      undefined,
-    );
-  });
+  assert.throws(
+    () =>
+      f.reopen((db) => {
+        db.exec('PRAGMA user_version=2;');
+      }),
+    /explicit migration/,
+  );
+  f.reopen((db) => db.exec('PRAGMA user_version=3;'));
   assert.equal(f.store.kin('host').start_message_id, '100');
-  assert.equal(f.store.counts('host').pending, 1);
 });
 
 test('removing or reassigning existing identities is rejected without damaging persisted state', (t) => {
@@ -291,9 +256,6 @@ test('removing or reassigning existing identities is rejected without damaging p
   f.store.observe(message());
   const original = structuredClone(f.c);
   const changes = [
-    (c) => {
-      c.room.discord_channel_id = '801';
-    },
     (c) => {
       c.agents.host.agent.id = 'replacement';
     },
@@ -319,11 +281,12 @@ test('removing or reassigning existing identities is rejected without damaging p
   }
 });
 
-test('missing version-two Kin state is an error rather than a silently reset boundary', (t) => {
+test('missing version-three agent state is an error rather than a silently reset boundary', (t) => {
   const f = editableFixture(t);
   f.store.observe(message());
   assert.throws(
-    () => f.reopen((db) => db.exec("DELETE FROM kins WHERE id='host'")),
+    () =>
+      f.reopen((db) => db.exec("DELETE FROM kins WHERE id='room:800|host'")),
     /Missing Kin state/,
   );
 });

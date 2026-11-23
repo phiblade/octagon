@@ -11,6 +11,8 @@ const yaml = readFileSync('octagon.example.yaml', 'utf8');
 test('YAML roster validates without reading secrets; credentials resolve separately', () => {
   const config = parseConfig(yaml);
   assert.equal(config.agents.syzygy.role, 'host');
+  assert.equal('room' in config, false);
+  assert.deepEqual(config.agents.syzygy.channels, ['800']);
   assert.equal(config.accounts.primary.provider, 'kindroid');
   assert.equal(config.agents.syzygy.agent.id, 'your_syzygy_kin_id');
   assert.deepEqual(config.response.queue.initial_order, ['syzygy']);
@@ -111,7 +113,7 @@ test('reject duplicate YAML keys, unknown settings, invalid ranges and unsafe id
     (e) => !e.message.includes('do-not-print'),
   );
   for (const mutate of [
-    (c) => (c.room.discord_channel_id = 123),
+    (c) => (c.agents.syzygy.channels = [123]),
     (c) => (c.agents.syzygy.account = 'missing'),
     (c) => (c.agents.syzygy.role = 'orchestrator'),
     (c) => (c.agents.syzygy.proactive.period_seconds = [10, 1]),

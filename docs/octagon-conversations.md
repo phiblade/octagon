@@ -11,7 +11,7 @@ agents:
     dm_users: ['YOUR_NUMERIC_DISCORD_USER_ID']
 ```
 
-Replace the placeholder with a quoted numeric **user** ID. `channels` contains guild channel/thread IDs. Omitted `channels` uses the original `room.discord_channel_id`; `channels: []` disables guild participation. Omitted or empty `dm_users` disables DMs. The lists are per Kin: the same user may DM different bots, and each DM remains distinct. A Kin's bot must have view/history/send permissions in each of its rooms.
+Replace the placeholder with a quoted numeric **user** ID. `channels` contains guild channel/thread IDs. Omitted or empty `channels` disables guild participation; there is no global room fallback. Omitted or empty `dm_users` disables DMs. The lists are per agent: the same user may DM different bots, and each DM remains distinct. An agent's bot must have view/history/send permissions in each of its rooms.
 
 At startup the bridge opens Discord DM channels for allowlisted users without sending messages. It validates the recipient and bot identity, then resumes each conversation's own history boundary. A fresh conversation starts at its first new eligible gateway message rather than importing old history. Existing conversations backfill messages missed while offline. Group DMs are not supported. Changing a whitelist requires restart.
 
@@ -82,9 +82,9 @@ There is at most one native generation/recovery operation per Kin across chats. 
 
 ## Storage and operation
 
-The primary room stays at `database_path`. Additional conversations use SQLite files under `<database_path>.chats/`, keyed by channel ID and room/DM type. This reuses existing isolated storage and recovery without rewriting the original transcript. One process owns all these stores and logs a `conversation` identifier on each scoped event.
+The ledger, rooms, and DMs all live in the single SQLite file at `database_path`. Durable table keys are namespaced by conversation (`room:<channel>` or `dm:<agent>:<user>:<channel>`), so boundaries, messages, receipts, queues, timers, notes, batches, and recovery state remain isolated while account reservations and cooldowns are shared. One process owns the database and logs the conversation identifier on each scoped event.
 
-Back up the original database **and the complete `.chats` directory together**, preferably while the bridge is stopped. WAL files must be included when using a filesystem snapshot of a running bridge. Do not run separate bridge processes against subsets of this storage.
+Back up the database and its WAL files together, preferably while the bridge is stopped. Do not run separate bridge processes against subsets of this storage. Schema version 3 is a clean break; earlier databases and the former `.chats` directory are not imported.
 
 Adding conversations or participants is supported. Removing previously registered conversations or reassigning stored identities is deliberately rejected at startup and requires explicit migration; otherwise unfinished deliveries could be orphaned or sent to a changed destination. Setting an existing whitelist empty is therefore not currently a removal/migration mechanism. Stop the bridge before changing access until such a migration is performed.
 

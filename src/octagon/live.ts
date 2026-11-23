@@ -23,6 +23,16 @@ export function createLiveOctagon(
   const config = validateConfig(input),
     credentials = resolveCredentials(config, env);
   const ids = Object.keys(config.agents);
+  const channels = [
+    ...new Set(ids.flatMap((id) => config.agents[id].channels ?? [])),
+  ];
+  if (
+    channels.length !== 1 ||
+    ids.some((id) => !config.agents[id].channels?.includes(channels[0]))
+  )
+    throw new Error(
+      'Single-room runner requires one shared configured channel',
+    );
   if (options.clients && ids.some((id) => !options.clients![id]))
     throw new Error('Missing Discord client');
   const clock = options.clock ?? systemClock,
@@ -35,6 +45,9 @@ export function createLiveOctagon(
     config,
     () => clock.now(),
     options.random,
+    undefined,
+    undefined,
+    { channelId: channels[0] },
   );
   let room: OctagonRoom;
   let stopping: Promise<void> | undefined, starting: Promise<void> | undefined;

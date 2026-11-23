@@ -1,5 +1,4 @@
 import { Client, ClientEvents, Events } from 'discord.js';
-import { join } from 'node:path';
 import { Clock } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
@@ -50,8 +49,7 @@ export function createConversationBridge(
     rejectClosed = reject;
   });
   void closed.catch(() => {});
-  const primary = config.room.discord_channel_id;
-  const channels = (id: string) => config.agents[id].channels ?? [primary];
+  const channels = (id: string) => config.agents[id].channels ?? [];
   const publicIds = [...new Set(ids.flatMap(channels))];
   const members = (channel: string) =>
     ids.filter((id) => channels(id).includes(channel));
@@ -61,7 +59,6 @@ export function createConversationBridge(
     dm = false,
   ): OctagonConfig => {
     const result = structuredClone(config);
-    result.room.discord_channel_id = channel;
     result.agents = Object.fromEntries(
       selected.map((id) => {
         const kin = structuredClone(config.agents[id]);
@@ -86,13 +83,18 @@ export function createConversationBridge(
       };
     return result;
   };
-  // The original database remains the primary room and the account-wide rate ledger.
-  const rootMembers = members(primary);
+  const ledgerConfig = structuredClone(config);
+  ledgerConfig.agents = {};
+  ledgerConfig.response.queue.initial_order = [];
+  // One connection owns all conversation scopes and the account-wide rate ledger.
   const root = new RoomStore(
     config.database_path,
-    scopedConfig(primary, rootMembers),
+    ledgerConfig,
     () => clock.now(),
     options.random,
+    undefined,
+    undefined,
+    { channelId: 'ledger', scope: 'ledger' },
   );
   const wake = () => {
     if (running && !stopped) scopes.forEach((s) => s.room.wake());
@@ -148,20 +150,15 @@ export function createConversationBridge(
       ? `dm:${selected[0]}:${userId}:${channel}`
       : `room:${channel}`;
     const c = scopedConfig(channel, selected, !!userId);
-    const store =
-      !userId && channel === primary
-        ? root
-        : new RoomStore(
-            join(
-              config.database_path + '.chats',
-              `${userId ? 'dm' : 'room'}-${channel}.sqlite`,
-            ),
-            c,
-            () => clock.now(),
-            options.random,
-            undefined,
-            userId ? { kind: 'dm', userId } : undefined,
-          );
+    const store = new RoomStore(
+      config.database_path,
+      c,
+      () => clock.now(),
+      options.random,
+      undefined,
+      userId ? { kind: 'dm', userId } : undefined,
+      { channelId: channel, scope: key, shared: root },
+    );
     let discord: ReturnType<typeof connectOctagonDiscord>;
     try {
       discord = connectOctagonDiscord(store, wake, {
@@ -201,7 +198,7 @@ export function createConversationBridge(
       );
       scopes.push({ key, store, discord, room });
     } catch (e) {
-      if (store !== root) store.close();
+      store.close();
       throw e;
     }
   };

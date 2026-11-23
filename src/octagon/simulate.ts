@@ -96,7 +96,7 @@ export async function simulate(
   try {
     room.ingest({
       id: '100',
-      channelId: config.room.discord_channel_id,
+      channelId: store.channelId,
       authorId: '200',
       speaker: 'Traveler',
       content: 'Is there room by the fire?',

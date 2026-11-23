@@ -51,7 +51,6 @@ export type KinConfig = AgentConfig;
 export interface OctagonConfig {
   dm_delay_seconds?: number;
   version: 1;
-  room: { discord_channel_id: string };
   database_path: string;
   accounts: Record<string, ProviderAccountConfig>;
   response: {
@@ -179,7 +178,6 @@ export function parseConfig(source: string): OctagonConfig {
 export function validateConfig(value: unknown): OctagonConfig {
   const root = object(value, 'config', [
     'version',
-    'room',
     'database_path',
     'accounts',
     'response',
@@ -194,7 +192,6 @@ export function validateConfig(value: unknown): OctagonConfig {
     throw new Error('Unsupported Octagon configuration version');
   if (root.agents !== undefined && root.kins !== undefined)
     throw new Error('Configure agents, not both agents and legacy kins');
-  const room = object(root.room, 'room', ['discord_channel_id']);
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
       alias(key);
@@ -399,9 +396,6 @@ export function validateConfig(value: unknown): OctagonConfig {
   return {
     dm_delay_seconds: number(root.dm_delay_seconds ?? 2, 'dm_delay_seconds'),
     version: 1,
-    room: {
-      discord_channel_id: id(room.discord_channel_id, 'discord_channel_id'),
-    },
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',

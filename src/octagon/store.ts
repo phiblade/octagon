@@ -100,11 +100,27 @@ export type Fault = (point: 'before_commit' | 'after_commit') => void;
 const owners = new Set<string>();
 const appId = 0x4f435447;
 
-/** One SQLite owner per room. Transactions never cross an asynchronous API call. */
+interface SharedDatabase {
+  db: DatabaseSync;
+  path: string;
+  references: number;
+}
+
+export interface RoomStoreOptions {
+  channelId?: string;
+  scope?: string;
+  shared?: RoomStore;
+}
+
+/** Conversation records are scoped inside one exclusively owned SQLite database. */
 export class RoomStore {
   private db: DatabaseSync;
   private path: string;
+  private database: SharedDatabase;
+  private scope: string;
   private claimed = false;
+  private closed = false;
+  readonly channelId: string;
 
   constructor(
     path: string,
@@ -113,24 +129,53 @@ export class RoomStore {
     private readonly random: Random = Math.random,
     private readonly fault?: Fault,
     readonly conversation?: { kind: 'dm'; userId: string },
+    options: RoomStoreOptions = {},
   ) {
-    if (path !== ':memory:')
-      mkdirSync(dirname(resolve(path)), { recursive: true });
-    this.path =
-      path === ':memory:'
-        ? randomUUID()
-        : resolve(realpathSync(dirname(resolve(path))), path.split('/').pop()!);
-    if (owners.has(this.path))
-      throw new Error('Octagon database already has an owner');
-    owners.add(this.path);
-    try {
-      this.db = new DatabaseSync(path);
-    } catch (error) {
-      owners.delete(this.path);
-      throw error;
+    const configuredChannel = Object.values(config.agents).flatMap(
+      (agent) => agent.channels ?? [],
+    )[0];
+    this.channelId = options.channelId ?? configuredChannel;
+    if (!this.channelId)
+      throw new Error('A conversation channel ID is required');
+    this.scope =
+      options.scope ??
+      (conversation
+        ? `dm:${Object.keys(config.agents)[0]}:${conversation.userId}:${this.channelId}`
+        : `room:${this.channelId}`);
+    if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
+    if (options.shared) {
+      if (options.shared.closed)
+        throw new Error('Shared Octagon database is closed');
+      this.database = options.shared.database;
+      this.database.references++;
+      this.path = this.database.path;
+      this.db = this.database.db;
+    } else {
+      if (path !== ':memory:')
+        mkdirSync(dirname(resolve(path)), { recursive: true });
+      this.path =
+        path === ':memory:'
+          ? randomUUID()
+          : resolve(
+              realpathSync(dirname(resolve(path))),
+              path.split('/').pop()!,
+            );
+      if (owners.has(this.path))
+        throw new Error('Octagon database already has an owner');
+      owners.add(this.path);
+      let db: DatabaseSync;
+      try {
+        db = new DatabaseSync(path);
+      } catch (error) {
+        owners.delete(this.path);
+        throw error;
+      }
+      this.database = { db, path: this.path, references: 1 };
+      this.db = db;
     }
     try {
-      this.db.exec('PRAGMA busy_timeout=100; PRAGMA locking_mode=EXCLUSIVE;');
+      if (!options.shared)
+        this.db.exec('PRAGMA busy_timeout=100; PRAGMA locking_mode=EXCLUSIVE;');
       const application = (
         this.db.prepare('PRAGMA application_id').get() as {
           application_id: number;
@@ -147,14 +192,17 @@ export class RoomStore {
       const version = (
         this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       ).user_version;
-      if (application && version !== 1 && version !== 2)
-        throw new Error('Unsupported Octagon database version');
-      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+      if (application && version !== 3)
+        throw new Error(
+          'Legacy Octagon databases require explicit migration to the shared conversation schema',
+        );
+      if (!options.shared)
+        this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       const roster = Object.entries(config.agents)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([id, k]) => {
           const provider = config.accounts[k.account]?.provider ?? 'kindroid';
-          // Preserve the version-2 Kindroid identity tuple byte-for-byte. Other
+          // Kindroid targets retain their historical compact identity. Other
           // providers include their type so a provider switch cannot redirect
           // unfinished durable work to a coincidentally equal target string.
           const target =
@@ -164,8 +212,8 @@ export class RoomStore {
           return [id, target, k.discord_bot_id, k.account];
         });
       const identity = JSON.stringify({
-        room: config.room.discord_channel_id,
-        kins: roster,
+        channel: this.channelId,
+        agents: roster,
       });
       this.tx(() => {
         this.db.exec(`
@@ -180,8 +228,8 @@ export class RoomStore {
         CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
-        CREATE INDEX IF NOT EXISTS receipt_kin ON receipts(json_extract(data,'$.kin'));
-        CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(json_extract(data,'$.bridge_id'))
+        CREATE INDEX IF NOT EXISTS receipt_kin ON receipts(substr(id,1,instr(id,'|')-1),json_extract(data,'$.kin'));
+        CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(substr(id,1,instr(id,'|')-1),json_extract(data,'$.bridge_id'))
           WHERE json_extract(data,'$.complete')=0;
       `);
         const existing = this.get<Room>('meta', 'room');
@@ -194,15 +242,14 @@ export class RoomStore {
             'Conversation identity changed; explicit migration required',
           );
         this.put('meta', 'conversation', conversation ?? null);
-        const previous: { room: string; kins: string[][] } | null = existing
-          ? JSON.parse(existing.identity)
-          : null;
+        const previous: { channel: string; agents: string[][] } | null =
+          existing ? JSON.parse(existing.identity) : null;
         // Additions are safe; removing/reassigning an existing identity still
         // requires an explicit policy for its receipts and unfinished exchanges.
         if (
           previous &&
-          (previous.room !== config.room.discord_channel_id ||
-            previous.kins.some(
+          (previous.channel !== this.channelId ||
+            previous.agents.some(
               (old) =>
                 !roster.some(
                   (current) =>
@@ -214,7 +261,7 @@ export class RoomStore {
           throw new Error(
             'Room/roster identity changed; explicit migration required',
           );
-        const known = new Set(previous?.kins.map(([id]) => id));
+        const known = new Set(previous?.agents.map(([id]) => id));
         const joiningAfter =
           existing && Object.keys(config.agents).some((id) => !known.has(id))
             ? this.latestMessageId()
@@ -262,13 +309,7 @@ export class RoomStore {
                 : null,
             });
           } else {
-            if (version === 1)
-              this.put('kins', id, {
-                id,
-                start_message_id: existing!.boundary,
-                start_after_message_id: null,
-              });
-            else this.kin(id); // Missing persisted state must not reset a boundary.
+            this.kin(id); // Missing persisted state must not reset a boundary.
             const c = this.cycle(id);
             const proactiveOnly = k.role === 'narrator';
             if (Boolean(c.proactiveOnly) !== proactiveOnly) {
@@ -295,12 +336,15 @@ export class RoomStore {
               this.put(table, op.id, op);
             }
         this.db.exec(
-          'PRAGMA application_id=1329812551; PRAGMA user_version=2;',
+          'PRAGMA application_id=1329812551; PRAGMA user_version=3;',
         );
       });
     } catch (error) {
-      this.db.close();
-      owners.delete(this.path);
+      this.database.references--;
+      if (!this.database.references) {
+        this.db.close();
+        owners.delete(this.path);
+      }
       throw error;
     }
   }
@@ -308,15 +352,29 @@ export class RoomStore {
   private get<T>(table: Table, id: string): T | undefined {
     const row = this.db
       .prepare(`SELECT data FROM ${table} WHERE id=?`)
-      .get(id) as { data: string } | undefined;
+      .get(this.storageId(id)) as { data: string } | undefined;
     return row ? (JSON.parse(row.data) as T) : undefined;
   }
 
   private all<T>(table: Table): T[] {
+    const prefix = this.storageId('');
     return this.db
-      .prepare(`SELECT data FROM ${table}`)
-      .all()
+      .prepare(`SELECT data FROM ${table} WHERE substr(id,1,?)=?`)
+      .all(prefix.length, prefix)
       .map((row) => JSON.parse(row.data as string) as T);
+  }
+
+  private ids(table: Table): string[] {
+    const prefix = this.storageId('');
+    return (
+      this.db
+        .prepare(`SELECT id FROM ${table} WHERE substr(id,1,?)=?`)
+        .all(prefix.length, prefix) as { id: string }[]
+    ).map(({ id }) => id.slice(prefix.length));
+  }
+
+  private storageId(id: string): string {
+    return this.scope + '|' + id;
   }
 
   private put(table: Table, id: string, data: unknown): void {
@@ -324,11 +382,11 @@ export class RoomStore {
       .prepare(
         `INSERT INTO ${table}(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`,
       )
-      .run(id, JSON.stringify(data));
+      .run(this.storageId(id), JSON.stringify(data));
   }
 
   private remove(table: Table, id: string): void {
-    this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+    this.db.prepare(`DELETE FROM ${table} WHERE id=?`).run(this.storageId(id));
   }
 
   private tx<T>(body: () => T): T {
@@ -372,10 +430,8 @@ export class RoomStore {
   private latestMessageId(): string | null {
     const room = this.room();
     let latest: string | null = null;
-    const rows = this.db
-      .prepare('SELECT id FROM messages UNION SELECT id FROM tombstones')
-      .all() as { id: string }[];
-    for (const id of [room.boundary, room.cursor, ...rows.map((r) => r.id)])
+    const ids = [...this.ids('messages'), ...this.ids('tombstones')];
+    for (const id of [room.boundary, room.cursor, ...ids])
       if (id !== null && (latest === null || BigInt(id) > BigInt(latest)))
         latest = id;
     return latest;
@@ -417,10 +473,15 @@ export class RoomStore {
   }
 
   close(): void {
+    if (this.closed) return;
     if (this.claimed)
       throw new Error('Stop the runtime before closing its database');
-    this.db.close();
-    owners.delete(this.path);
+    this.closed = true;
+    this.database.references--;
+    if (!this.database.references) {
+      this.db.close();
+      owners.delete(this.path);
+    }
   }
 
   setRoomLabel(label: string, topic?: string | null): void {
@@ -439,7 +500,7 @@ export class RoomStore {
   private eligible(event: IncomingMessage): boolean {
     if (
       Boolean(event.isDM) !== Boolean(this.conversation) ||
-      event.channelId !== this.config.room.discord_channel_id
+      event.channelId !== this.channelId
     )
       return false;
     if (
@@ -751,7 +812,7 @@ export class RoomStore {
         const room = this.room();
         const assembled = assembleDMBatch(
           id,
-          this.config.room.discord_channel_id,
+          this.channelId,
           room.roomLabel ?? this.conversation.userId,
           pending,
           this.config.delivery.max_chars,
@@ -787,7 +848,7 @@ export class RoomStore {
       const quotedTopic = topic
         ? ' ' + JSON.stringify(topic.replace(/[\r\n]+/g, ' '))
         : '';
-      const source = `${this.config.room.discord_channel_id} #${label}${quotedTopic}\n`;
+      const source = `${this.channelId} #${label}${quotedTopic}\n`;
       const p = {
         ...this.config.presentation,
         roomLabel: false,
@@ -796,7 +857,7 @@ export class RoomStore {
       const assembled = pending.length
         ? assembleBatch(
             id,
-            this.config.room.discord_channel_id,
+            this.channelId,
             pending,
             this.config.delivery.max_chars - suffix.length - source.length,
             p,
@@ -1068,7 +1129,7 @@ export class RoomStore {
       this.confirmChunkInside(id, messageId);
       this.observeInside({
         id: messageId,
-        channelId: this.config.room.discord_channel_id,
+        channelId: this.channelId,
         authorId: k.discord_bot_id,
         speaker: op.bridge_id,
         content: chunk.content,
