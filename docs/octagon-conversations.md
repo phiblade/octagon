@@ -17,7 +17,7 @@ At startup the bridge opens Discord DM channels for allowlisted users without se
 
 ## Delivery and replies
 
-Every newly prepared payload begins with the batch ID, then `CHANNEL-ID #room-name` or `DM-CHANNEL-ID @username`. An optional topic follows the room name in double quotes, with quotes and backslashes escaped as in JSON and internal newlines flattened. Room names and topics track live Discord channel updates; a rename alone does not trigger a generation:
+Room payloads keep their existing compact text format. Every newly prepared room payload begins with the batch ID and `CHANNEL-ID #room-name`. An optional topic follows the room name in double quotes, with quotes and backslashes escaped as in JSON and internal newlines flattened. Room names and topics track live Discord channel updates; a rename alone does not trigger a generation:
 
 ```text
 <batch-ID>
@@ -29,20 +29,48 @@ Every newly prepared payload begins with the batch ID, then `CHANNEL-ID #room-na
 0 | 2
 ```
 
-```text
-<batch-ID>
-900200 @erich
-200 Erich
+DM payloads use compact, indented YAML. There is no hub, server, protocol-version, author map, or turn marker because one hub/server and an incoming DM turn are implied. DMs may batch multiple messages:
 
-10/24 09:30 **Erich**
-Can we discuss the scene privately?
-
-0 | 0
+```yaml
+batch: 01KAV7R06RW26TVWQJKY8Q3T9V
+source:
+  type: dm
+  id: '900200'
+  name: Erich
+messages:
+  - at: 2026-11-23 09:30Z
+    from: Erich
+    text: |-
+      Are you around?
+  - at: 2026-11-23 09:31Z
+    from: Erich
+    text: |-
+      I wanted to discuss the scene privately.
 ```
 
-The source line is part of the payload budget and immutable persisted payload. Already-prepared batches retain their original bytes, including those made before source labels existed. Character instructions must explain the source line before live testing.
+`messages_remaining` appears only when truncation leaves queued input. A fragmented message also carries an indented `fragment` mapping with its source offset and whether more remains. Message IDs appear only when `presentation.messageId` is enabled. User-authored blank lines are preserved inside `text`; the serializer adds no decorative blank lines. The complete envelope is part of the payload budget and remains immutable for retry and recovery. Already-prepared batches retain their original bytes.
 
-Each room has its own receipts, boundary, queue, cycles, proactive timers and history cursor. Each DM has one Kin and one allowed human. All roles, including narrators, respond to DMs after `dm_delay_seconds` of trailing-message batching. DMs have no proactive or quiet follow-up opportunities. `next.` can drain remaining catch-up; `done.` or a normal reply ends that DM cycle. New incoming DM activity can start another. DM turns don't reset room cycles or rotate room queues.
+DM agents return exactly one YAML mapping. `reply` publishes its text to the originating Discord DM, `note` stores private text and publishes nothing, and `ignore` publishes nothing:
+
+```yaml
+action: reply
+text: |-
+  Yes, I’m around. What did you want to discuss?
+```
+
+```yaml
+action: note
+text: |-
+  Erich may be referring to yesterday’s lantern scene.
+```
+
+```yaml
+action: ignore
+```
+
+OpenAI DM requests receive this response contract as provider instructions and malformed responses fail closed. Kindroid retains legacy raw-text plus exact `next.`/`done.` compatibility while also accepting the structured actions. Private means absent from Discord; the note remains in Octagon storage and the provider’s conversation history. An OpenAI agent therefore needs `conversation_id` for the note to remain in its future model context.
+
+Each room has its own receipts, boundary, queue, cycles, proactive timers and history cursor. Each DM has one agent and one allowed human. All roles, including narrators, respond to DMs after `dm_delay_seconds` of trailing-message batching. DMs have no proactive or quiet follow-up opportunities. A structured action completes the current DM batch; further pending input starts the next catch-up batch. New incoming DM activity can start another cycle. DM turns don't reset room cycles or rotate room queues.
 
 Replies and split-message chunks return only to the originating conversation. The original channel, Kin and DM-recipient identities are fixed by that conversation's persisted store. Native recovery matches the complete original payload; Discord recovery checks the original channel, bot, nonce and content. Configuration identity changes are rejected rather than redirecting unfinished work.
 
@@ -65,7 +93,7 @@ Adding conversations or participants is supported. Removing previously registere
 ## Local checks
 
 1. Start with one allowlisted DM user and the existing room; leave proactive generation disabled.
-2. DM each bot. Confirm the source line, private destination, zero follow-ups, and `conversation` logs. A narrator should answer privately even with proactive generation disabled.
+2. DM each bot. Confirm the YAML source mapping, private destination, structured response actions, zero follow-ups, and `conversation` logs. A narrator should answer privately even with proactive generation disabled.
 3. Send room activity while a DM is generating and vice versa. Confirm one native generation at a time per Kin and correct destinations for both responses.
 4. Try a user and room absent from the relevant whitelist; neither should trigger a delivery.
 5. Add another allowed room, verify the bot's permissions, and restart. Verify batches and response cycles stay separate.

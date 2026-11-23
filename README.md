@@ -51,7 +51,7 @@ Anyone know why the lantern outside went out?
 0 | 2
 ```
 
-The footer is `remaining-messages | remaining-opportunities`. Dates/times are UTC. Only exact lowercase `done.` and `next.`, after trimming whitespace, stay private. Other valid replies are posted, including during catch-up. Long replies split into ordered Discord chunks; role/everyone notifications are disabled.
+Room formatting and controls remain unchanged: the footer is `remaining-messages | remaining-opportunities`, and exact lowercase `done.` and `next.` stay private. DMs instead use compact YAML with a `source` mapping and shared `messages` list. A DM response is YAML with `action: reply`, `action: note`, or `action: ignore`; private notes are persisted without creating Discord output. Dates/times are UTC. Long replies split into ordered Discord chunks; role/everyone notifications are disabled. See [Rooms and private DMs](docs/octagon-conversations.md) for complete examples.
 
 ## Development and review
 

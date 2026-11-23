@@ -5,6 +5,7 @@ const {
   parseOpenAIResponse,
 } = require('../dist/octagon/openai');
 const { PermanentFailure, RejectedRequest } = require('../dist/native/types');
+const { RoomStore } = require('../dist/octagon/store');
 const { config, fixture } = require('./helpers/octagon.cjs');
 
 function openaiConfig() {
@@ -56,6 +57,37 @@ test('OpenAI provider sends Octagon payloads through the Responses API', async (
     conversation: 'conv_octagon_host',
   });
   assert.ok(request.init.signal);
+});
+
+test('OpenAI DM requests include the structured private-response contract', async () => {
+  const c = openaiConfig();
+  const store = new RoomStore(
+    ':memory:',
+    c,
+    () => 0,
+    () => 0.5,
+    undefined,
+    { kind: 'dm', userId: '200' },
+  );
+  try {
+    let body;
+    const api = new OctagonOpenAI(store, 'host', 'sk-private', {
+      fetch: async (_url, init) => {
+        body = JSON.parse(init.body);
+        return Response.json({
+          id: 'resp_dm',
+          output_text: 'action: ignore',
+        });
+      },
+    });
+    await api.send('gpt-5.1', batch);
+    assert.match(body.instructions, /^Speak as the host\.\n\n/);
+    assert.match(body.instructions, /action: reply/);
+    assert.match(body.instructions, /action: note/);
+    assert.match(body.instructions, /action: ignore/);
+  } finally {
+    store.close();
+  }
 });
 
 test('OpenAI response parsing accepts output_text and explicit refusals', () => {

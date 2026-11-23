@@ -166,4 +166,4 @@ Provider request and startup timeouts accept 1,000–900,000 ms. The legacy `kin
 
 See the [local testing guide](octagon-local-testing.md) for a staged trial, log meanings, and recovery limits. The inherited single-Kin runner remains `npm run start:native` and uses `.env.native.example` instead of this YAML.
 
-Octagon always includes the conversation ID and current room name (plus a quoted topic when present) or DM username immediately after the batch ID. The legacy `presentation.roomLabel` and `presentation.roomId` switches do not suppress or duplicate this destination line.
+Room payloads always include the Discord channel ID and current room name (plus a quoted topic when present) immediately after the batch ID. DM payloads use a compact YAML `source` mapping containing `type`, DM channel `id`, and recipient `name`. The legacy `presentation.roomLabel` and `presentation.roomId` switches do not suppress or duplicate either source representation. `presentation.messageId` optionally adds IDs to DM message entries.

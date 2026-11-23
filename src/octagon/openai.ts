@@ -6,6 +6,7 @@ import {
   Reconciliation,
   RejectedRequest,
 } from '../native/types';
+import { dmResponseInstructions } from './dm-protocol';
 import { RoomStore } from './store';
 
 export interface OpenAIOptions {
@@ -86,6 +87,12 @@ export class OctagonOpenAI implements AgentTransport {
       ? AbortSignal.any([timeout, this.options.signal])
       : timeout;
     const target = this.store.config.agents[this.id].agent;
+    const instructions = [
+      target.instructions,
+      this.store.conversation ? dmResponseInstructions : undefined,
+    ]
+      .filter((value): value is string => value !== undefined)
+      .join('\n\n');
     let response: Response;
     try {
       response = await (this.options.fetch ?? fetch)(
@@ -102,9 +109,7 @@ export class OctagonOpenAI implements AgentTransport {
             model: agentId,
             input: batch.payload,
             store: true,
-            ...(target.instructions === undefined
-              ? {}
-              : { instructions: target.instructions }),
+            ...(instructions ? { instructions } : {}),
             ...(target.conversation_id === undefined
               ? {}
               : { conversation: target.conversation_id }),
