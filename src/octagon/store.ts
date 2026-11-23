@@ -139,7 +139,7 @@ export class RoomStore {
       if (application && version !== 1 && version !== 2)
         throw new Error('Unsupported Octagon database version');
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
-      const roster = Object.entries(config.kins)
+      const roster = Object.entries(config.agents)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([id, k]) => {
           const provider = config.accounts[k.account]?.provider ?? 'kindroid';
@@ -204,14 +204,14 @@ export class RoomStore {
           );
         const known = new Set(previous?.kins.map(([id]) => id));
         const joiningAfter =
-          existing && Object.keys(config.kins).some((id) => !known.has(id))
+          existing && Object.keys(config.agents).some((id) => !known.has(id))
             ? this.latestMessageId()
             : null;
         if (!existing) {
           this.put('meta', 'room', {
             identity,
             queue: config.response.queue.initial_order.filter(
-              (id) => config.kins[id].role !== 'narrator',
+              (id) => config.agents[id].role !== 'narrator',
             ),
             boundary: null,
             cursor: null,
@@ -220,7 +220,7 @@ export class RoomStore {
         } else {
           // Role changes preserve the relative order of remaining participants.
           const participating = config.response.queue.initial_order.filter(
-            (id) => config.kins[id].role !== 'narrator',
+            (id) => config.agents[id].role !== 'narrator',
           );
           existing.queue = existing.queue.filter((id) =>
             participating.includes(id),
@@ -231,7 +231,7 @@ export class RoomStore {
           existing.identity = identity;
           this.put('meta', 'room', existing);
         }
-        for (const [id, k] of Object.entries(config.kins)) {
+        for (const [id, k] of Object.entries(config.agents)) {
           if (!known.has(id)) {
             this.put('kins', id, {
               id,
@@ -426,7 +426,7 @@ export class RoomStore {
     if (
       this.conversation &&
       event.authorId !== this.conversation.userId &&
-      !Object.values(this.config.kins).some(
+      !Object.values(this.config.agents).some(
         (k) => k.discord_bot_id === event.authorId,
       )
     )
@@ -456,7 +456,7 @@ export class RoomStore {
   private observeInside(
     event: IncomingMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
-    const ownKin = Object.entries(this.config.kins).find(
+    const ownKin = Object.entries(this.config.agents).find(
       ([, k]) => k.discord_bot_id === event.authorId,
     )?.[0];
     let knownTo: string | null = null;
@@ -489,7 +489,7 @@ export class RoomStore {
         speaker: event.speaker,
       };
       this.put('messages', event.id, existing);
-      for (const kin of Object.keys(this.config.kins)) {
+      for (const kin of Object.keys(this.config.agents)) {
         const key = this.receiptId(kin, event.id),
           r = this.get<Receipt>('receipts', key);
         if (r && !r.attempted && !r.delivered) {
@@ -526,7 +526,7 @@ export class RoomStore {
   }
 
   private ensureReceipts(message: Message, recovering: boolean): void {
-    for (const kin of Object.keys(this.config.kins)) {
+    for (const kin of Object.keys(this.config.agents)) {
       const key = this.receiptId(kin, message.id);
       if (this.get<Receipt>('receipts', key)) continue;
       const state = this.kin(kin);
@@ -557,7 +557,7 @@ export class RoomStore {
 
   private activate(message: Message): void {
     if (message.activated) return;
-    for (const [kin, k] of Object.entries(this.config.kins)) {
+    for (const [kin, k] of Object.entries(this.config.agents)) {
       if (!this.get<Receipt>('receipts', this.receiptId(kin, message.id)))
         continue;
       const c = this.cycle(kin);
@@ -719,7 +719,7 @@ export class RoomStore {
       const c = this.cycle(kin);
       if (c.due === null) {
         c.revision++;
-        c.stage = this.config.kins[kin].role === 'narrator' ? 2 : 0;
+        c.stage = this.config.agents[kin].role === 'narrator' ? 2 : 0;
         c.due = this.now();
         this.put('cycles', kin, c);
       }
@@ -896,7 +896,7 @@ export class RoomStore {
   private complete(op: Exchange, next: boolean): void {
     if (op.complete) return;
     const c = this.cycle(op.bridge_id),
-      k = this.config.kins[op.bridge_id];
+      k = this.config.agents[op.bridge_id];
     if (c.revision === op.revision) {
       if (next && this.pending(op.bridge_id).length) c.due = this.now();
       else if (
@@ -922,7 +922,7 @@ export class RoomStore {
   private acknowledgeOwnMessage(messageId: string, kin: string): void {
     const message = this.get<Message>('messages', messageId);
     if (!message || message.knownTo === kin) return;
-    if (message.authorId !== this.config.kins[kin].discord_bot_id)
+    if (message.authorId !== this.config.agents[kin].discord_bot_id)
       throw new Error('Discord receipt belongs to a different author');
     message.knownTo = kin;
     const key = this.receiptId(kin, messageId),
@@ -968,7 +968,7 @@ export class RoomStore {
     this.tx(() => {
       const chunk = this.chunk(id),
         op = this.exchange(chunk.batch_id),
-        k = this.config.kins[op.bridge_id];
+        k = this.config.agents[op.bridge_id];
       this.confirmChunkInside(id, messageId);
       this.observeInside({
         id: messageId,
@@ -1040,7 +1040,7 @@ export class RoomStore {
       for (const m of messages) {
         if (messages.length - removed <= limit) break;
         if (active.has(m.id)) continue;
-        const receipts = Object.keys(this.config.kins)
+        const receipts = Object.keys(this.config.agents)
           .map((k) => this.get<Receipt>('receipts', this.receiptId(k, m.id)))
           .filter((r): r is Receipt => r !== undefined);
         if (receipts.some((r) => !r.delivered && !(m.deleted && !r.attempted)))

@@ -30,7 +30,7 @@ export interface AgentTargetConfig {
   conversation_id?: string;
 }
 
-export interface KinConfig {
+export interface AgentConfig {
   channels?: string[];
   dm_users?: string[];
   role: 'host' | 'narrator' | 'participant';
@@ -45,6 +45,9 @@ export interface KinConfig {
   };
 }
 
+/** @deprecated Use AgentConfig. */
+export type KinConfig = AgentConfig;
+
 export interface OctagonConfig {
   dm_delay_seconds?: number;
   version: 1;
@@ -55,7 +58,7 @@ export interface OctagonConfig {
     queue: { initial_order: string[] };
     curves: Record<Phase, Curve>;
   };
-  kins: Record<string, KinConfig>;
+  agents: Record<string, AgentConfig>;
   presentation: Presentation;
   runtime: {
     provider_timeout_ms: number;
@@ -180,6 +183,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'database_path',
     'accounts',
     'response',
+    'agents',
     'kins',
     'presentation',
     'delivery',
@@ -188,6 +192,8 @@ export function validateConfig(value: unknown): OctagonConfig {
   ]);
   if (root.version !== 1)
     throw new Error('Unsupported Octagon configuration version');
+  if (root.agents !== undefined && root.kins !== undefined)
+    throw new Error('Configure agents, not both agents and legacy kins');
   const room = object(root.room, 'room', ['discord_channel_id']);
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
@@ -214,10 +220,15 @@ export function validateConfig(value: unknown): OctagonConfig {
       ];
     }),
   );
-  const kins: Record<string, KinConfig> = Object.fromEntries(
-    Object.entries(object(root.kins, 'kins')).map(([key, value]) => {
+  const agents: Record<string, AgentConfig> = Object.fromEntries(
+    Object.entries(
+      object(
+        root.agents ?? root.kins,
+        root.kins === undefined ? 'agents' : 'kins',
+      ),
+    ).map(([key, value]) => {
       alias(key);
-      const row = object(value, 'kin', [
+      const row = object(value, 'agent registration', [
         'role',
         'agent',
         'kindroid_id',
@@ -232,10 +243,10 @@ export function validateConfig(value: unknown): OctagonConfig {
         typeof row.role !== 'string' ||
         !['host', 'narrator', 'participant'].includes(row.role)
       )
-        throw new Error('Unknown Kin role');
+        throw new Error('Unknown agent role');
       const account = string(row.account, 'account');
       if (!Object.prototype.hasOwnProperty.call(accounts, account))
-        throw new Error('Unknown Kin account');
+        throw new Error('Unknown agent account');
       const legacyId = row.kindroid_id;
       if (row.agent !== undefined && legacyId !== undefined)
         throw new Error('Configure agent or legacy kindroid_id, not both');
@@ -286,7 +297,7 @@ export function validateConfig(value: unknown): OctagonConfig {
         {
           ...whitelist('channels'),
           ...whitelist('dm_users'),
-          role: row.role as KinConfig['role'],
+          role: row.role as AgentConfig['role'],
           agent: {
             id: string(target.id, 'agent.id'),
             ...(instructions === undefined ? {} : { instructions }),
@@ -312,20 +323,20 @@ export function validateConfig(value: unknown): OctagonConfig {
       ];
     }),
   );
-  const keys = Object.keys(kins);
-  if (!keys.length) throw new Error('Configure at least one Kin');
+  const keys = Object.keys(agents);
+  if (!keys.length) throw new Error('Configure at least one agent');
   if (
-    new Set(Object.values(kins).map((kin) => kin.discord_bot_id)).size !==
+    new Set(Object.values(agents).map((agent) => agent.discord_bot_id)).size !==
     keys.length
   )
     throw new Error('Duplicate discord_bot_id');
-  const exclusiveTargets = Object.values(kins)
-    .filter((kin) => accounts[kin.account].provider === 'kindroid')
-    .map((kin) => kin.agent.id);
+  const exclusiveTargets = Object.values(agents)
+    .filter((agent) => accounts[agent.account].provider === 'kindroid')
+    .map((agent) => agent.agent.id);
   if (new Set(exclusiveTargets).size !== exclusiveTargets.length)
     throw new Error('Duplicate Kindroid agent ID');
-  const conversations = Object.values(kins)
-    .map((kin) => kin.agent.conversation_id)
+  const conversations = Object.values(agents)
+    .map((agent) => agent.agent.conversation_id)
     .filter((value): value is string => value !== undefined);
   if (new Set(conversations).size !== conversations.length)
     throw new Error('Duplicate OpenAI conversation ID');
@@ -336,10 +347,10 @@ export function validateConfig(value: unknown): OctagonConfig {
     !Array.isArray(order) ||
     new Set(order).size !== order.length ||
     order.some((key) => !keys.includes(key)) ||
-    keys.some((key) => kins[key].role !== 'narrator' && !order.includes(key))
+    keys.some((key) => agents[key].role !== 'narrator' && !order.includes(key))
   )
     throw new Error(
-      'initial_order must list every participating Kin exactly once',
+      'initial_order must list every participating agent exactly once',
     );
   const rawCurves = object(response.curves, 'curves', [...phases]);
   const curves = Object.fromEntries(
@@ -396,11 +407,11 @@ export function validateConfig(value: unknown): OctagonConfig {
       'database_path',
     ),
     accounts,
-    kins,
+    agents,
     response: {
       // Accept older seeds containing narrators, but exclude them from ranking.
       queue: {
-        initial_order: order.filter((key) => kins[key].role !== 'narrator'),
+        initial_order: order.filter((key) => agents[key].role !== 'narrator'),
       },
       curves,
     },
@@ -456,19 +467,19 @@ export function resolveCredentials(
     return value;
   };
   const resolved = Object.fromEntries(
-    Object.entries(config.kins).map(([id, kin]) => [
+    Object.entries(config.agents).map(([id, agent]) => [
       id,
       {
-        provider: config.accounts[kin.account].provider,
-        providerApiKey: read(config.accounts[kin.account].api_key_env),
-        discordBotToken: read(kin.discord_bot_token_env),
+        provider: config.accounts[agent.account].provider,
+        providerApiKey: read(config.accounts[agent.account].api_key_env),
+        discordBotToken: read(agent.discord_bot_token_env),
       },
     ]),
   );
   const accountKeys = new Map<string, string>(),
     botTokens = new Set<string>();
   for (const [id, credentials] of Object.entries(resolved)) {
-    const account = config.kins[id].account,
+    const account = config.agents[id].account,
       key = `${credentials.provider}\0${credentials.providerApiKey}`,
       previous = accountKeys.get(key);
     if (previous !== undefined && previous !== account)
@@ -477,7 +488,7 @@ export function resolveCredentials(
       );
     accountKeys.set(key, account);
     if (botTokens.has(credentials.discordBotToken))
-      throw new Error('Each Kin must use a distinct Discord bot token');
+      throw new Error('Each agent must use a distinct Discord bot token');
     botTokens.add(credentials.discordBotToken);
   }
   return resolved;

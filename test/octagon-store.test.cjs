@@ -147,8 +147,8 @@ test('recovery stages events durably and releases one debounced activation after
 });
 test('host proactive sample, additive pushback and sampled response deadlines survive restart', (t) => {
   const c = config();
-  c.kins.host.proactive.enabled = true;
-  c.kins.host.proactive.period_seconds = [20, 40];
+  c.agents.host.proactive.enabled = true;
+  c.agents.host.proactive.period_seconds = [20, 40];
   c.response.curves.initial.fuzz_seconds = 1;
   let draws = 0;
   const f = fixture(t, c, () => {
@@ -277,21 +277,21 @@ test('narrator catch-up progress and proactive deadline survive restart without 
 });
 test('changing a participant to narrator cancels unsent reactive work and preserves other queue positions', (t) => {
   const c = narratorConfig();
-  c.kins.narrator.role = 'participant';
+  c.agents.narrator.role = 'participant';
   c.response.queue.initial_order.push('narrator');
   const f = fixture(t, c);
   f.store.observe(message());
   finish(f, 'host', 'done.');
   const unsent = ready(f, 'narrator');
   assert.equal(unsent.attempts, 0);
-  c.kins.narrator.role = 'narrator';
+  c.agents.narrator.role = 'narrator';
   f.reopen();
   assert.deepEqual(f.store.queue(), ['guest', 'host']);
   assert.equal(f.store.active('narrator'), undefined);
   assert.equal(f.store.cycle('narrator').due, null);
   assert.equal(f.store.counts('narrator').pending, 1);
   assert.equal(f.store.nextDue('narrator'), 32000);
-  c.kins.narrator.role = 'participant';
+  c.agents.narrator.role = 'participant';
   f.reopen();
   assert.deepEqual(f.store.queue(), ['guest', 'host', 'narrator']);
   f.store.observe(message('101'));
@@ -299,14 +299,14 @@ test('changing a participant to narrator cancels unsent reactive work and preser
 });
 test('role change preserves uncertain sends for reconciliation without continuing the old reactive cycle', (t) => {
   const c = narratorConfig();
-  c.kins.narrator.role = 'participant';
+  c.agents.narrator.role = 'participant';
   c.response.queue.initial_order.push('narrator');
   c.delivery.max_chars = 256;
   const f = fixture(t, c);
   f.store.observe(message('100', 'x'.repeat(600)));
   const op = ready(f, 'narrator');
   f.store.begin('batches', op.id);
-  c.kins.narrator.role = 'narrator';
+  c.agents.narrator.role = 'narrator';
   f.reopen();
   assert.equal(f.store.active('narrator').state, 'uncertain');
   assert.equal(f.store.active('narrator').payload, op.payload);

@@ -61,7 +61,7 @@ export class OctagonOpenAI implements AgentTransport {
     private readonly apiKey: string,
     private readonly options: OpenAIOptions = {},
   ) {
-    const kin = store.config.kins[id];
+    const kin = store.config.agents[id];
     if (!kin) throw new Error('Unknown agent');
     const account = store.config.accounts[kin.account];
     if (account.provider !== 'openai')
@@ -72,7 +72,7 @@ export class OctagonOpenAI implements AgentTransport {
 
   private check(agentId: string, batch: Batch): void {
     if (
-      agentId !== this.store.config.kins[this.id].agent.id ||
+      agentId !== this.store.config.agents[this.id].agent.id ||
       batch.bridge_id !== this.id
     )
       throw new PermanentFailure('Agent identity does not match the exchange');
@@ -85,7 +85,7 @@ export class OctagonOpenAI implements AgentTransport {
     const signal = this.options.signal
       ? AbortSignal.any([timeout, this.options.signal])
       : timeout;
-    const target = this.store.config.kins[this.id].agent;
+    const target = this.store.config.agents[this.id].agent;
     let response: Response;
     try {
       response = await (this.options.fetch ?? fetch)(

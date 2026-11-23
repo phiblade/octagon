@@ -19,7 +19,7 @@ export class OctagonKindroid implements AgentTransport {
     options: Omit<KindroidOptions, 'firstRequestReserved'> = {},
     rateStore: Pick<RoomStore, 'reserve' | 'cooldown'> = store,
   ) {
-    const kin = store.config.kins[id];
+    const kin = store.config.agents[id];
     if (!kin) throw new Error('Unknown Kin');
     this.native = new NativeKindroid(
       {
@@ -39,7 +39,7 @@ export class OctagonKindroid implements AgentTransport {
 
   private check(kinId: string, batch: Batch): void {
     if (
-      kinId !== this.store.config.kins[this.id].agent.id ||
+      kinId !== this.store.config.agents[this.id].agent.id ||
       batch.bridge_id !== this.id
     )
       throw new PermanentFailure(

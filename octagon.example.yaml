@@ -36,7 +36,7 @@ response:
       max_discount_seconds: 5
       shape: 1
       fuzz_seconds: 1
-kins:
+agents:
   syzygy:
     role: host
     # Omit channels to use room.discord_channel_id; [] disables guild participation.

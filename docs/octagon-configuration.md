@@ -4,7 +4,7 @@ Status: Discord plus Kindroid/OpenAI adapter wiring ready for local testing, Nov
 
 ## Roster and secrets
 
-Use stable lowercase aliases as keys under `kins`. The name is retained for configuration compatibility, but each entry is a provider-neutral agent registration. It identifies an agent target, Discord bot user, provider-account alias, bot-token environment reference, role, and proactive settings. Discord IDs must be quoted numeric strings. Discord bot IDs must be unique.
+Use stable lowercase aliases as keys under `agents`. The legacy `kins` input key remains accepted and normalizes to `agents`, but new configuration and the runtime API use `agents`. Each entry identifies an agent target, Discord bot user, provider-account alias, bot-token environment reference, role, and proactive settings. Discord IDs must be quoted numeric strings. Discord bot IDs must be unique.
 
 Accounts contain `provider` (`kindroid` or `openai`) and `api_key_env`, naming an environment variable rather than containing its secret. Omitting `provider` retains the legacy Kindroid default. OpenAI accounts may set an absolute `base_url`; the default is `https://api.openai.com/v1`. Agents sharing one provider credential must reference the same account alias so cooldowns and provider policy cannot be bypassed. The parser does not read the environment. The live runner separately resolves credential references before opening SQLite or creating clients. Missing values, duplicate bot tokens, or the same provider API key under different account aliases fail startup without printing secrets. Offline core tests and simulation need no credentials.
 
@@ -12,16 +12,16 @@ Each roster entry uses an `agent` mapping. `agent.id` is a Kindroid ID for a Kin
 
 ```yaml
 accounts:
-  native:
+  kindroid:
     provider: kindroid
     api_key_env: KINDROID_API_KEY
   openai:
     provider: openai
     api_key_env: OPENAI_API_KEY
 
-kins:
+agents:
   syzygy:
-    account: native
+    account: kindroid
     agent:
       id: your_kindroid_id
     # Discord, role, allowlists, and proactive settings omitted here
@@ -135,7 +135,7 @@ The character budget includes the full payload and footer, measured in UTF-16 un
 
 Configuration is startup-only. Existing sampled deadlines and prepared payloads remain unchanged when curves, presentation, intervals, or the initial queue seed change. New timers/batches use the new settings. Disabling proactive participation clears its deadline; enabling it samples a new one.
 
-The `kins` table stores durable state keyed by the YAML alias. Its `start_message_id` is an inclusive, permanent delivery boundary. Initially it is null. A newly added alias also records `start_after_message_id`, the largest known Discord message ID at registration, including pruned/deleted IDs and the recovery cursor. Its first accepted message after that exclusive cutoff establishes `start_message_id` atomically with the delivery receipt. During startup/reconnect recovery, a null boundary is finalized oldest-first after all pages are staged, so descending history pages and overlapping live messages cannot skip the earliest eligible message. Earlier messages receive no receipt for that Kin and cannot activate its response cycle or push back its proactive timer. New Kins in an empty database begin with the first eligible room message.
+The SQLite `kins` table retains its legacy name for database compatibility and stores durable agent state keyed by the YAML alias. Its `start_message_id` is an inclusive, permanent delivery boundary. Initially it is null. A newly added alias also records `start_after_message_id`, the largest known Discord message ID at registration, including pruned/deleted IDs and the recovery cursor. Its first accepted message after that exclusive cutoff establishes `start_message_id` atomically with the delivery receipt. During startup/reconnect recovery, a null boundary is finalized oldest-first after all pages are staged, so descending history pages and overlapping live messages cannot skip the earliest eligible message. Earlier messages receive no receipt for that agent and cannot activate its response cycle or push back its proactive timer. New agents in an empty database begin with the first eligible room message.
 
 The joining cutoff reflects stored history, not a live Discord lookup. Previously unseen messages newer than that cutoff remain eligible during catch-up. To join at the current room end after a long outage, finish catch-up with the existing roster before adding the new alias. Once registered, dormant Kins still accumulate pending context; restarting or enabling proactive generation does not move their boundary or discard their backlog.
 

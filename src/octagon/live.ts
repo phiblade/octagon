@@ -22,7 +22,7 @@ export function createLiveOctagon(
 ) {
   const config = validateConfig(input),
     credentials = resolveCredentials(config, env);
-  const ids = Object.keys(config.kins);
+  const ids = Object.keys(config.agents);
   if (options.clients && ids.some((id) => !options.clients![id]))
     throw new Error('Missing Discord client');
   const clock = options.clock ?? systemClock,
@@ -131,7 +131,7 @@ export function createLiveOctagon(
             abort.signal.removeEventListener('abort', listener);
         });
         try {
-          log('starting', { kins: ids.length, reader: ids[0] });
+          log('starting', { agents: ids.length, reader: ids[0] });
           await Promise.race([
             (async () => {
               await Promise.all(
@@ -153,7 +153,7 @@ export function createLiveOctagon(
           ]);
           if (stopping) return;
           room.start();
-          log('ready', { kins: ids.length });
+          log('ready', { agents: ids.length });
         } catch (error) {
           if (stopping && !failed) {
             await stopping;

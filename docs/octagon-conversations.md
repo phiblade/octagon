@@ -4,7 +4,7 @@ Octagon routes each Kin's deliveries across an explicit channel whitelist and DM
 
 ```yaml
 dm_delay_seconds: 2
-kins:
+agents:
   storyteller:
     # Existing identity, credentials, role and proactive settings remain here.
     channels: ['1562350073180987392']

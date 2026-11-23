@@ -45,14 +45,14 @@ export class OctagonRoom {
     log: Log = () => {},
     wakeOthers: () => void = () => {},
   ) {
-    for (const id of Object.keys(store.config.kins))
+    for (const id of Object.keys(store.config.agents))
       if (
         !(transports[id]?.agent ?? transports[id]?.kin) ||
         !transports[id]?.discord
       )
         throw new Error('Missing agent transports');
     this.release = store.claim();
-    this.workers = Object.keys(store.config.kins).map(
+    this.workers = Object.keys(store.config.agents).map(
       (id) =>
         new Worker(
           store,
@@ -211,7 +211,7 @@ class Worker {
         !!active &&
         (active.state === 'uncertain' || active.state === 'in_flight');
       if (this.api.canGenerate && !this.api.canGenerate()) return;
-      const account = this.store.config.kins[this.id].account;
+      const account = this.store.config.agents[this.id].account;
       const limited = this.api.reserve
         ? this.api.reserve(account, uncertain)
         : this.store.reserve(account, uncertain);
@@ -260,7 +260,7 @@ class Worker {
       error.retryAfterMs !== undefined
     )
       (this.api.cooldown ?? this.store.cooldown.bind(this.store))(
-        this.store.config.kins[this.id].account,
+        this.store.config.agents[this.id].account,
         at,
       );
     this.store.defer(
@@ -297,7 +297,7 @@ class Worker {
     });
     let reply: AgentReply;
     try {
-      const agentId = this.store.config.kins[this.id].agent.id;
+      const agentId = this.store.config.agents[this.id].agent.id;
       const agent = this.api.agent ?? this.api.kin!;
       if (uncertain) {
         const result = await agent.reconcile(agentId, op);

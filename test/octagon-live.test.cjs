@@ -27,7 +27,7 @@ function fixture(t, count = 2) {
     clock = new FakeClock();
   c.database_path = join(dir, 'room.sqlite');
   const env = { KINDROID_API_KEY: 'kn-fake-account' };
-  for (const [id, k] of Object.entries(c.kins)) {
+  for (const [id, k] of Object.entries(c.agents)) {
     k.discord_bot_token_env = id.toUpperCase() + '_TOKEN';
     env[k.discord_bot_token_env] = 'fake-bot-' + id;
   }
@@ -102,8 +102,8 @@ test('live runner mixes Kindroid and OpenAI agents behind one provider boundary'
     provider: 'openai',
     api_key_env: 'OPENAI_API_KEY',
   };
-  f.c.kins.guest.account = 'openai';
-  f.c.kins.guest.agent = {
+  f.c.agents.guest.account = 'openai';
+  f.c.agents.guest.agent = {
     id: 'gpt-5.1',
     instructions: 'Reply briefly.',
   };
@@ -288,11 +288,11 @@ test('fatal local transition stops the complete runner instead of leaving a sile
 test('credential validation rejects aliases that bypass account quotas and duplicate bot tokens without exposing secrets', (t) => {
   const f = fixture(t);
   f.c.accounts.other = { api_key_env: 'OTHER_KEY' };
-  f.c.kins.guest.account = 'other';
+  f.c.agents.guest.account = 'other';
   f.env.OTHER_KEY = f.env.KINDROID_API_KEY;
   assert.throws(() => f.create(), /same account alias/);
   assert.equal(existsSync(f.c.database_path), false);
-  f.c.kins.guest.account = 'primary';
+  f.c.agents.guest.account = 'primary';
   f.env.GUEST_TOKEN = f.env.HOST_TOKEN;
   assert.throws(
     () => resolveCredentials(f.c, f.env),

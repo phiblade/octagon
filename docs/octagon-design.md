@@ -40,7 +40,7 @@ Public rotation happens on the first confirmed Discord chunk, once per native re
 
 ## Shared history and durable delivery
 
-SQLite stores each source message with versions, per-Kin starting boundaries in `kins`, receipts and fragment offsets, cycle revisions, queue order, exact prepared payloads, native replies, Discord chunks/nonces, and account reservations. Messages predating a Kin's joining boundary have no receipt for that Kin. WAL with full synchronization protects committed state; transactions never span network calls. Writes are synchronous and brief, so they do occupy Node's event loop while executing.
+SQLite stores each source message with versions, per-agent starting boundaries in the legacy-named `kins` table, receipts and fragment offsets, cycle revisions, queue order, exact prepared payloads, provider replies, Discord chunks/nonces, and account reservations. Messages predating an agent's joining boundary have no receipt for that agent. WAL with full synchronization protects committed state; transactions never span network calls. Writes are synchronous and brief, so they do occupy Node's event loop while executing.
 
 Messages are deduplicated before activating cycles or pushing proactive deadlines. Edits update unattempted queued versions independently per Kin, without redelivery to Kins that already received them. Prepared payloads remain immutable. Live deletions omit unattempted queued messages; attempted fragments and prepared exchanges retain their recovery snapshots. Offline deletion reconciliation remains future work.
 

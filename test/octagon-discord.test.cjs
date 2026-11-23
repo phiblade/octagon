@@ -47,7 +47,7 @@ test('new Kin boundary is chosen oldest-first across descending pages and overla
   const c = config(1),
     f = fixture(t, c);
   f.store.observe(message('100'));
-  c.kins.guest = config(2).kins.guest;
+  c.agents.guest = config(2).agents.guest;
   c.response.queue.initial_order.push('guest');
   f.reopen();
   const pause = gate();
@@ -82,7 +82,7 @@ test('failed history page remains durable and gated; restart finishes a newcomer
   const c = config(1),
     f = fixture(t, c);
   f.store.observe(message('100'));
-  c.kins.guest = config(2).kins.guest;
+  c.agents.guest = config(2).agents.guest;
   c.response.queue.initial_order.push('guest');
   f.reopen();
   const first = new OctagonIngestion(f.store, {

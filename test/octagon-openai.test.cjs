@@ -14,7 +14,7 @@ function openaiConfig() {
     api_key_env: 'OPENAI_API_KEY',
     base_url: 'https://openai.example/v1',
   };
-  c.kins.host.agent = {
+  c.agents.host.agent = {
     id: 'gpt-5.1',
     instructions: 'Speak as the host.',
     conversation_id: 'conv_octagon_host',
