@@ -295,7 +295,7 @@ test('removing or reassigning existing identities is rejected without damaging p
       c.room.discord_channel_id = '801';
     },
     (c) => {
-      c.kins.host.kindroid_id = 'replacement';
+      c.kins.host.agent.id = 'replacement';
     },
     (c) => {
       c.kins.host.discord_bot_id = '999';

@@ -1,0 +1,112 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  OctagonOpenAI,
+  parseOpenAIResponse,
+} = require('../dist/octagon/openai');
+const { PermanentFailure, RejectedRequest } = require('../dist/native/types');
+const { config, fixture } = require('./helpers/octagon.cjs');
+
+function openaiConfig() {
+  const c = config(1);
+  c.accounts.primary = {
+    provider: 'openai',
+    api_key_env: 'OPENAI_API_KEY',
+    base_url: 'https://openai.example/v1',
+  };
+  c.kins.host.agent = {
+    id: 'gpt-5.1',
+    instructions: 'Speak as the host.',
+    conversation_id: 'conv_octagon_host',
+  };
+  return c;
+}
+
+const batch = {
+  id: 'batch-1',
+  bridge_id: 'host',
+  payload: 'batch-1\n800 #room\nHuman says hello',
+};
+
+test('OpenAI provider sends Octagon payloads through the Responses API', async (t) => {
+  const f = fixture(t, openaiConfig());
+  let request;
+  const api = new OctagonOpenAI(f.store, 'host', 'sk-private', {
+    fetch: async (url, init) => {
+      request = { url, init };
+      return Response.json({
+        id: 'resp_123',
+        output: [
+          { content: [{ type: 'output_text', text: 'Hello from the GPT.' }] },
+        ],
+      });
+    },
+  });
+  assert.deepEqual(await api.send('gpt-5.1', batch), {
+    text: 'Hello from the GPT.',
+    nativeId: 'resp_123',
+  });
+  assert.equal(request.url, 'https://openai.example/v1/responses');
+  assert.equal(request.init.headers.Authorization, 'Bearer sk-private');
+  assert.deepEqual(JSON.parse(request.init.body), {
+    model: 'gpt-5.1',
+    input: batch.payload,
+    store: true,
+    instructions: 'Speak as the host.',
+    conversation: 'conv_octagon_host',
+  });
+  assert.ok(request.init.signal);
+});
+
+test('OpenAI response parsing accepts output_text and explicit refusals', () => {
+  assert.deepEqual(parseOpenAIResponse({ id: 'resp_1', output_text: 'hi' }), {
+    text: 'hi',
+    nativeId: 'resp_1',
+  });
+  assert.deepEqual(
+    parseOpenAIResponse({
+      id: 'resp_2',
+      output: [{ content: [{ type: 'refusal', refusal: 'No.' }] }],
+    }),
+    { text: 'No.', nativeId: 'resp_2' },
+  );
+  assert.throws(() => parseOpenAIResponse({ id: 'resp_3', output: [] }));
+});
+
+test('OpenAI provider fails closed on unknown outcomes and validates identity', async (t) => {
+  const f = fixture(t, openaiConfig());
+  const api = new OctagonOpenAI(f.store, 'host', 'sk-private', {
+    fetch: async () => {
+      throw Error('connection lost');
+    },
+  });
+  await assert.rejects(api.send('gpt-5.1', batch), /outcome unknown/);
+  assert.deepEqual(await api.reconcile('gpt-5.1', batch), {
+    status: 'unknown',
+  });
+  await assert.rejects(
+    api.send('wrong-model', batch),
+    (error) => error instanceof PermanentFailure,
+  );
+});
+
+test('OpenAI provider classifies definite rejection and permanent configuration errors', async (t) => {
+  const f = fixture(t, openaiConfig());
+  let response = new Response('', {
+    status: 429,
+    headers: { 'retry-after': '4' },
+  });
+  const api = new OctagonOpenAI(f.store, 'host', 'sk-private', {
+    fetch: async () => response,
+    now: () => 1000,
+  });
+  await assert.rejects(
+    api.send('gpt-5.1', batch),
+    (error) => error instanceof RejectedRequest && error.retryAfterMs === 4000,
+  );
+  response = new Response('', { status: 401 });
+  await assert.rejects(
+    api.send('gpt-5.1', batch),
+    (error) => error instanceof PermanentFailure,
+  );
+});

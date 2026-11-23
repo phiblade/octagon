@@ -18,7 +18,7 @@ export async function simulate(
   for (const [index, id] of ['syzygy', 'mara', 'narrator'].entries())
     c.kins[id] = {
       ...structuredClone(template),
-      kindroid_id: 'fake-' + id,
+      agent: { id: 'fake-' + id },
       discord_bot_id: String(900 + index),
       role: index === 0 ? 'host' : index === 2 ? 'narrator' : 'participant',
       proactive: {

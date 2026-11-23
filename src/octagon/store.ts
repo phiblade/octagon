@@ -141,7 +141,17 @@ export class RoomStore {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       const roster = Object.entries(config.kins)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([id, k]) => [id, k.kindroid_id, k.discord_bot_id, k.account]);
+        .map(([id, k]) => {
+          const provider = config.accounts[k.account]?.provider ?? 'kindroid';
+          // Preserve the version-2 Kindroid identity tuple byte-for-byte. Other
+          // providers include their type so a provider switch cannot redirect
+          // unfinished durable work to a coincidentally equal target string.
+          const target =
+            provider === 'kindroid'
+              ? k.agent.id
+              : `${provider}:${k.agent.id}:${k.agent.conversation_id ?? ''}`;
+          return [id, target, k.discord_bot_id, k.account];
+        });
       const identity = JSON.stringify({
         room: config.room.discord_channel_id,
         kins: roster,
@@ -981,6 +991,11 @@ export class RoomStore {
         Math.max(at, this.get<number>('meta', 'cooldown:' + account) ?? 0),
       ),
     );
+  }
+
+  cooldownUntil(account: string): number | null {
+    const at = this.get<number>('meta', 'cooldown:' + account) ?? 0;
+    return at > this.now() ? at : null;
   }
 
   /** Reservation is account-scoped and persisted before attempting HTTP. */

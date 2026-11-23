@@ -1,7 +1,7 @@
 import { KindroidOptions, NativeKindroid } from '../native/kindroid';
 import {
+  AgentTransport,
   Batch,
-  KinTransport,
   NativeReply,
   PermanentFailure,
   Reconciliation,
@@ -9,7 +9,7 @@ import {
 import { RoomStore } from './store';
 
 /** Used by OctagonRoom, which reserves the first HTTP request of each operation. */
-export class OctagonKindroid implements KinTransport {
+export class OctagonKindroid implements AgentTransport {
   private readonly native: NativeKindroid;
 
   constructor(
@@ -39,7 +39,7 @@ export class OctagonKindroid implements KinTransport {
 
   private check(kinId: string, batch: Batch): void {
     if (
-      kinId !== this.store.config.kins[this.id].kindroid_id ||
+      kinId !== this.store.config.kins[this.id].agent.id ||
       batch.bridge_id !== this.id
     )
       throw new PermanentFailure(

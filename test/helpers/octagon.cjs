@@ -13,7 +13,7 @@ function config(count = 3) {
   for (const [i, id] of names.entries())
     c.kins[id] = {
       ...structuredClone(template),
-      kindroid_id: id,
+      agent: { id },
       discord_bot_id: String(900 + i),
       role: i === 0 ? 'host' : 'participant',
       proactive: {
@@ -111,7 +111,7 @@ function narratorConfig(enabled = true) {
   c.kins.narrator = {
     ...structuredClone(c.kins.guest),
     role: 'narrator',
-    kindroid_id: 'narrator',
+    agent: { id: 'narrator' },
     discord_bot_id: '902',
   };
   c.kins.narrator.proactive.enabled = enabled;

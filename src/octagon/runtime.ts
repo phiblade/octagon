@@ -2,8 +2,9 @@ import {
   Clock,
   DiscordTransport,
   IncomingMessage,
+  AgentReply,
+  AgentTransport,
   KinTransport,
-  NativeReply,
   PermanentFailure,
   RejectedRequest,
   RetryLater,
@@ -16,7 +17,11 @@ export interface Transports {
   canGenerate?: () => boolean;
   reserve?: (account: string, history: boolean) => number | null;
   cooldown?: (account: string, at: number) => void;
-  kin: KinTransport;
+  /** Provider-neutral live path. */
+  agent?: AgentTransport;
+  /** @deprecated Test/extension compatibility alias. */
+  kin?: KinTransport;
+  provider?: string;
   discord: DiscordTransport;
   /** Reconnect/permission checks wake the room when this Kin can operate again. */
   available?: () => boolean;
@@ -41,8 +46,11 @@ export class OctagonRoom {
     wakeOthers: () => void = () => {},
   ) {
     for (const id of Object.keys(store.config.kins))
-      if (!transports[id]?.kin || !transports[id]?.discord)
-        throw new Error('Missing Kin transports');
+      if (
+        !(transports[id]?.agent ?? transports[id]?.kin) ||
+        !transports[id]?.discord
+      )
+        throw new Error('Missing agent transports');
     this.release = store.claim();
     this.workers = Object.keys(store.config.kins).map(
       (id) =>
@@ -214,7 +222,7 @@ class Worker {
       // Do not freeze a stale transcript while waiting for the shared account.
       const op = active ?? this.store.prepare(this.id);
       if (!op) throw new Error('Due opportunity disappeared');
-      if (!(await this.deliverNative(op, uncertain))) return;
+      if (!(await this.deliverAgent(op, uncertain))) return;
     }
   }
 
@@ -272,42 +280,45 @@ class Worker {
     this.wakeRoom();
   }
 
-  private async deliverNative(
+  private async deliverAgent(
     op: Exchange,
     uncertain: boolean,
   ): Promise<boolean> {
     if (!uncertain) this.store.begin('batches', op.id);
     op = this.store.exchange(op.id);
-    this.log(uncertain ? 'kindroid_reconcile' : 'kindroid_send', {
+    this.log(uncertain ? 'agent_reconcile' : 'agent_send', {
       kin: this.id,
+      provider: this.api.provider ?? 'test',
       batch: op.id,
       messages: op.members.length,
       characters: op.payload.length,
       opportunities: this.store.conversation ? 0 : 2 - op.stage,
       ...this.store.counts(this.id),
     });
-    let reply: NativeReply;
+    let reply: AgentReply;
     try {
-      const kinId = this.store.config.kins[this.id].kindroid_id;
+      const agentId = this.store.config.kins[this.id].agent.id;
+      const agent = this.api.agent ?? this.api.kin!;
       if (uncertain) {
-        const result = await this.api.kin.reconcile(kinId, op);
+        const result = await agent.reconcile(agentId, op);
         if (result.status !== 'found') throw new Error('Unknown outcome');
         reply = result.result;
-      } else reply = await this.api.kin.send(kinId, op);
+      } else reply = await agent.send(agentId, op);
       if (
         typeof reply.text !== 'string' ||
         !reply.text.trim() ||
         /^\s*<<(HTTP_)?ERROR>>/.test(reply.text)
       )
-        throw new Error('Invalid native reply');
+        throw new Error('Invalid agent reply');
     } catch (error) {
       this.failure('batches', op, error, uncertain);
       return false;
     }
     this.store.confirmNative(op.id, reply);
     this.wakeRoom();
-    this.log('kindroid_confirmed', {
+    this.log('agent_confirmed', {
       kin: this.id,
+      provider: this.api.provider ?? 'test',
       batch: op.id,
       reply_characters: reply.text.length,
       control:

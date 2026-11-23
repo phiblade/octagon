@@ -4,7 +4,7 @@ import { Clock } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import { connectOctagonDiscord, createDiscordClient } from './discord';
-import { OctagonKindroid } from './kindroid';
+import { createAgentBinding } from './provider';
 import { Log, OctagonRoom } from './runtime';
 import { RoomStore } from './store';
 
@@ -176,14 +176,14 @@ export function createConversationBridge(
           selected.map((id) => [
             id,
             {
-              kin: new OctagonKindroid(
+              ...createAgentBinding(
                 store,
                 id,
-                credentials[id].kindroidApiKey,
+                credentials[id].providerApiKey,
                 {
                   fetch: options.fetch,
                   now: () => clock.now(),
-                  timeoutMs: config.runtime.kindroid_timeout_ms,
+                  timeoutMs: config.runtime.provider_timeout_ms,
                   signal: abort.signal,
                 },
                 root,
@@ -191,10 +191,6 @@ export function createConversationBridge(
               discord: discord.posting[id],
               available: () => running && discord.available(id),
               canGenerate: () => canGenerate(id, store),
-              reserve: (account: string, history: boolean) =>
-                root.reserve(account, history),
-              cooldown: (account: string, at: number) =>
-                root.cooldown(account, at),
             },
           ]),
         ),

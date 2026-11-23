@@ -11,6 +11,8 @@ const yaml = readFileSync('octagon.example.yaml', 'utf8');
 test('YAML roster validates without reading secrets; credentials resolve separately', () => {
   const config = parseConfig(yaml);
   assert.equal(config.kins.syzygy.role, 'host');
+  assert.equal(config.accounts.primary.provider, 'kindroid');
+  assert.equal(config.kins.syzygy.agent.id, 'your_syzygy_kin_id');
   assert.deepEqual(config.response.queue.initial_order, ['syzygy']);
   assert.throws(() => resolveCredentials(config, {}), /Missing credential/);
   assert.equal(
@@ -20,6 +22,56 @@ test('YAML roster validates without reading secrets; credentials resolve separat
     }).syzygy.discordBotToken,
     'fake-bot',
   );
+});
+
+test('legacy Kindroid targets normalize into provider-neutral agent targets', () => {
+  const legacy = yaml
+    .replace('    provider: kindroid\n', '')
+    .replace(
+      '    agent:\n      id: your_syzygy_kin_id',
+      '    kindroid_id: your_syzygy_kin_id',
+    )
+    .replace('provider_timeout_ms', 'kindroid_timeout_ms');
+  const parsed = parseConfig(legacy);
+  assert.equal(parsed.accounts.primary.provider, 'kindroid');
+  assert.deepEqual(parsed.kins.syzygy.agent, {
+    id: 'your_syzygy_kin_id',
+  });
+  assert.equal(parsed.runtime.provider_timeout_ms, 180000);
+});
+
+test('OpenAI accounts accept repeatable models, instructions and distinct conversations', () => {
+  const c = parseConfig(yaml);
+  c.accounts.openai = {
+    provider: 'openai',
+    api_key_env: 'OPENAI_API_KEY',
+    base_url: 'https://api.openai.example/v1',
+  };
+  const template = structuredClone(c.kins.syzygy);
+  template.account = 'openai';
+  template.agent = {
+    id: 'gpt-5.1',
+    instructions: 'You are Mara.',
+    conversation_id: 'conv_mara',
+  };
+  template.discord_bot_id = '901';
+  template.discord_bot_token_env = 'MARA_TOKEN';
+  template.role = 'participant';
+  c.kins.mara = template;
+  c.response.queue.initial_order.push('mara');
+  assert.equal(validateConfig(c).kins.mara.agent.id, 'gpt-5.1');
+
+  const second = structuredClone(template);
+  second.agent.instructions = 'You are Rowan.';
+  second.agent.conversation_id = 'conv_rowan';
+  second.discord_bot_id = '902';
+  second.discord_bot_token_env = 'ROWAN_TOKEN';
+  c.kins.rowan = second;
+  c.response.queue.initial_order.push('rowan');
+  assert.equal(validateConfig(c).kins.rowan.agent.id, 'gpt-5.1');
+
+  second.agent.conversation_id = 'conv_mara';
+  assert.throws(() => validateConfig(c), /Duplicate OpenAI conversation/);
 });
 test('roles accept only exact scalar strings, never arrays or other YAML values', () => {
   for (const role of ['host', 'narrator', 'participant']) {

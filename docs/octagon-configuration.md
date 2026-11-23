@@ -1,12 +1,40 @@
 # Octagon configuration
 
-Status: real-adapter wiring ready for local testing, October 22, 2026. `npm start` loads [`octagon.example.yaml`](../octagon.example.yaml) after you copy it to `octagon.yaml`; `.env.example` supplies the referenced credentials. `npm run check:octagon` validates without opening SQLite or making network calls. Automated checks use mocks; live verification is still pending.
+Status: Discord plus Kindroid/OpenAI adapter wiring ready for local testing, November 23, 2026. `npm start` loads [`octagon.example.yaml`](../octagon.example.yaml) after you copy it to `octagon.yaml`; `.env.example` supplies the referenced credentials. `npm run check:octagon` validates without opening SQLite or making network calls. Automated checks use mocks; live verification is still pending.
 
 ## Roster and secrets
 
-Use stable lowercase aliases as keys under `kins`. Each entry identifies a native Kin, Discord bot user, account alias, bot-token environment reference, role, and proactive settings. Discord IDs must be quoted numeric strings. Native IDs and Discord bot IDs must be unique.
+Use stable lowercase aliases as keys under `kins`. The name is retained for configuration compatibility, but each entry is a provider-neutral agent registration. It identifies an agent target, Discord bot user, provider-account alias, bot-token environment reference, role, and proactive settings. Discord IDs must be quoted numeric strings. Discord bot IDs must be unique.
 
-Accounts contain `api_key_env`, naming an environment variable rather than containing its secret. Kins using the same Kindroid account must reference the same account alias so reservations and cooldowns are shared. The parser does not read the environment. The live runner separately resolves credential references before opening SQLite or creating clients. Missing values, duplicate bot tokens, or the same API key under different account aliases fail startup without printing secrets. Offline core tests and simulation need no credentials.
+Accounts contain `provider` (`kindroid` or `openai`) and `api_key_env`, naming an environment variable rather than containing its secret. Omitting `provider` retains the legacy Kindroid default. OpenAI accounts may set an absolute `base_url`; the default is `https://api.openai.com/v1`. Agents sharing one provider credential must reference the same account alias so cooldowns and provider policy cannot be bypassed. The parser does not read the environment. The live runner separately resolves credential references before opening SQLite or creating clients. Missing values, duplicate bot tokens, or the same provider API key under different account aliases fail startup without printing secrets. Offline core tests and simulation need no credentials.
+
+Each roster entry uses an `agent` mapping. `agent.id` is a Kindroid ID for a Kindroid account and an API model name for an OpenAI account. OpenAI entries may also contain `instructions` and an existing Conversations API `conversation_id`. A conversation ID provides provider-side continuity across Octagon turns and chats; without one, each Responses API call is stateless beyond the Octagon batch it receives. Conversation IDs must be unique across the roster. Several OpenAI agents may use the same model with different instructions and Discord bots. Legacy `kindroid_id` remains accepted and normalizes to `agent.id`.
+
+```yaml
+accounts:
+  native:
+    provider: kindroid
+    api_key_env: KINDROID_API_KEY
+  openai:
+    provider: openai
+    api_key_env: OPENAI_API_KEY
+
+kins:
+  syzygy:
+    account: native
+    agent:
+      id: your_kindroid_id
+    # Discord, role, allowlists, and proactive settings omitted here
+  mara:
+    account: openai
+    agent:
+      id: gpt-5.1
+      instructions: |
+        You are Mara. Follow the Octagon response protocol.
+      conversation_id: conv_existing_conversation
+```
+
+OpenAI API models are supported. Custom GPTs configured inside the ChatGPT product are not exposed as Responses API model IDs.
 
 Roles are `host`, `narrator`, and `participant`. The initial host is Syzygy. A host starts conversations and participates in them; a narrator only offers proactive fictional events in rooms, and can respond normally in allowlisted DMs. Narrators have no reactive timers, timed follow-up turns, or priority-queue slot. Role alone does not enable proactive invitations or alter a personality. Each Kin has an explicit `proactive.enabled` boolean, defaulting to false.
 
@@ -101,7 +129,7 @@ delivery:
   max_reconcile_checks: 5
 ```
 
-The character budget includes the full payload and footer, measured in UTF-16 units. The 4,000-unit default preserves the inherited assumption; it is not a newly verified native API maximum. Retry waits are technical delays and do not consume conversational opportunities. The existing account policy is 10 requests/30 seconds and 600 history lookups/day, shared across aliases referencing an account.
+The character budget includes the full payload and footer, measured in UTF-16 units. The 4,000-unit default preserves the inherited assumption; it is not a newly verified provider maximum. Retry waits are technical delays and do not consume conversational opportunities. Kindroid's existing account policy is 10 requests/30 seconds and 600 history lookups/day, shared across aliases referencing an account. OpenAI uses provider responses and persisted cooldowns rather than the Kindroid reservation limits.
 
 ## Startup changes and storage
 
@@ -111,7 +139,7 @@ The `kins` table stores durable state keyed by the YAML alias. Its `start_messag
 
 The joining cutoff reflects stored history, not a live Discord lookup. Previously unseen messages newer than that cutoff remain eligible during catch-up. To join at the current room end after a long outage, finish catch-up with the existing roster before adding the new alias. Once registered, dormant Kins still accumulate pending context; restarting or enabling proactive generation does not move their boundary or discard their backlog.
 
-Schema version 2 upgrades version-1 Octagon databases in one transaction. Existing aliases inherit the original room boundary and retain their receipts, fragment offsets, queue order, deadlines, and unfinished exchanges. Later restarts preserve each Kin's individual boundary. Removing/renaming an existing alias, changing room identity, or reassigning native IDs, Discord bot IDs, or accounts still requires explicit migration. Inherited single-Kin databases remain unsupported.
+Schema version 2 upgrades version-1 Octagon databases in one transaction. Existing aliases inherit the original room boundary and retain their receipts, fragment offsets, queue order, deadlines, and unfinished exchanges. Existing Kindroid identity tuples remain compatible with the provider-neutral configuration. Later restarts preserve each agent's individual boundary. Removing/renaming an existing alias, changing room identity, or reassigning providers, agent targets, Discord bot IDs, or accounts still requires explicit migration. Inherited single-Kin databases remain unsupported.
 
 Changing to or from the narrator role reconciles queue membership on restart, preserving the other participants' order and appending a returning participant at the bottom. It clears the old response cycle and discards only prepared exchanges with no send attempts; attempted work still finishes or reconciles without continuing the old reactive cycle. Narrator catch-up already in progress survives ordinary restarts. Changing an environment-variable reference does not itself migrate conversation state; switching to a different account/token behind an unchanged reference requires operator care.
 
@@ -127,12 +155,12 @@ Optional `runtime` defaults, in milliseconds:
 
 ```yaml
 runtime:
-  kindroid_timeout_ms: 180000
+  provider_timeout_ms: 180000
   discord_ready_timeout_ms: 60000
   shutdown_timeout_ms: 30000
 ```
 
-Native request and startup timeouts accept 1,000–900,000 ms. Shutdown grace accepts 1,000–120,000 ms. Discord REST calls use a 30-second timeout and no automatic server-error resend. Native timeout/abort outcomes are uncertain and reconcile before another send. The startup deadline includes login, validation, and initial catch-up; increase it for a large retained backlog.
+Provider request and startup timeouts accept 1,000–900,000 ms. The legacy `kindroid_timeout_ms` spelling is accepted and normalizes to `provider_timeout_ms`. Shutdown grace accepts 1,000–120,000 ms. Discord REST calls use a 30-second timeout and no automatic server-error resend. Kindroid timeout/abort outcomes reconcile from native history. OpenAI acknowledgement loss cannot be discovered without a returned response ID and therefore blocks for operator review rather than resending. The startup deadline includes login, validation, and initial catch-up; increase it for a large retained backlog.
 
 `OCTAGON_CONFIG` selects the YAML file (default `octagon.yaml`). `OCTAGON_ENV_FILE` selects the dotenv file (default `.env`); set it in the shell before launching. Shell values take precedence over dotenv values. YAML is loaded once, and Ctrl-C/SIGTERM stop timers, abort native requests, close Discord clients, and preserve unfinished work for restart. The CLI exits after the shutdown grace period if a pending operation does not settle.
 

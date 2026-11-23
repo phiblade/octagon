@@ -12,11 +12,29 @@ export interface Curve {
   fuzz_seconds: number;
 }
 
+export type ProviderType = 'kindroid' | 'openai';
+
+export interface ProviderAccountConfig {
+  provider: ProviderType;
+  api_key_env: string;
+  /** OpenAI-compatible API root. Kindroid uses its fixed native endpoint. */
+  base_url?: string;
+}
+
+export interface AgentTargetConfig {
+  /** Provider-native target: a Kindroid ID or OpenAI model name. */
+  id: string;
+  /** OpenAI Responses API instructions prepended to each turn. */
+  instructions?: string;
+  /** Optional durable OpenAI Conversations API conversation identifier. */
+  conversation_id?: string;
+}
+
 export interface KinConfig {
   channels?: string[];
   dm_users?: string[];
   role: 'host' | 'narrator' | 'participant';
-  kindroid_id: string;
+  agent: AgentTargetConfig;
   account: string;
   discord_bot_id: string;
   discord_bot_token_env: string;
@@ -32,7 +50,7 @@ export interface OctagonConfig {
   version: 1;
   room: { discord_channel_id: string };
   database_path: string;
-  accounts: Record<string, { api_key_env: string }>;
+  accounts: Record<string, ProviderAccountConfig>;
   response: {
     queue: { initial_order: string[] };
     curves: Record<Phase, Curve>;
@@ -40,7 +58,7 @@ export interface OctagonConfig {
   kins: Record<string, KinConfig>;
   presentation: Presentation;
   runtime: {
-    kindroid_timeout_ms: number;
+    provider_timeout_ms: number;
     discord_ready_timeout_ms: number;
     shutdown_timeout_ms: number;
   };
@@ -120,6 +138,27 @@ function envName(value: unknown, path: string): string {
   return result;
 }
 
+function providerBaseUrl(value: unknown): string {
+  const raw = string(value, 'base_url');
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('base_url must be an absolute HTTP URL');
+  }
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
+    throw new Error(
+      'base_url must be an absolute HTTP URL without credentials',
+    );
+  return url.toString().replace(/\/$/, '');
+}
+
 export function parseConfig(source: string): OctagonConfig {
   const doc = parseDocument(source, { uniqueKeys: true });
   // Do not include YAML snippets in diagnostics: a mistaken config may contain secrets.
@@ -150,11 +189,29 @@ export function validateConfig(value: unknown): OctagonConfig {
   if (root.version !== 1)
     throw new Error('Unsupported Octagon configuration version');
   const room = object(root.room, 'room', ['discord_channel_id']);
-  const accounts = Object.fromEntries(
+  const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
       alias(key);
-      const row = object(value, 'account', ['api_key_env']);
-      return [key, { api_key_env: envName(row.api_key_env, 'api_key_env') }];
+      const row = object(value, 'account', [
+        'provider',
+        'api_key_env',
+        'base_url',
+      ]);
+      const provider = row.provider ?? 'kindroid';
+      if (provider !== 'kindroid' && provider !== 'openai')
+        throw new Error('Unknown agent provider');
+      if (provider === 'kindroid' && row.base_url !== undefined)
+        throw new Error('base_url is only supported by OpenAI providers');
+      return [
+        key,
+        {
+          provider,
+          api_key_env: envName(row.api_key_env, 'api_key_env'),
+          ...(row.base_url === undefined
+            ? {}
+            : { base_url: providerBaseUrl(row.base_url) }),
+        },
+      ];
     }),
   );
   const kins: Record<string, KinConfig> = Object.fromEntries(
@@ -162,6 +219,7 @@ export function validateConfig(value: unknown): OctagonConfig {
       alias(key);
       const row = object(value, 'kin', [
         'role',
+        'agent',
         'kindroid_id',
         'account',
         'discord_bot_id',
@@ -178,6 +236,32 @@ export function validateConfig(value: unknown): OctagonConfig {
       const account = string(row.account, 'account');
       if (!Object.prototype.hasOwnProperty.call(accounts, account))
         throw new Error('Unknown Kin account');
+      const legacyId = row.kindroid_id;
+      if (row.agent !== undefined && legacyId !== undefined)
+        throw new Error('Configure agent or legacy kindroid_id, not both');
+      if (legacyId !== undefined && accounts[account].provider !== 'kindroid')
+        throw new Error('kindroid_id requires a Kindroid provider account');
+      const target =
+        row.agent === undefined
+          ? { id: string(legacyId, 'kindroid_id') }
+          : object(row.agent, 'agent', [
+              'id',
+              'instructions',
+              'conversation_id',
+            ]);
+      const instructions = target.instructions;
+      if (instructions !== undefined && typeof instructions !== 'string')
+        throw new Error('agent.instructions must be a string');
+      const conversationId = target.conversation_id;
+      if (
+        conversationId !== undefined &&
+        (accounts[account].provider !== 'openai' ||
+          typeof conversationId !== 'string' ||
+          !/^conv_[A-Za-z0-9_-]+$/.test(conversationId))
+      )
+        throw new Error(
+          'agent.conversation_id must be an OpenAI conversation ID',
+        );
       const pro = object(row.proactive ?? {}, 'proactive', [
         'enabled',
         'period_seconds',
@@ -203,7 +287,13 @@ export function validateConfig(value: unknown): OctagonConfig {
           ...whitelist('channels'),
           ...whitelist('dm_users'),
           role: row.role as KinConfig['role'],
-          kindroid_id: string(row.kindroid_id, 'kindroid_id'),
+          agent: {
+            id: string(target.id, 'agent.id'),
+            ...(instructions === undefined ? {} : { instructions }),
+            ...(conversationId === undefined
+              ? {}
+              : { conversation_id: conversationId }),
+          },
           account,
           discord_bot_id: id(row.discord_bot_id, 'discord_bot_id'),
           discord_bot_token_env: envName(
@@ -224,11 +314,21 @@ export function validateConfig(value: unknown): OctagonConfig {
   );
   const keys = Object.keys(kins);
   if (!keys.length) throw new Error('Configure at least one Kin');
-  for (const field of ['kindroid_id', 'discord_bot_id'] as const)
-    if (
-      new Set(Object.values(kins).map((kin) => kin[field])).size !== keys.length
-    )
-      throw new Error(`Duplicate ${field}`);
+  if (
+    new Set(Object.values(kins).map((kin) => kin.discord_bot_id)).size !==
+    keys.length
+  )
+    throw new Error('Duplicate discord_bot_id');
+  const exclusiveTargets = Object.values(kins)
+    .filter((kin) => accounts[kin.account].provider === 'kindroid')
+    .map((kin) => kin.agent.id);
+  if (new Set(exclusiveTargets).size !== exclusiveTargets.length)
+    throw new Error('Duplicate Kindroid agent ID');
+  const conversations = Object.values(kins)
+    .map((kin) => kin.agent.conversation_id)
+    .filter((value): value is string => value !== undefined);
+  if (new Set(conversations).size !== conversations.length)
+    throw new Error('Duplicate OpenAI conversation ID');
   const response = object(root.response, 'response', ['queue', 'curves']);
   const queue = object(response.queue, 'queue', ['initial_order']);
   const order = queue.initial_order;
@@ -280,6 +380,7 @@ export function validateConfig(value: unknown): OctagonConfig {
   ]);
   const base = integer(d.retry_base_ms ?? 2000, 'retry_base_ms', 1, 86400000);
   const runtime = object(root.runtime ?? {}, 'runtime', [
+    'provider_timeout_ms',
     'kindroid_timeout_ms',
     'discord_ready_timeout_ms',
     'shutdown_timeout_ms',
@@ -305,9 +406,9 @@ export function validateConfig(value: unknown): OctagonConfig {
     },
     presentation,
     runtime: {
-      kindroid_timeout_ms: integer(
-        runtime.kindroid_timeout_ms ?? 180000,
-        'kindroid_timeout_ms',
+      provider_timeout_ms: integer(
+        runtime.provider_timeout_ms ?? runtime.kindroid_timeout_ms ?? 180000,
+        'provider_timeout_ms',
         1000,
         900000,
       ),
@@ -358,7 +459,8 @@ export function resolveCredentials(
     Object.entries(config.kins).map(([id, kin]) => [
       id,
       {
-        kindroidApiKey: read(config.accounts[kin.account].api_key_env),
+        provider: config.accounts[kin.account].provider,
+        providerApiKey: read(config.accounts[kin.account].api_key_env),
         discordBotToken: read(kin.discord_bot_token_env),
       },
     ]),
@@ -367,12 +469,13 @@ export function resolveCredentials(
     botTokens = new Set<string>();
   for (const [id, credentials] of Object.entries(resolved)) {
     const account = config.kins[id].account,
-      previous = accountKeys.get(credentials.kindroidApiKey);
+      key = `${credentials.provider}\0${credentials.providerApiKey}`,
+      previous = accountKeys.get(key);
     if (previous !== undefined && previous !== account)
       throw new Error(
-        'Kins sharing an API key must use the same account alias',
+        'Agents sharing a provider API key must use the same account alias',
       );
-    accountKeys.set(credentials.kindroidApiKey, account);
+    accountKeys.set(key, account);
     if (botTokens.has(credentials.discordBotToken))
       throw new Error('Each Kin must use a distinct Discord bot token');
     botTokens.add(credentials.discordBotToken);
