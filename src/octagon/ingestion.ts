@@ -20,7 +20,7 @@ export class OctagonIngestion {
   }
 
   private report(event: string, detail: Record<string, number> = {}): void {
-    const counts = Object.keys(this.store.config.kins).map((id) =>
+    const counts = Object.keys(this.store.config.agents).map((id) =>
       this.store.counts(id),
     );
     this.log(event, {

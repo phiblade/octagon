@@ -94,7 +94,7 @@ class DiscordClient extends EventEmitter {
 
 function clients(c) {
   return Object.fromEntries(
-    Object.entries(c.kins).map(([id, k]) => [
+    Object.entries(c.agents).map(([id, k]) => [
       id,
       new DiscordClient(k.discord_bot_id),
     ]),

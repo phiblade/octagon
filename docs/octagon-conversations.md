@@ -4,7 +4,7 @@ Octagon routes each Kin's deliveries across an explicit channel whitelist and DM
 
 ```yaml
 dm_delay_seconds: 2
-kins:
+agents:
   storyteller:
     # Existing identity, credentials, role and proactive settings remain here.
     channels: ['1562350073180987392']
@@ -48,7 +48,7 @@ Replies and split-message chunks return only to the originating conversation. Th
 
 ## Shared Kin history and coordination
 
-The bridge does not provide separate Kindroid model histories: room and DM deliveries all enter the same native Kin conversation. Routing isolates destinations and stored Discord batches, not the model's memory. Explain privacy expectations to the Kin; instructions cannot guarantee that it will never reference a private exchange in a room.
+The bridge does not create separate provider histories per Discord destination. Kindroid room and DM deliveries all enter the same native Kin conversation. An OpenAI agent with `conversation_id` likewise shares that provider conversation across its rooms and DMs; without one, calls are stateless beyond the current batch. Routing isolates destinations and stored Discord batches, not provider memory. Explain privacy expectations to the agent; instructions cannot guarantee that it will never reference a private exchange in a room.
 
 There is at most one native generation/recovery operation per Kin across chats. An unknown outcome retains that Kin's generation ownership until recovery resolves it, including across restarts; unrelated Kins can continue. Pending Discord publication remains independently recoverable. Due conversations are considered oldest-first. All conversations share the original database's account-wide request reservations and cooldowns.
 

@@ -6,12 +6,17 @@ database_path: data/octagon.sqlite
 # DM turns batch trailing messages but have no quiet follow-up opportunities.
 dm_delay_seconds: 2
 runtime:
-  kindroid_timeout_ms: 180000
+  provider_timeout_ms: 180000
   discord_ready_timeout_ms: 60000
   shutdown_timeout_ms: 30000
 accounts:
   primary:
+    provider: kindroid
     api_key_env: KINDROID_API_KEY
+  # A GPT agent can instead reference an OpenAI account:
+  # openai:
+  #   provider: openai
+  #   api_key_env: OPENAI_API_KEY
 response:
   queue:
     initial_order: [syzygy]
@@ -31,14 +36,15 @@ response:
       max_discount_seconds: 5
       shape: 1
       fuzz_seconds: 1
-kins:
+agents:
   syzygy:
     role: host
     # Omit channels to use room.discord_channel_id; [] disables guild participation.
     channels: ['800']
     # Numeric Discord user IDs, not DM channel IDs. Empty means DMs disabled.
     dm_users: []
-    kindroid_id: your_syzygy_kin_id
+    agent:
+      id: your_syzygy_kin_id
     account: primary
     discord_bot_id: '900'
     discord_bot_token_env: SYZYGY_DISCORD_BOT_TOKEN

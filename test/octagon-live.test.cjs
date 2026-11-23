@@ -27,7 +27,7 @@ function fixture(t, count = 2) {
     clock = new FakeClock();
   c.database_path = join(dir, 'room.sqlite');
   const env = { KINDROID_API_KEY: 'kn-fake-account' };
-  for (const [id, k] of Object.entries(c.kins)) {
+  for (const [id, k] of Object.entries(c.agents)) {
     k.discord_bot_token_env = id.toUpperCase() + '_TOKEN';
     env[k.discord_bot_token_env] = 'fake-bot-' + id;
   }
@@ -94,6 +94,43 @@ test('complete local runner sends real request shapes and publishes per-bot repl
   assert.ok(Object.values(f.bots).every((b) => b.destroyed));
   assert.ok(!JSON.stringify(f.logs).includes('kn-fake-account'));
   assert.ok(!JSON.stringify(f.logs).includes('Welcome.'));
+});
+
+test('live runner mixes Kindroid and OpenAI agents behind one provider boundary', async (t) => {
+  const f = fixture(t);
+  f.c.accounts.openai = {
+    provider: 'openai',
+    api_key_env: 'OPENAI_API_KEY',
+  };
+  f.c.agents.guest.account = 'openai';
+  f.c.agents.guest.agent = {
+    id: 'gpt-5.1',
+    instructions: 'Reply briefly.',
+  };
+  f.env.OPENAI_API_KEY = 'sk-fake-openai';
+  const received = [];
+  const session = f.create(async (url, init) => {
+    const body = JSON.parse(init.body);
+    received.push([url, init.headers.Authorization, body]);
+    if (url === 'https://api.kindroid.ai/v1/send-message')
+      return new Response('Kindroid says hello.');
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    return Response.json({ id: 'resp_guest', output_text: 'done.' });
+  });
+  await session.start();
+  f.bots.host.emit(Events.MessageCreate, discordMessage());
+  await session.room.settled();
+  f.clock.advance(3000);
+  await session.room.settled();
+  f.clock.advance(5000);
+  await session.room.settled();
+  assert.equal(received.length, 2);
+  assert.equal(received[0][1], 'Bearer kn-fake-account');
+  assert.equal(received[0][2].ai_id, 'host');
+  assert.equal(received[1][1], 'Bearer sk-fake-openai');
+  assert.equal(received[1][2].model, 'gpt-5.1');
+  assert.equal(received[1][2].instructions, 'Reply briefly.');
+  assert.match(received[1][2].input, /Kindroid says hello/);
 });
 
 test('real adapters recover both native and Discord acknowledgement loss over two runner restarts', async (t) => {
@@ -251,11 +288,11 @@ test('fatal local transition stops the complete runner instead of leaving a sile
 test('credential validation rejects aliases that bypass account quotas and duplicate bot tokens without exposing secrets', (t) => {
   const f = fixture(t);
   f.c.accounts.other = { api_key_env: 'OTHER_KEY' };
-  f.c.kins.guest.account = 'other';
+  f.c.agents.guest.account = 'other';
   f.env.OTHER_KEY = f.env.KINDROID_API_KEY;
   assert.throws(() => f.create(), /same account alias/);
   assert.equal(existsSync(f.c.database_path), false);
-  f.c.kins.guest.account = 'primary';
+  f.c.agents.guest.account = 'primary';
   f.env.GUEST_TOKEN = f.env.HOST_TOKEN;
   assert.throws(
     () => resolveCredentials(f.c, f.env),

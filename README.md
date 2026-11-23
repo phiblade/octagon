@@ -1,8 +1,8 @@
 # Octagon
 
-Octagon connects several Kindroids to allowlisted Discord rooms and private DMs in a single Node process. It keeps shared history in SQLite, tracks delivery separately for each Kin, and gives each character an independent response cycle. Public speech or `done.` yields queue priority; `next.` retains it. In rooms, narrators only offer proactive events and do not occupy a queue slot; they can also answer private DMs.
+Octagon connects several agents to allowlisted Discord rooms and private DMs in a single Node process. Kindroid and OpenAI Responses API providers can share one roster. Octagon keeps shared Discord history in SQLite, tracks delivery separately for each agent, and gives each character an independent response cycle. Public speech or `done.` yields queue priority; `next.` retains it. In rooms, narrators only offer proactive events and do not occupy a queue slot; they can also answer private DMs.
 
-The real Discord and Kindroid adapters are wired for **local testing**. Automated tests use mocked networks; this version has not been tested against live services or deployed.
+The real Discord, Kindroid, and OpenAI adapters are wired for **local testing**. Automated tests use mocked networks; this version has not been tested against live services or deployed.
 
 ## Local setup
 
@@ -14,9 +14,9 @@ test -f octagon.yaml || cp octagon.example.yaml octagon.yaml
 test -f .env || cp .env.example .env
 ```
 
-Edit `octagon.yaml` with the room's numeric Discord channel ID, each Kin's native ID and Discord bot user ID, and its credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-Kin `.env` needs the variable names referenced by the YAML, such as `SYZYGY_DISCORD_BOT_TOKEN`.
+Edit `octagon.yaml` with the room's numeric Discord channel ID, each agent's provider target and Discord bot user ID, and its credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-Kin `.env` needs the variable names referenced by the YAML, such as `SYZYGY_DISCORD_BOT_TOKEN`.
 
-Each Kin needs its own Discord bot token. Kins on the same Kindroid account share one account alias and API key. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each Kin's `channels` and `dm_users` whitelists to enable additional rooms and private conversations; unlisted conversations are ignored.
+Each agent needs its own Discord bot token. Agents using the same provider credential share one account alias and API key. A Kindroid target uses its Kin ID; an OpenAI target uses a model name such as `gpt-5.1`, optional instructions, and optionally an existing `conv_...` conversation ID for provider-side continuity. OpenAI API models are supported; custom GPTs created in the ChatGPT product are not API-addressable. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each agent's `channels` and `dm_users` whitelists to enable additional rooms and private conversations; unlisted conversations are ignored.
 
 ```sh
 npm run check:octagon
@@ -27,7 +27,7 @@ The check command validates YAML and credential references without opening SQLit
 
 `OCTAGON_CONFIG` selects another YAML file; `OCTAGON_ENV_FILE` selects another dotenv file. Database paths are relative to the YAML file. Defaults are `octagon.yaml`, `.env`, and `data/octagon.sqlite`. Local configuration, credentials, databases, and journals are ignored by Git.
 
-Use **Ctrl-C** to stop. Native requests are aborted, unfinished work remains durable, and restart reconciles uncertain outcomes. See the [local testing and recovery guide](docs/octagon-local-testing.md) before experimenting with interrupted requests or moving the live conversation.
+Use **Ctrl-C** to stop. Provider requests are aborted and unfinished work remains durable. Kindroid can reconcile uncertain generations from native history. OpenAI requests whose acknowledgement is lost fail closed because the Responses API cannot discover a response without its returned ID; operator review is required instead of risking a duplicate turn. See the [local testing and recovery guide](docs/octagon-local-testing.md) before experimenting with interrupted requests or moving a live conversation.
 
 ## Behavior
 

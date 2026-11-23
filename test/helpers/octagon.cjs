@@ -7,13 +7,13 @@ const { FakeClock, FakeKin, FakeDiscord } = require('../../dist/native/fakes');
 
 function config(count = 3) {
   const c = parseConfig(readFileSync('octagon.example.yaml', 'utf8'));
-  const template = structuredClone(c.kins.syzygy);
-  c.kins = {};
+  const template = structuredClone(c.agents.syzygy);
+  c.agents = {};
   const names = ['host', 'guest', 'visitor'].slice(0, count);
   for (const [i, id] of names.entries())
-    c.kins[id] = {
+    c.agents[id] = {
       ...structuredClone(template),
-      kindroid_id: id,
+      agent: { id },
       discord_bot_id: String(900 + i),
       role: i === 0 ? 'host' : 'participant',
       proactive: {
@@ -85,7 +85,7 @@ function finish(f, kin, reply) {
 function transports(c, clock) {
   let sequence = 100000n;
   return Object.fromEntries(
-    Object.keys(c.kins).map((id) => {
+    Object.keys(c.agents).map((id) => {
       const kin = new FakeKin(),
         discord = new FakeDiscord(clock);
       kin.onSend = async () => ({ text: 'done.' });
@@ -108,13 +108,13 @@ module.exports = { config, fixture, message, ready, finish, transports };
 
 function narratorConfig(enabled = true) {
   const c = config(2);
-  c.kins.narrator = {
-    ...structuredClone(c.kins.guest),
+  c.agents.narrator = {
+    ...structuredClone(c.agents.guest),
     role: 'narrator',
-    kindroid_id: 'narrator',
+    agent: { id: 'narrator' },
     discord_bot_id: '902',
   };
-  c.kins.narrator.proactive.enabled = enabled;
+  c.agents.narrator.proactive.enabled = enabled;
   return c;
 }
 

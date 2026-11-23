@@ -13,12 +13,12 @@ export async function simulate(
   const c = parseConfig(
     readFileSync(join(__dirname, '../../octagon.example.yaml'), 'utf8'),
   );
-  const template = structuredClone(c.kins.syzygy);
-  c.kins = {};
+  const template = structuredClone(c.agents.syzygy);
+  c.agents = {};
   for (const [index, id] of ['syzygy', 'mara', 'narrator'].entries())
-    c.kins[id] = {
+    c.agents[id] = {
       ...structuredClone(template),
-      kindroid_id: 'fake-' + id,
+      agent: { id: 'fake-' + id },
       discord_bot_id: String(900 + index),
       role: index === 0 ? 'host' : index === 2 ? 'narrator' : 'participant',
       proactive: {
@@ -62,7 +62,7 @@ export async function simulate(
   const stamp = () =>
     ((clock.now() - origin) / 1000).toFixed(1).padStart(5) + 's';
   const apis: Record<string, Transports> = {};
-  for (const id of Object.keys(c.kins)) {
+  for (const id of Object.keys(c.agents)) {
     const kin = new FakeKin(),
       discord = new FakeDiscord(clock);
     kin.onSend = async (batch) => {
@@ -114,7 +114,7 @@ export async function simulate(
         prior = queue;
       }
     }
-    for (const id of Object.keys(c.kins)) {
+    for (const id of Object.keys(c.agents)) {
       const counts = store.counts(id),
         cycle = store.cycle(id);
       write(

@@ -17,7 +17,7 @@ const {
 } = require('./helpers/octagon.cjs');
 
 function addGuest(c) {
-  c.kins.guest = config(2).kins.guest;
+  c.agents.guest = config(2).agents.guest;
   c.response.queue.initial_order.push('guest');
 }
 
@@ -72,7 +72,7 @@ test('initial Kin boundaries are established with the first eligible message and
   f.store.observe(message('98', 'elsewhere', { channelId: '801' }));
   assert.equal(f.store.kin('host').start_message_id, null);
   f.store.observe(message('100'));
-  for (const kin of Object.keys(f.c.kins))
+  for (const kin of Object.keys(f.c.agents))
     assert.equal(f.store.kin(kin).start_message_id, '100');
   finish(f, 'host', 'done.');
   f.reopen();
@@ -169,8 +169,8 @@ test('staged old messages do not activate or push back a newly added narrator', 
   f.store.observe(message('100'));
   f.store.observe(message('200'));
   addGuest(f.c);
-  f.c.kins.guest.role = 'narrator';
-  f.c.kins.guest.proactive.enabled = true;
+  f.c.agents.guest.role = 'narrator';
+  f.c.agents.guest.proactive.enabled = true;
   f.reopen();
   const narrator = f.store.cycle('guest');
   f.store.completeRecovery('200');
@@ -295,16 +295,16 @@ test('removing or reassigning existing identities is rejected without damaging p
       c.room.discord_channel_id = '801';
     },
     (c) => {
-      c.kins.host.kindroid_id = 'replacement';
+      c.agents.host.agent.id = 'replacement';
     },
     (c) => {
-      c.kins.host.discord_bot_id = '999';
+      c.agents.host.discord_bot_id = '999';
     },
     (c) => {
-      c.kins.host.account = 'other';
+      c.agents.host.account = 'other';
     },
     (c) => {
-      delete c.kins.host;
+      delete c.agents.host;
       addGuest(c);
       c.response.queue.initial_order = ['guest'];
     },

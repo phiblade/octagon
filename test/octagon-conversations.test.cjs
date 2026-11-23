@@ -25,7 +25,7 @@ function fixture(t, count = 1) {
     conversations = new Map(),
     sessions = [];
   let sequence = 1000;
-  for (const [id, k] of Object.entries(c.kins)) {
+  for (const [id, k] of Object.entries(c.agents)) {
     k.channels = ['800', '801'];
     k.dm_users = ['200'];
     k.discord_bot_token_env = id.toUpperCase() + '_TOKEN';
@@ -143,12 +143,12 @@ function fixture(t, count = 1) {
 
 test('allowlists validate IDs and duplicates, and empty DMs remain disabled', () => {
   const c = config(1);
-  c.kins.host.dm_users = ['200', '200'];
+  c.agents.host.dm_users = ['200', '200'];
   assert.throws(() => validateConfig(c), /duplicate/);
-  c.kins.host.dm_users = ['@person'];
+  c.agents.host.dm_users = ['@person'];
   assert.throws(() => validateConfig(c), /numeric/);
-  c.kins.host.dm_users = [];
-  assert.deepEqual(validateConfig(c).kins.host.dm_users, []);
+  c.agents.host.dm_users = [];
+  assert.deepEqual(validateConfig(c).agents.host.dm_users, []);
 });
 
 test('each room and DM receives a separate source-labelled batch and replies return to their source', async (t) => {
@@ -193,7 +193,7 @@ test('each room and DM receives a separate source-labelled batch and replies ret
 
 test('unauthorized DM authors and channels are ignored; narrator DMs respond without public activation or quiet follow-ups', async (t) => {
   const f = fixture(t);
-  f.c.kins.host.role = 'narrator';
+  f.c.agents.host.role = 'narrator';
   f.c.response.queue.initial_order = [];
   f.send = async () => new Response('next.');
   const bridge = f.create();
@@ -310,8 +310,8 @@ test('account request limits are shared across room and DM stores', async (t) =>
 
 test('room membership and separate DM users are enforced independently', async (t) => {
   const f = fixture(t, 2);
-  f.c.kins.host.channels = ['800'];
-  f.c.kins.host.dm_users = ['200', '201'];
+  f.c.agents.host.channels = ['800'];
+  f.c.agents.host.dm_users = ['200', '201'];
   const bridge = f.create();
   await bridge.start();
   f.ingest('host', '801', 'wrong reader');
@@ -412,7 +412,7 @@ test('removing a registered conversation fails closed rather than abandoning its
   const first = f.create();
   await first.start();
   await first.stop();
-  f.c.kins.host.dm_users = [];
+  f.c.agents.host.dm_users = [];
   const second = f.create();
   await assert.rejects(second.start(), /removal requires explicit migration/);
   assert.equal(f.calls.length, 0);
@@ -420,14 +420,14 @@ test('removing a registered conversation fails closed rather than abandoning its
 
 test('DM-only configuration can later add its first public room without resetting DM state', async (t) => {
   const f = fixture(t);
-  f.c.kins.host.channels = [];
+  f.c.agents.host.channels = [];
   const first = f.create();
   await first.start();
   f.ingest('host', '900200', 'private before joining room');
   await f.advance(2000);
   assert.equal(f.calls.length, 1);
   await first.stop();
-  f.c.kins.host.channels = ['800'];
+  f.c.agents.host.channels = ['800'];
   const second = f.create();
   await second.start();
   f.ingest('host', '800', 'new room');

@@ -4,7 +4,7 @@ import { Clock } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import { connectOctagonDiscord, createDiscordClient } from './discord';
-import { OctagonKindroid } from './kindroid';
+import { createAgentBinding } from './provider';
 import { Log, OctagonRoom } from './runtime';
 import { RoomStore } from './store';
 
@@ -30,7 +30,7 @@ export function createConversationBridge(
 ) {
   const config = validateConfig(input),
     credentials = resolveCredentials(config, env);
-  const ids = Object.keys(config.kins);
+  const ids = Object.keys(config.agents);
   const clients =
     options.clients ??
     Object.fromEntries(ids.map((id) => [id, createDiscordClient()]));
@@ -51,7 +51,7 @@ export function createConversationBridge(
   });
   void closed.catch(() => {});
   const primary = config.room.discord_channel_id;
-  const channels = (id: string) => config.kins[id].channels ?? [primary];
+  const channels = (id: string) => config.agents[id].channels ?? [primary];
   const publicIds = [...new Set(ids.flatMap(channels))];
   const members = (channel: string) =>
     ids.filter((id) => channels(id).includes(channel));
@@ -62,9 +62,9 @@ export function createConversationBridge(
   ): OctagonConfig => {
     const result = structuredClone(config);
     result.room.discord_channel_id = channel;
-    result.kins = Object.fromEntries(
+    result.agents = Object.fromEntries(
       selected.map((id) => {
-        const kin = structuredClone(config.kins[id]);
+        const kin = structuredClone(config.agents[id]);
         if (dm) {
           kin.role = 'participant';
           kin.proactive.enabled = false;
@@ -110,7 +110,8 @@ export function createConversationBridge(
   const canGenerate = (kin: string, own: RoomStore) => {
     if (
       scopes.some((scope) => {
-        if (scope.store === own || !scope.store.config.kins[kin]) return false;
+        if (scope.store === own || !scope.store.config.agents[kin])
+          return false;
         const batch = scope.store.active(kin);
         return (
           batch &&
@@ -129,7 +130,7 @@ export function createConversationBridge(
     const due = scopes
       .filter((scope) => {
         if (
-          !scope.store.config.kins[kin] ||
+          !scope.store.config.agents[kin] ||
           !scope.discord.available(kin) ||
           scope.store.room().recovering
         )
@@ -176,14 +177,14 @@ export function createConversationBridge(
           selected.map((id) => [
             id,
             {
-              kin: new OctagonKindroid(
+              ...createAgentBinding(
                 store,
                 id,
-                credentials[id].kindroidApiKey,
+                credentials[id].providerApiKey,
                 {
                   fetch: options.fetch,
                   now: () => clock.now(),
-                  timeoutMs: config.runtime.kindroid_timeout_ms,
+                  timeoutMs: config.runtime.provider_timeout_ms,
                   signal: abort.signal,
                 },
                 root,
@@ -191,10 +192,6 @@ export function createConversationBridge(
               discord: discord.posting[id],
               available: () => running && discord.available(id),
               canGenerate: () => canGenerate(id, store),
-              reserve: (account: string, history: boolean) =>
-                root.reserve(account, history),
-              cooldown: (account: string, at: number) =>
-                root.cooldown(account, at),
             },
           ]),
         ),
@@ -228,7 +225,7 @@ export function createConversationBridge(
         !running &&
         !stopped &&
         !message.inGuild() &&
-        config.kins[id].dm_users?.includes(message.author.id)
+        config.agents[id].dm_users?.includes(message.author.id)
       )
         buffered.push({ client, message });
     };
@@ -238,7 +235,7 @@ export function createConversationBridge(
         !running &&
         !stopped &&
         !args[1].inGuild() &&
-        config.kins[id].dm_users?.length
+        config.agents[id].dm_users?.length
       )
         bufferedEdits.push({ client, args });
     };
@@ -247,7 +244,7 @@ export function createConversationBridge(
         !running &&
         !stopped &&
         !message.inGuild() &&
-        config.kins[id].dm_users?.length
+        config.agents[id].dm_users?.length
       )
         bufferedDeletes.push({ client, message });
     };
@@ -325,7 +322,7 @@ export function createConversationBridge(
               );
               if (stopped) return;
               for (const id of ids)
-                for (const userId of config.kins[id].dm_users ?? []) {
+                for (const userId of config.agents[id].dm_users ?? []) {
                   let channel;
                   try {
                     channel = await clients[id].users.createDM(userId);
@@ -353,7 +350,10 @@ export function createConversationBridge(
               if (stopped) return;
               running = true;
               scopes.forEach((s) => s.room.start());
-              log('ready', { kins: ids.length, conversations: scopes.length });
+              log('ready', {
+                agents: ids.length,
+                conversations: scopes.length,
+              });
             })(),
             deadline,
           ]);

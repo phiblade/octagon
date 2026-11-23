@@ -1,12 +1,20 @@
 # Octagon: multi-Kin room design
 
-Status: real-adapter wiring ready for local testing, October 22, 2026. The core, SQLite state, response cycles, per-Kin boundaries, real Discord/Kindroid adapters, and local runner are implemented under `src/octagon/`. `npm start` runs Octagon; the inherited connector remains `npm run start:native`. Automated checks use mocked networks. Live verification, deployment, and migration from the inherited single-Kin database remain pending.
+Status: real-adapter wiring ready for local testing, November 23, 2026. The core, SQLite state, response cycles, per-agent boundaries, Discord hub, Kindroid and OpenAI provider adapters, and local runner are implemented under `src/octagon/`. `npm start` runs Octagon; the inherited connector remains `npm run start:native`. Automated checks use mocked networks. Live verification, deployment, and migration from the inherited single-Kin database remain pending.
 
 ## Purpose
 
 Octagon supports a shared fantasy environment inhabited by several Kins and humans. Syzygy is the initial host: a bartender/matriarch who starts conversations and observes the room's development. A narrator has a separate purpose: periodically offering fictional events. Narrators are proactive-only: they do not join reactive conversation or receive settlement/reflection turns. Both roles use the same proactive mechanism; only the host is enabled in the sample configuration. Neither role coordinates other Kins in software or automatically changes a personality.
 
 The original [single-Kin connector](https://github.com/phiblade/kindroid-discord-native) remains a separate product. Its deployment, database, and character instructions are outside this implementation.
+
+## Agent-provider boundary
+
+The scheduler depends on `AgentTransport`, not on Kindroid HTTP. Provider-typed account configuration and `createAgentBinding` select the concrete adapter for each roster alias. Kindroid remains the compatibility default and retains history-based recovery and its persisted account reservation policy. OpenAI uses the Responses API with a model target, optional instructions, and an optional existing conversation ID. A mixed roster can run both providers behind the same Discord ingestion and publication path.
+
+The provider boundary deliberately includes `send` and `reconcile`. An adapter must not resend merely because it cannot find evidence of success. Kindroid can positively correlate the immutable payload with native history. OpenAI cannot discover a response when the POST acknowledgement is lost before a response ID arrives, so that exchange eventually blocks for operator review. This preserves Octagon's at-most-once safety property.
+
+OpenAI calls without `agent.conversation_id` are stateless between provider calls; the current Octagon batch is still complete and source-labelled, but earlier delivered batches are not replayed. Supplying an existing OpenAI conversation ID lets the provider retain continuity. Custom GPTs created in ChatGPT are outside this adapter because they are not API model targets.
 
 ## Independent response cycles
 
@@ -32,7 +40,7 @@ Public rotation happens on the first confirmed Discord chunk, once per native re
 
 ## Shared history and durable delivery
 
-SQLite stores each source message with versions, per-Kin starting boundaries in `kins`, receipts and fragment offsets, cycle revisions, queue order, exact prepared payloads, native replies, Discord chunks/nonces, and account reservations. Messages predating a Kin's joining boundary have no receipt for that Kin. WAL with full synchronization protects committed state; transactions never span network calls. Writes are synchronous and brief, so they do occupy Node's event loop while executing.
+SQLite stores each source message with versions, per-agent starting boundaries in the legacy-named `kins` table, receipts and fragment offsets, cycle revisions, queue order, exact prepared payloads, provider replies, Discord chunks/nonces, and account reservations. Messages predating an agent's joining boundary have no receipt for that agent. WAL with full synchronization protects committed state; transactions never span network calls. Writes are synchronous and brief, so they do occupy Node's event loop while executing.
 
 Messages are deduplicated before activating cycles or pushing proactive deadlines. Edits update unattempted queued versions independently per Kin, without redelivery to Kins that already received them. Prepared payloads remain immutable. Live deletions omit unattempted queued messages; attempted fragments and prepared exchanges retain their recovery snapshots. Offline deletion reconciliation remains future work.
 
@@ -54,7 +62,7 @@ Already-staged events survive restart. Their activity is applied once after reco
 
 Send intent is committed before calling either API. Unknown outcomes reconcile against remote history/receipts; absence is never permission to resend. Definitive rejection can retry the same payload. Reconciliation eventually blocks that Kin if evidence remains insufficient. A database-transition failure stops the affected worker and surfaces through `settled()`; the live runner shuts down the process on that fatal event. Raw provider errors are not logged because they may contain private data.
 
-Account limits are shared by account alias: 10 requests per 30 seconds, plus 600 history lookups per 24 hours, following the inherited adapter's policy. Reservations and provider cooldowns persist. Waiting for quota does not spend an opportunity or freeze an outdated new batch. The HTTP adapter uses the core reservation for its first request and reserves every subsequent history page separately. Per-batch history cursors and matched user-message IDs survive restart. Exhausting the daily history quota delays reconciliation without blocking ordinary sends; provider cooldowns still apply across the account.
+Kindroid limits are shared by account alias: 10 requests per 30 seconds, plus 600 history lookups per 24 hours, following the inherited adapter's policy. OpenAI does not use those Kindroid reservation limits; both providers persist explicit cooldowns by account alias. Waiting for quota does not spend an opportunity or freeze an outdated new batch. The Kindroid HTTP adapter uses the core reservation for its first request and reserves every subsequent history page separately. Per-batch history cursors and matched user-message IDs survive restart. Exhausting the daily history quota delays Kindroid reconciliation without blocking ordinary sends.
 
 ## Live connection ownership
 

@@ -156,7 +156,7 @@ test('native acknowledgement loss reconciles after restart without regenerating 
 });
 test('uncertain quiet generation is reconciled by immutable batch ID even with no message members', async (t) => {
   const c = config(1);
-  c.kins.host.proactive.enabled = true;
+  c.agents.host.proactive.enabled = true;
   const s = scenario(t, c);
   s.apis.host.kin.onSend = async (b) => {
     s.apis.host.kin.history.set(b.id, { text: 'next.' });
@@ -276,7 +276,7 @@ test('shared account reservations and cooldowns delay calls without consuming op
 });
 test('only enabled host initiates; quiet periods coalesce after long downtime; ordinary responses preserve pushback', async (t) => {
   const c = config();
-  c.kins.host.proactive.enabled = true;
+  c.agents.host.proactive.enabled = true;
   const s = scenario(t, c);
   s.room.start();
   await s.room.settled();
@@ -292,8 +292,8 @@ test('only enabled host initiates; quiet periods coalesce after long downtime; o
 });
 test('proactive/reactive collision coalesces after debounce and does not create two requests', async (t) => {
   const c = config(1);
-  c.kins.host.proactive.enabled = true;
-  c.kins.host.proactive.event_pushback_seconds = 0;
+  c.agents.host.proactive.enabled = true;
+  c.agents.host.proactive.event_pushback_seconds = 0;
   const s = scenario(t, c);
   s.room.start();
   await s.room.settled();
@@ -524,8 +524,8 @@ test('incoming activity during narrator generation does not create another respo
 });
 test('narrator-only room needs no priority queue and next creates no quiet follow-up', async (t) => {
   const c = narratorConfig();
-  delete c.kins.host;
-  delete c.kins.guest;
+  delete c.agents.host;
+  delete c.agents.guest;
   c.response.queue.initial_order = [];
   const s = scenario(t, c);
   s.apis.narrator.kin.onSend = async () => ({ text: 'next.' });

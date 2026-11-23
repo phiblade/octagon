@@ -4,8 +4,8 @@ Status: real adapters are wired and exercised with mocked Discord/HTTP responses
 
 ## Prepare a local trial
 
-1. Copy `octagon.example.yaml` to the ignored `octagon.yaml`. Replace the sample channel/bot IDs and native Kin ID. Use one Kin initially and set its `proactive.enabled` to `false` for the first conversational test.
-2. Add the referenced API key and bot token to `.env`, following `.env.example`. Do not overwrite an existing credential file. Kins sharing an account must share an account alias; a duplicate key under different aliases is rejected to protect account-wide rate limiting.
+1. Copy `octagon.example.yaml` to the ignored `octagon.yaml`. Replace the sample channel/bot IDs and agent target. Use one agent initially and set its `proactive.enabled` to `false` for the first conversational test. For OpenAI use an API model ID, not a ChatGPT custom GPT name; add an existing `conv_...` ID when provider-side continuity is required.
+2. Add the referenced provider API key and bot token to `.env`, following `.env.example`. Do not overwrite an existing credential file. Agents sharing a provider credential must share an account alias; a duplicate key under different aliases is rejected to protect account-wide policy.
 3. Enable Message Content Intent in the Discord Developer Portal. Each bot needs access to the configured guild channel/thread, history access, and permission to post. The first alias in YAML is the shared gateway/history reader. There is no automatic reader failover.
 4. Give the Kin the [Octagon instructions](octagon-kin-instructions.md). The previous `none.`/`more.` controls are public text in Octagon. Stop any other connector using this Kin/bot before starting the trial.
 5. Run `npm run check:octagon`. This checks YAML and credential references only; it does not create the database or contact providers. Then run `npm start` when ready to make real calls and posts.
@@ -16,7 +16,7 @@ Use a new Octagon database for the trial. The inherited single-Kin database is r
 
 ## Check the behavior
 
-- Send one ordinary message in the room, without mentioning the bot. Confirm the initial delay, one Kindroid delivery, and the response/control outcome. Unlisted DMs and rooms should do nothing. For enabled chats, follow the [multi-chat checks](octagon-conversations.md).
+- Send one ordinary message in the room, without mentioning the bot. Confirm the initial delay, one provider delivery, and the response/control outcome. Unlisted DMs and rooms should do nothing. For enabled chats, follow the [multi-chat checks](octagon-conversations.md).
 - Send several trailing messages. They should restart the initial countdown and arrive together. Verify `next.` with no pending messages produces settlement/reflection opportunities, then stops at zero. `done.` ends the cycle; other valid text posts publicly.
 - Stop with Ctrl-C and restart. The first delivery should not repeat; a message sent while the bridge was stopped should arrive through backfill. Completed history may be fetched again but is deduplicated.
 - Add a second Kin with its own bot token/IDs and an entry in `response.queue.initial_order`. New aliases append to the saved queue and start after locally stored history. Finish catch-up with the existing roster before adding one if the bridge has been offline for a long time. Confirm each Kin speaks through the correct bot and sees the other's public replies once.
@@ -26,7 +26,7 @@ In rooms, narrators are proactive-only, even when mentioned; allowlisted DMs are
 
 ## Logs
 
-Logs identify the Kin and operation without printing credentials or conversation text. Key events include `discord_ready`, `backfill`, `ingested`, `edited`, `deleted`, `kindroid_send`, `kindroid_reconcile`, `kindroid_confirmed`, and `discord_confirmed`.
+Logs identify the roster alias, provider, and operation without printing credentials or conversation text. Key events include `discord_ready`, `backfill`, `ingested`, `edited`, `deleted`, `agent_send`, `agent_reconcile`, `agent_confirmed`, and `discord_confirmed`.
 
 Ingestion reports shared `cached` messages and summed `pending_deliveries` across Kins. A send reports the Kin's `pending` count, message fragments in that batch, payload characters, and remaining timed opportunities. During catch-up, a new Kin's boundary/receipts are finalized oldest-first at completion, so pending counts can increase when the recovery gate opens.
 
@@ -36,7 +36,7 @@ Ingestion reports shared `cached` messages and summed `pending_deliveries` acros
 
 Ctrl-C/SIGTERM abort native HTTP requests, cancel future response/proactive timers, destroy Discord clients, wait for current handlers, and close SQLite. The default shutdown grace period is 30 seconds. Forced termination can leave an operation marked in flight; restart converts it to uncertain and reconciles it. Native request and Discord readiness timeouts are configurable under `runtime`.
 
-Kindroid reconciliation matches the exact saved batch payload and its immediately following reply from the expected Kin. Scan cursors persist per batch; every history page consumes the shared account quota. The daily history allowance does not block ordinary sends. Discord recovery requires a saved receipt or an exact nonce/author/content match; it never resends because a history search found nothing. Discord's nonce enforcement is time-limited, so a missing receipt can require operator review.
+Kindroid reconciliation matches the exact saved batch payload and its immediately following reply from the expected Kin. Scan cursors persist per batch; every history page consumes the shared account quota. The daily history allowance does not block ordinary sends. OpenAI cannot recover a response whose POST acknowledgement was lost before its response ID arrived; Octagon never resends that uncertain turn automatically. Discord recovery requires a saved receipt or an exact nonce/author/content match; it never resends because a history search found nothing. Discord's nonce enforcement is time-limited, so a missing receipt can require operator review.
 
 For a blocked exchange, stop the bridge and preserve the database before making decisions. A read-only inspection of the current JSON-backed schema can list unfinished operations without displaying their contents:
 

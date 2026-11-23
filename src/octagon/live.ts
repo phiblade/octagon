@@ -3,7 +3,7 @@ import { Clock } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import { connectOctagonDiscord } from './discord';
-import { OctagonKindroid } from './kindroid';
+import { createAgentBinding } from './provider';
 import { Log, OctagonRoom } from './runtime';
 import { RoomStore } from './store';
 
@@ -22,7 +22,7 @@ export function createLiveOctagon(
 ) {
   const config = validateConfig(input),
     credentials = resolveCredentials(config, env);
-  const ids = Object.keys(config.kins);
+  const ids = Object.keys(config.agents);
   if (options.clients && ids.some((id) => !options.clients![id]))
     throw new Error('Missing Discord client');
   const clock = options.clock ?? systemClock,
@@ -63,17 +63,12 @@ export function createLiveOctagon(
         ids.map((id) => [
           id,
           {
-            kin: new OctagonKindroid(
-              store,
-              id,
-              credentials[id].kindroidApiKey,
-              {
-                fetch: options.fetch,
-                now: () => clock.now(),
-                timeoutMs: config.runtime.kindroid_timeout_ms,
-                signal: abort.signal,
-              },
-            ),
+            ...createAgentBinding(store, id, credentials[id].providerApiKey, {
+              fetch: options.fetch,
+              now: () => clock.now(),
+              timeoutMs: config.runtime.provider_timeout_ms,
+              signal: abort.signal,
+            }),
             discord: discord.posting[id],
             available: () => discord.available(id),
           },
@@ -136,7 +131,7 @@ export function createLiveOctagon(
             abort.signal.removeEventListener('abort', listener);
         });
         try {
-          log('starting', { kins: ids.length, reader: ids[0] });
+          log('starting', { agents: ids.length, reader: ids[0] });
           await Promise.race([
             (async () => {
               await Promise.all(
@@ -158,7 +153,7 @@ export function createLiveOctagon(
           ]);
           if (stopping) return;
           room.start();
-          log('ready', { kins: ids.length });
+          log('ready', { agents: ids.length });
         } catch (error) {
           if (stopping && !failed) {
             await stopping;

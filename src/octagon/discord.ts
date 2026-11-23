@@ -33,7 +33,7 @@ export async function checkDiscordRoom(
   id: string,
   client: Client,
 ) {
-  if (client.user?.id !== store.config.kins[id].discord_bot_id)
+  if (client.user?.id !== store.config.agents[id].discord_bot_id)
     throw new PermanentFailure(
       'Discord bot identity does not match the roster',
     );
@@ -84,7 +84,7 @@ export function connectOctagonDiscord(
     sharedClients?: boolean;
   } = {},
 ) {
-  const ids = Object.keys(store.config.kins),
+  const ids = Object.keys(store.config.agents),
     reader = ids[0];
   const clients =
     options.clients ??
@@ -326,7 +326,7 @@ export function connectOctagonDiscord(
         {
           config: () => ({
             channelId: store.config.room.discord_channel_id,
-            botId: store.config.kins[id].discord_bot_id,
+            botId: store.config.agents[id].discord_bot_id,
             dmUserId: store.conversation?.userId,
           }),
           ingest: (_id, message) => {

@@ -73,19 +73,25 @@ export interface BatchMember {
   end: number;
 }
 
-export interface NativeReply {
+export interface AgentReply {
   text: string;
   nativeId?: string;
 }
+
+/** @deprecated Use AgentReply in provider-neutral code. */
+export type NativeReply = AgentReply;
 
 // A missing history match is deliberately NOT evidence that sending is safe.
 export type Reconciliation<T> =
   { status: 'found'; result: T } | { status: 'unknown' };
 
-export interface KinTransport {
-  send(kinId: string, batch: Batch): Promise<NativeReply>;
-  reconcile(kinId: string, batch: Batch): Promise<Reconciliation<NativeReply>>;
+export interface AgentTransport {
+  send(agentId: string, batch: Batch): Promise<AgentReply>;
+  reconcile(agentId: string, batch: Batch): Promise<Reconciliation<AgentReply>>;
 }
+
+/** @deprecated Use AgentTransport in provider-neutral code. */
+export type KinTransport = AgentTransport;
 
 export interface DiscordTransport {
   post(channelId: string, chunk: Chunk): Promise<{ messageId: string }>;

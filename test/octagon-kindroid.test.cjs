@@ -26,7 +26,7 @@ const page = (messages, hasMore = false) =>
 
 function wire(f, fetch, options = {}) {
   const apis = transports(f.c, f.clock);
-  for (const [id, k] of Object.entries(f.c.kins))
+  for (const [id, k] of Object.entries(f.c.agents))
     apis[id].kin = new OctagonKindroid(f.store, id, 'kn-' + k.account, {
       now: () => f.clock.now(),
       fetch,
@@ -80,7 +80,7 @@ test('real send routing uses each Kin ID and reserves one shared-account slot pe
 test('different accounts have independent credentials and request budgets; cross-Kin batches are refused', async (t) => {
   const c = config(2);
   c.accounts.other = { api_key_env: 'OTHER_KEY' };
-  c.kins.guest.account = 'other';
+  c.agents.guest.account = 'other';
   const f = fixture(t, c),
     seen = [];
   const apis = wire(f, async (_url, init) => {
@@ -270,7 +270,7 @@ test('daily history exhaustion during pagination leaves normal sends on the same
 test('provider 429 cooldown is shared by account and excludes unrelated accounts', async (t) => {
   const c = config(3);
   c.accounts.other = { api_key_env: 'OTHER_KEY' };
-  c.kins.visitor.account = 'other';
+  c.agents.visitor.account = 'other';
   const f = fixture(t, c),
     calls = [],
     logs = [];
