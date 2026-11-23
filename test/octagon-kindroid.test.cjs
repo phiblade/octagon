@@ -27,7 +27,7 @@ const page = (messages, hasMore = false) =>
 function wire(f, fetch, options = {}) {
   const apis = transports(f.c, f.clock);
   for (const [id, k] of Object.entries(f.c.agents))
-    apis[id].kin = new OctagonKindroid(f.store, id, 'kn-' + k.account, {
+    apis[id].agent = new OctagonKindroid(f.store, id, 'kn-' + k.account, {
       now: () => f.clock.now(),
       fetch,
       ...options,
@@ -48,7 +48,7 @@ function uncertain(f) {
   return op;
 }
 
-test('real send routing uses each Kin ID and reserves one shared-account slot per HTTP request', async (t) => {
+test('real send routing uses each agent ID and reserves one shared-account slot per HTTP request', async (t) => {
   const f = fixture(t, config(2)),
     requests = [];
   const apis = wire(f, async (url, init) => {
@@ -77,7 +77,7 @@ test('real send routing uses each Kin ID and reserves one shared-account slot pe
   }
 });
 
-test('different accounts have independent credentials and request budgets; cross-Kin batches are refused', async (t) => {
+test('different accounts have independent credentials and request budgets; cross-agent batches are refused', async (t) => {
   const c = config(2);
   c.accounts.other = { api_key_env: 'OTHER_KEY' };
   c.agents.guest.account = 'other';
@@ -102,7 +102,7 @@ test('different accounts have independent credentials and request budgets; cross
     assert.ok(f.store.reserve('primary', false));
     assert.equal(f.store.reserve('other', false), null);
     await assert.rejects(
-      apis.host.kin.send('guest', { bridge_id: 'guest' }),
+      apis.host.agent.send('guest', { bridge_id: 'guest' }),
       /identity/,
     );
     assert.equal(seen.length, 2);

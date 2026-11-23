@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { parseConfig, validateConfig } from './config';
 import { RoomStore } from './store';
 import { OctagonRoom, Transports } from './runtime';
-import { FakeClock, FakeDiscord, FakeKin } from '../native/fakes';
+import { FakeClock, FakeDiscord, FakeAgent } from '../native/fakes';
 
 /** Disposable SQLite and fake APIs only. Never resolves credentials or loads .env. */
 export async function simulate(
@@ -13,9 +13,9 @@ export async function simulate(
   const c = parseConfig(
     readFileSync(join(__dirname, '../../octagon.example.yaml'), 'utf8'),
   );
-  const template = structuredClone(c.agents.syzygy);
+  const template = structuredClone(c.agents.host);
   c.agents = {};
-  for (const [index, id] of ['syzygy', 'mara', 'narrator'].entries())
+  for (const [index, id] of ['host', 'mara', 'narrator'].entries())
     c.agents[id] = {
       ...structuredClone(template),
       agent: { id: 'fake-' + id },
@@ -27,7 +27,7 @@ export async function simulate(
         event_pushback_seconds: 2,
       },
     };
-  c.response.queue.initial_order = ['syzygy', 'mara'];
+  c.response.queue.initial_order = ['host', 'mara'];
   for (const [index, phase] of (
     ['initial', 'settlement', 'reflection'] as const
   ).entries())
@@ -49,7 +49,7 @@ export async function simulate(
     () => 0.5,
   );
   const scripts: Record<string, string[]> = {
-    syzygy: [
+    host: [
       'next.',
       'The hearth is warm. Come in out of the rain.',
       'Who has a story for a quiet evening?',
@@ -63,9 +63,9 @@ export async function simulate(
     ((clock.now() - origin) / 1000).toFixed(1).padStart(5) + 's';
   const apis: Record<string, Transports> = {};
   for (const id of Object.keys(c.agents)) {
-    const kin = new FakeKin(),
+    const agent = new FakeAgent(),
       discord = new FakeDiscord(clock);
-    kin.onSend = async (batch) => {
+    agent.onSend = async (batch) => {
       const reply = scripts[id].shift() ?? 'done.';
       const op = store.exchange(batch.id);
       write(
@@ -84,7 +84,7 @@ export async function simulate(
       write(`${stamp()} public ${id}: ${chunk.content}`);
       return result;
     };
-    apis[id] = { kin, discord };
+    apis[id] = { agent, discord };
   }
   const room = new OctagonRoom(store, apis, clock);
   write(

@@ -162,7 +162,7 @@ test('rooms, DMs and the shared ledger occupy one physical database', async (t) 
   assert.equal(existsSync(f.c.database_path + '.chats'), false);
   const db = new DatabaseSync(f.c.database_path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 3);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 4);
     const scopes = db
       .prepare("SELECT id FROM meta WHERE id LIKE '%|room' ORDER BY id")
       .all()
@@ -245,7 +245,7 @@ test('unauthorized DM authors and channels are ignored; narrator DMs respond wit
   );
 });
 
-test('a Kin never generates concurrently across chats, while another Kin can', async (t) => {
+test('an agent never generates concurrently across chats, while another agent can', async (t) => {
   const f = fixture(t, 2),
     held = gate();
   let active = 0,
@@ -275,7 +275,7 @@ test('a Kin never generates concurrently across chats, while another Kin can', a
   assert.equal(f.calls.filter((c) => c.ai_id === 'host').length, 2);
 });
 
-test('uncertain DM survives restart, blocks other chat generation for that Kin, and recovers to the DM only', async (t) => {
+test('uncertain DM survives restart, blocks other chat generation for that agent, and recovers to the DM only', async (t) => {
   const f = fixture(t);
   let payload;
   f.send = async (body) => {

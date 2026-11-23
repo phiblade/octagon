@@ -45,9 +45,6 @@ export interface AgentConfig {
   };
 }
 
-/** @deprecated Use AgentConfig. */
-export type KinConfig = AgentConfig;
-
 export interface OctagonConfig {
   dm_delay_seconds?: number;
   version: 1;
@@ -182,7 +179,6 @@ export function validateConfig(value: unknown): OctagonConfig {
     'accounts',
     'response',
     'agents',
-    'kins',
     'presentation',
     'delivery',
     'runtime',
@@ -190,8 +186,6 @@ export function validateConfig(value: unknown): OctagonConfig {
   ]);
   if (root.version !== 1)
     throw new Error('Unsupported Octagon configuration version');
-  if (root.agents !== undefined && root.kins !== undefined)
-    throw new Error('Configure agents, not both agents and legacy kins');
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
       alias(key);
@@ -218,12 +212,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     }),
   );
   const agents: Record<string, AgentConfig> = Object.fromEntries(
-    Object.entries(
-      object(
-        root.agents ?? root.kins,
-        root.kins === undefined ? 'agents' : 'kins',
-      ),
-    ).map(([key, value]) => {
+    Object.entries(object(root.agents, 'agents')).map(([key, value]) => {
       alias(key);
       const row = object(value, 'agent registration', [
         'role',

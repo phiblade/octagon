@@ -14,7 +14,7 @@ import {
   IncomingMessage,
 } from './types';
 
-/** The native and multi-Kin stores expose the same small posting boundary. */
+/** The native and multi-agent stores expose the same small posting boundary. */
 export interface DiscordPostingStore {
   config(id: string): { channelId: string; botId: string; dmUserId?: string };
   ingest(id: string, message: IncomingMessage): unknown;

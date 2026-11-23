@@ -10,35 +10,34 @@ const { responseDelay, proactivePeriod } = require('../dist/octagon/timing');
 const yaml = readFileSync('octagon.example.yaml', 'utf8');
 test('YAML roster validates without reading secrets; credentials resolve separately', () => {
   const config = parseConfig(yaml);
-  assert.equal(config.agents.syzygy.role, 'host');
+  assert.equal(config.agents.host.role, 'host');
   assert.equal('room' in config, false);
-  assert.deepEqual(config.agents.syzygy.channels, ['800']);
+  assert.deepEqual(config.agents.host.channels, ['800']);
   assert.equal(config.accounts.primary.provider, 'kindroid');
-  assert.equal(config.agents.syzygy.agent.id, 'your_syzygy_kin_id');
-  assert.deepEqual(config.response.queue.initial_order, ['syzygy']);
+  assert.equal(config.agents.host.agent.id, 'your_kindroid_agent_id');
+  assert.deepEqual(config.response.queue.initial_order, ['host']);
   assert.throws(() => resolveCredentials(config, {}), /Missing credential/);
   assert.equal(
     resolveCredentials(config, {
       KINDROID_API_KEY: 'fake',
-      SYZYGY_DISCORD_BOT_TOKEN: 'fake-bot',
-    }).syzygy.discordBotToken,
+      HOST_DISCORD_BOT_TOKEN: 'fake-bot',
+    }).host.discordBotToken,
     'fake-bot',
   );
 });
 
 test('legacy Kindroid targets normalize into provider-neutral agent targets', () => {
   const legacy = yaml
-    .replace('\nagents:\n', '\nkins:\n')
     .replace('    provider: kindroid\n', '')
     .replace(
-      '    agent:\n      id: your_syzygy_kin_id',
-      '    kindroid_id: your_syzygy_kin_id',
+      '    agent:\n      id: your_kindroid_agent_id',
+      '    kindroid_id: your_kindroid_agent_id',
     )
     .replace('provider_timeout_ms', 'kindroid_timeout_ms');
   const parsed = parseConfig(legacy);
   assert.equal(parsed.accounts.primary.provider, 'kindroid');
-  assert.deepEqual(parsed.agents.syzygy.agent, {
-    id: 'your_syzygy_kin_id',
+  assert.deepEqual(parsed.agents.host.agent, {
+    id: 'your_kindroid_agent_id',
   });
   assert.equal(parsed.runtime.provider_timeout_ms, 180000);
 });
@@ -50,7 +49,7 @@ test('OpenAI accounts accept repeatable models, instructions and distinct conver
     api_key_env: 'OPENAI_API_KEY',
     base_url: 'https://api.openai.example/v1',
   };
-  const template = structuredClone(c.agents.syzygy);
+  const template = structuredClone(c.agents.host);
   template.account = 'openai';
   template.agent = {
     id: 'gpt-5.1',
@@ -79,7 +78,7 @@ test('OpenAI accounts accept repeatable models, instructions and distinct conver
 test('roles accept only exact scalar strings, never arrays or other YAML values', () => {
   for (const role of ['host', 'narrator', 'participant']) {
     const parsed = parseConfig(yaml.replace('role: host', 'role: ' + role));
-    assert.equal(parsed.agents.syzygy.role, role);
+    assert.equal(parsed.agents.host.role, role);
   }
   for (const value of [
     '[host]',
@@ -113,16 +112,16 @@ test('reject duplicate YAML keys, unknown settings, invalid ranges and unsafe id
     (e) => !e.message.includes('do-not-print'),
   );
   for (const mutate of [
-    (c) => (c.agents.syzygy.channels = [123]),
-    (c) => (c.agents.syzygy.account = 'missing'),
-    (c) => (c.agents.syzygy.role = 'orchestrator'),
-    (c) => (c.agents.syzygy.proactive.period_seconds = [10, 1]),
-    (c) => (c.agents.syzygy.proactive.period_seconds = [0, 0]),
-    (c) => (c.agents.syzygy.proactive.enabled = 'yes'),
+    (c) => (c.agents.host.channels = [123]),
+    (c) => (c.agents.host.account = 'missing'),
+    (c) => (c.agents.host.role = 'orchestrator'),
+    (c) => (c.agents.host.proactive.period_seconds = [10, 1]),
+    (c) => (c.agents.host.proactive.period_seconds = [0, 0]),
+    (c) => (c.agents.host.proactive.enabled = 'yes'),
     (c) => (c.response.curves.initial.shape = 0),
     (c) => (c.response.curves.initial.fuzz_seconds = -1),
     (c) => (c.response.queue.initial_order = []),
-    (c) => (c.agents.other = structuredClone(c.agents.syzygy)),
+    (c) => (c.agents.other = structuredClone(c.agents.host)),
   ]) {
     const c = parseConfig(yaml);
     mutate(c);
@@ -130,14 +129,9 @@ test('reject duplicate YAML keys, unknown settings, invalid ranges and unsafe id
   }
 });
 
-test('agents is canonical and cannot be combined with legacy kins', () => {
+test('agents is the canonical roster', () => {
   const parsed = parseConfig(yaml);
-  assert.ok(parsed.agents.syzygy);
-  assert.equal(parsed.kins, undefined);
-  assert.throws(
-    () => parseConfig(yaml + '\nkins:\n  legacy:\n    role: host\n'),
-    /not both agents and legacy kins/,
-  );
+  assert.ok(parsed.agents.host);
 });
 test('independent fuzzy curves: endpoints, large rooms, singleton, clamp and deterministic samples', () => {
   const c = {
@@ -177,7 +171,7 @@ test('independent fuzzy curves: endpoints, large rooms, singleton, clamp and det
   );
 });
 
-test('narrators are excluded from queue seeds, including older all-Kin seeds', () => {
+test('narrators are excluded from queue seeds, including older all-agent seeds', () => {
   const { narratorConfig } = require('./helpers/octagon.cjs');
   const c = narratorConfig();
   assert.deepEqual(validateConfig(c).response.queue.initial_order, [

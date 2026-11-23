@@ -29,7 +29,7 @@ interface Message extends IncomingMessage {
 }
 
 interface Receipt {
-  kin: string;
+  agent: string;
   message: string;
   version: number;
   offset: number;
@@ -37,9 +37,9 @@ interface Receipt {
   delivered: boolean;
 }
 
-export interface KinState {
+export interface AgentState {
   id: string;
-  /** Inclusive first message; fixed once the Kin observes eligible new context. */
+  /** Inclusive first message; fixed once the agent observes eligible new context. */
   start_message_id: string | null;
   /** Exclusive stored-history cutoff captured when joining the room. */
   start_after_message_id: string | null;
@@ -86,7 +86,7 @@ interface Room {
 
 type Table =
   | 'meta'
-  | 'kins'
+  | 'agents'
   | 'messages'
   | 'receipts'
   | 'cycles'
@@ -192,7 +192,7 @@ export class RoomStore {
       const version = (
         this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       ).user_version;
-      if (application && version !== 3)
+      if (application && version !== 4)
         throw new Error(
           'Legacy Octagon databases require explicit migration to the shared conversation schema',
         );
@@ -218,7 +218,7 @@ export class RoomStore {
       this.tx(() => {
         this.db.exec(`
         CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS kins (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS cycles (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -228,7 +228,7 @@ export class RoomStore {
         CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
-        CREATE INDEX IF NOT EXISTS receipt_kin ON receipts(substr(id,1,instr(id,'|')-1),json_extract(data,'$.kin'));
+        CREATE INDEX IF NOT EXISTS receipt_agent ON receipts(substr(id,1,instr(id,'|')-1),json_extract(data,'$.agent'));
         CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(substr(id,1,instr(id,'|')-1),json_extract(data,'$.bridge_id'))
           WHERE json_extract(data,'$.complete')=0;
       `);
@@ -292,7 +292,7 @@ export class RoomStore {
         }
         for (const [id, k] of Object.entries(config.agents)) {
           if (!known.has(id)) {
-            this.put('kins', id, {
+            this.put('agents', id, {
               id,
               start_message_id: null,
               start_after_message_id: joiningAfter,
@@ -309,7 +309,7 @@ export class RoomStore {
                 : null,
             });
           } else {
-            this.kin(id); // Missing persisted state must not reset a boundary.
+            this.agent(id); // Missing persisted state must not reset a boundary.
             const c = this.cycle(id);
             const proactiveOnly = k.role === 'narrator';
             if (Boolean(c.proactiveOnly) !== proactiveOnly) {
@@ -336,7 +336,7 @@ export class RoomStore {
               this.put(table, op.id, op);
             }
         this.db.exec(
-          'PRAGMA application_id=1329812551; PRAGMA user_version=3;',
+          'PRAGMA application_id=1329812551; PRAGMA user_version=4;',
         );
       });
     } catch (error) {
@@ -420,9 +420,9 @@ export class RoomStore {
     });
   }
 
-  kin(id: string): KinState {
-    const value = this.get<KinState>('kins', id);
-    if (!value) throw new Error('Missing Kin state');
+  agent(id: string): AgentState {
+    const value = this.get<AgentState>('agents', id);
+    if (!value) throw new Error('Missing agent state');
     return value;
   }
 
@@ -437,9 +437,9 @@ export class RoomStore {
     return latest;
   }
 
-  cycle(kin: string): Cycle {
-    const value = this.get<Cycle>('cycles', kin);
-    if (!value) throw new Error('Unknown Kin');
+  cycle(agent: string): Cycle {
+    const value = this.get<Cycle>('cycles', agent);
+    if (!value) throw new Error('Unknown agent');
     return value;
   }
 
@@ -454,11 +454,11 @@ export class RoomStore {
       .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
-  private delay(kin: string, stage: number): number {
+  private delay(agent: string, stage: number): number {
     const q = this.queue();
     return responseDelay(
       this.config.response.curves[phases[stage]],
-      q.indexOf(kin) + 1,
+      q.indexOf(agent) + 1,
       q.length,
       this.random,
     );
@@ -493,8 +493,8 @@ export class RoomStore {
     });
   }
 
-  private receiptId(kin: string, message: string): string {
-    return kin + ':' + message;
+  private receiptId(agent: string, message: string): string {
+    return agent + ':' + message;
   }
 
   private eligible(event: IncomingMessage): boolean {
@@ -569,8 +569,8 @@ export class RoomStore {
         speaker: event.speaker,
       };
       this.put('messages', event.id, existing);
-      for (const kin of Object.keys(this.config.agents)) {
-        const key = this.receiptId(kin, event.id),
+      for (const agent of Object.keys(this.config.agents)) {
+        const key = this.receiptId(agent, event.id),
           r = this.get<Receipt>('receipts', key);
         if (r && !r.attempted && !r.delivered) {
           r.version = existing.version;
@@ -606,10 +606,10 @@ export class RoomStore {
   }
 
   private ensureReceipts(message: Message, recovering: boolean): void {
-    for (const kin of Object.keys(this.config.agents)) {
-      const key = this.receiptId(kin, message.id);
+    for (const agent of Object.keys(this.config.agents)) {
+      const key = this.receiptId(agent, message.id);
       if (this.get<Receipt>('receipts', key)) continue;
-      const state = this.kin(kin);
+      const state = this.agent(agent);
       if (state.start_message_id !== null) {
         if (BigInt(message.id) < BigInt(state.start_message_id)) continue;
       } else {
@@ -622,26 +622,26 @@ export class RoomStore {
         )
           continue;
         state.start_message_id = message.id;
-        this.put('kins', kin, state);
+        this.put('agents', agent, state);
       }
       this.put('receipts', key, {
-        kin,
+        agent,
         message: message.id,
         version: message.version,
-        offset: kin === message.knownTo ? message.content.length : 0,
-        attempted: kin === message.knownTo,
-        delivered: kin === message.knownTo,
+        offset: agent === message.knownTo ? message.content.length : 0,
+        attempted: agent === message.knownTo,
+        delivered: agent === message.knownTo,
       });
     }
   }
 
   private activate(message: Message): void {
     if (message.activated) return;
-    for (const [kin, k] of Object.entries(this.config.agents)) {
-      if (!this.get<Receipt>('receipts', this.receiptId(kin, message.id)))
+    for (const [agent, k] of Object.entries(this.config.agents)) {
+      if (!this.get<Receipt>('receipts', this.receiptId(agent, message.id)))
         continue;
-      const c = this.cycle(kin);
-      if (k.role !== 'narrator' && message.knownTo !== kin) {
+      const c = this.cycle(agent);
+      if (k.role !== 'narrator' && message.knownTo !== agent) {
         if (message.authorId === k.discord_bot_id)
           message.authorActivation = {
             revision: c.revision + 1,
@@ -649,7 +649,7 @@ export class RoomStore {
           };
         c.revision++;
         c.stage = 0;
-        c.due = message.activityAt + this.delay(kin, 0);
+        c.due = message.activityAt + this.delay(agent, 0);
       }
       if (c.proactiveDue !== null) {
         const pushed =
@@ -658,7 +658,7 @@ export class RoomStore {
         c.pushbacks += k.proactive.event_pushback_seconds * 1000;
         c.proactiveDue = pushed;
       }
-      this.put('cycles', kin, c);
+      this.put('cycles', agent, c);
     }
     message.activated = true;
     this.put('messages', message.id, message);
@@ -696,15 +696,15 @@ export class RoomStore {
     });
   }
 
-  pending(kin: string): StoredMessage[] {
+  pending(agent: string): StoredMessage[] {
     const result: StoredMessage[] = [];
     for (const r of this.all<Receipt>('receipts')) {
-      if (r.kin !== kin || r.delivered) continue;
+      if (r.agent !== agent || r.delivered) continue;
       const m = this.get<Message>('messages', r.message)!;
       if (m.deleted && !r.attempted) continue;
       const v = m.versions[String(r.version)];
       result.push({
-        bridge_id: kin,
+        bridge_id: agent,
         id: m.id,
         author_id: m.authorId,
         speaker: v.speaker,
@@ -719,16 +719,16 @@ export class RoomStore {
     return result.sort(byId);
   }
 
-  counts(kin: string): { cached: number; pending: number } {
+  counts(agent: string): { cached: number; pending: number } {
     return {
       cached: this.all<Message>('messages').length,
-      pending: this.pending(kin).length,
+      pending: this.pending(agent).length,
     };
   }
 
-  active(kin: string): Exchange | undefined {
+  active(agent: string): Exchange | undefined {
     return this.all<Exchange>('batches').find(
-      (b) => b.bridge_id === kin && !b.complete,
+      (b) => b.bridge_id === agent && !b.complete,
     );
   }
 
@@ -776,35 +776,35 @@ export class RoomStore {
       .sort((a, b) => a.position - b.position)[0];
   }
 
-  nextDue(kin: string): number | null {
-    const active = this.active(kin);
+  nextDue(agent: string): number | null {
+    const active = this.active(agent);
     if (active) {
       const op =
         active.state === 'confirmed' ? this.nextChunk(active.id) : active;
       return !op || op.state === 'blocked' ? null : op.retry_at;
     }
     if (this.room().recovering) return null;
-    const c = this.cycle(kin);
+    const c = this.cycle(agent);
     // A proactive deadline cannot bypass a reactive debounce.
     return c.due ?? c.proactiveDue;
   }
 
-  prepare(kin: string): Exchange | undefined {
-    const active = this.active(kin);
+  prepare(agent: string): Exchange | undefined {
+    const active = this.active(agent);
     if (active) return active;
     if (this.room().recovering) return;
-    const due = this.nextDue(kin);
+    const due = this.nextDue(agent);
     if (due === null || due > this.now()) return;
     return this.tx(() => {
-      const c = this.cycle(kin);
+      const c = this.cycle(agent);
       if (c.due === null) {
         c.revision++;
-        c.stage = this.config.agents[kin].role === 'narrator' ? 2 : 0;
+        c.stage = this.config.agents[agent].role === 'narrator' ? 2 : 0;
         c.due = this.now();
-        this.put('cycles', kin, c);
+        this.put('cycles', agent, c);
       }
       const id = randomUUID(),
-        pending = this.pending(kin),
+        pending = this.pending(agent),
         remaining = this.conversation ? 0 : 2 - c.stage;
       if (this.conversation) {
         if (!pending.length)
@@ -820,7 +820,7 @@ export class RoomStore {
         );
         const op: Exchange = {
           id,
-          bridge_id: kin,
+          bridge_id: agent,
           payload: assembled.payload,
           members: assembled.members,
           state: 'prepared',
@@ -869,7 +869,7 @@ export class RoomStore {
           };
       const op: Exchange = {
         id,
-        bridge_id: kin,
+        bridge_id: agent,
         payload:
           assembled.payload.replace(id + '\n', id + '\n' + source) + suffix,
         members: assembled.members,
@@ -1072,13 +1072,13 @@ export class RoomStore {
     this.put('batches', op.id, op);
   }
 
-  private acknowledgeOwnMessage(messageId: string, kin: string): void {
+  private acknowledgeOwnMessage(messageId: string, agent: string): void {
     const message = this.get<Message>('messages', messageId);
-    if (!message || message.knownTo === kin) return;
-    if (message.authorId !== this.config.agents[kin].discord_bot_id)
+    if (!message || message.knownTo === agent) return;
+    if (message.authorId !== this.config.agents[agent].discord_bot_id)
       throw new Error('Discord receipt belongs to a different author');
-    message.knownTo = kin;
-    const key = this.receiptId(kin, messageId),
+    message.knownTo = agent;
+    const key = this.receiptId(agent, messageId),
       receipt = this.get<Receipt>('receipts', key);
     if (receipt) {
       receipt.delivered = true;
@@ -1086,12 +1086,12 @@ export class RoomStore {
       receipt.offset = message.versions[String(receipt.version)].content.length;
       this.put('receipts', key, receipt);
     }
-    const c = this.cycle(kin);
+    const c = this.cycle(agent);
     // An echo without a nonce may precede HTTP acknowledgement. Undo only
     // that echo's activation; never overwrite a later human/peer activation.
     if (message.authorActivation?.revision === c.revision) {
       Object.assign(c, message.authorActivation.previous);
-      this.put('cycles', kin, c);
+      this.put('cycles', agent, c);
     }
     this.put('messages', messageId, message);
   }
@@ -1205,7 +1205,7 @@ export class RoomStore {
         this.put('tombstones', m.id, true);
         this.remove('messages', m.id);
         for (const r of receipts)
-          this.remove('receipts', this.receiptId(r.kin, m.id));
+          this.remove('receipts', this.receiptId(r.agent, m.id));
         removed++;
       }
       return removed;

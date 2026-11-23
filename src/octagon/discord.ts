@@ -178,7 +178,7 @@ export function connectOctagonDiscord(
           fatal();
           return;
         }
-        log('discord_backfill_retry', { kin: reader });
+        log('discord_backfill_retry', { agent: reader });
         retry(reader);
       });
   };
@@ -210,7 +210,7 @@ export function connectOctagonDiscord(
               'topic' in channel ? channel.topic : undefined,
             );
           ready.add(id);
-          log('discord_ready', { kin: id });
+          log('discord_ready', { agent: id });
           if (id === reader || !initialized) recover();
           wake();
         });
@@ -221,7 +221,7 @@ export function connectOctagonDiscord(
           fatal();
           return;
         }
-        log('discord_ready_retry', { kin: id });
+        log('discord_ready_retry', { agent: id });
         retry(id);
       });
   };
@@ -245,7 +245,7 @@ export function connectOctagonDiscord(
     });
     for (const event of [Events.Error, Events.ShardError] as const)
       on(client, event, () => {
-        if (!stopped) log('discord_connection_error', { kin: id });
+        if (!stopped) log('discord_connection_error', { agent: id });
       });
   }
   const client = clients[reader];
@@ -293,7 +293,7 @@ export function connectOctagonDiscord(
             guard(() => intake.delete(message.channelId, [message.id]));
             finish();
           } else {
-            log('discord_edit_retry', { kin: reader });
+            log('discord_edit_retry', { agent: reader });
             const cancel = clock.schedule(
               store.config.delivery.retry_max_ms,
               () => {

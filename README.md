@@ -14,16 +14,16 @@ test -f octagon.yaml || cp octagon.example.yaml octagon.yaml
 test -f .env || cp .env.example .env
 ```
 
-Edit `octagon.yaml` with each agent's allowed numeric Discord channel and DM-user IDs, provider target, Discord bot user ID, and credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-Kin `.env` needs the variable names referenced by the YAML, such as `SYZYGY_DISCORD_BOT_TOKEN`.
+Edit `octagon.yaml` with each agent's allowed numeric Discord channel and DM-user IDs, provider target, Discord bot user ID, and credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-agent `.env` needs the variable names referenced by the YAML, such as `HOST_DISCORD_BOT_TOKEN`.
 
-Each agent needs its own Discord bot token. Agents using the same provider credential share one account alias and API key. A Kindroid target uses its Kin ID; an OpenAI target uses a model name such as `gpt-5.1`, optional instructions, and optionally an existing `conv_...` conversation ID for provider-side continuity. OpenAI API models are supported; custom GPTs created in the ChatGPT product are not API-addressable. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each agent's `channels` and `dm_users` whitelists to enable rooms and private conversations; unlisted conversations are ignored.
+Each agent needs its own Discord bot token. Agents using the same provider credential share one account alias and API key. A Kindroid target uses its agent ID; an OpenAI target uses a model name such as `gpt-5.1`, optional instructions, and optionally an existing `conv_...` conversation ID for provider-side continuity. OpenAI API models are supported; custom GPTs created in the ChatGPT product are not API-addressable. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each agent's `channels` and `dm_users` whitelists to enable rooms and private conversations; unlisted conversations are ignored.
 
 ```sh
 npm run check:octagon
 npm start
 ```
 
-The check command validates YAML and credential references without opening SQLite or making network calls; it does not verify credentials with providers. `npm start` logs in all bots, validates identities/permissions, completes room catch-up, and enables delivery. Before starting, give each participating Kin the [Octagon instructions](docs/octagon-kin-instructions.md) and stop any other bridge using those same Kins or bots. Start the local trial with one Kin and proactive generation disabled, then add a second after checking the basic flow.
+The check command validates YAML and credential references without opening SQLite or making network calls; it does not verify credentials with providers. `npm start` logs in all bots, validates identities/permissions, completes room catch-up, and enables delivery. Before starting, give each participating agent the [Octagon instructions](docs/octagon-agent-instructions.md) and stop any other bridge using those same agents or bots. Start the local trial with one agent and proactive generation disabled, then add a second after checking the basic flow.
 
 `OCTAGON_CONFIG` selects another YAML file; `OCTAGON_ENV_FILE` selects another dotenv file. Database paths are relative to the YAML file. Defaults are `octagon.yaml`, `.env`, and `data/octagon.sqlite`. Local configuration, credentials, databases, and journals are ignored by Git.
 
@@ -32,9 +32,9 @@ Use **Ctrl-C** to stop. Provider requests are aborted and unfinished work remain
 ## Behavior
 
 - The first new room message establishes a fresh database's history boundary. Restart fetches available messages since its saved catch-up cursor before new native requests.
-- Each Kin has an independent delivery boundary. A new roster alias starts after stored room history; existing Kins retain pending progress. Finish catch-up before adding a Kin if it should join at the current room end after an outage.
-- The first configured Kin's bot reads the shared room. Every Kin posts through its own bot. A reader disconnect pauses new generations until catch-up; other bot disconnects pause only their own Kin.
-- Response phases use three configurable fuzzy logarithmic curves. New messages reset participating Kins' initial countdowns. `next.` catches up or waits for a remaining opportunity; `done.` and public speech end that cycle. New activity can begin another.
+- Each agent has an independent delivery boundary. A new roster alias starts after stored room history; existing agents retain pending progress. Finish catch-up before adding an agent if it should join at the current room end after an outage.
+- The first configured agent's bot reads the shared room. Every agent posts through its own bot. A reader disconnect pauses new generations until catch-up; other bot disconnects pause only their own agent.
+- Response phases use three configurable fuzzy logarithmic curves. New messages reset participating agents' initial countdowns. `next.` catches up or waits for a remaining opportunity; `done.` and public speech end that cycle. New activity can begin another.
 - Proactive timers accept fixed or random ranges in seconds and are pushed back by public activity. Only the host is enabled in the example. Narrators never join reactive room conversation, but can answer allowlisted DMs.
 - Text and readable embed text are supported. Images, attachments, and reactions are deferred. Edits affect unattempted context; live deletions omit unattempted messages. Offline deletions are not reconciled.
 
@@ -69,7 +69,7 @@ Tests and simulation need no credentials. `npm run format` applies ESLint fixes 
 - [Configuration](docs/octagon-configuration.md)
 - [Design](docs/octagon-design.md)
 - [Implementation checkpoints](docs/octagon-implementation-plan.md)
-- [Character instructions](docs/octagon-kin-instructions.md)
+- [Character instructions](docs/octagon-agent-instructions.md)
 - [API findings](docs/api-findings.md)
 
-The inherited single-Kin connector remains available as `npm run start:native`, using `.env.native.example` and the [original protocol/setup](docs/native-bridge.md). Octagon does not automatically migrate that database or change existing Kin personalities.
+The inherited single-agent connector remains available as `npm run start:native`, using `.env.native.example` and the [original protocol/setup](docs/native-bridge.md). Octagon does not automatically migrate that database or change existing agent personalities.

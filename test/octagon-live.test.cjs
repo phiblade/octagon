@@ -272,7 +272,7 @@ test('stopping the complete runner aborts an in-flight native request and preser
   reopened.close();
 });
 
-test('fatal local transition stops the complete runner instead of leaving a silently stalled Kin', async (t) => {
+test('fatal local transition stops the complete runner instead of leaving a silently stalled agent', async (t) => {
   const f = fixture(t, 1),
     session = f.create();
   await session.start();

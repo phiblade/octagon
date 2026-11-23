@@ -22,9 +22,9 @@ export function createAgentBinding(
   },
   rateStore: Pick<RoomStore, 'reserve' | 'cooldown' | 'cooldownUntil'> = store,
 ): AgentBinding {
-  const kin = store.config.agents[id];
-  if (!kin) throw new Error('Unknown agent');
-  const account = store.config.accounts[kin.account];
+  const agent = store.config.agents[id];
+  if (!agent) throw new Error('Unknown agent');
+  const account = store.config.accounts[agent.account];
   if (account.provider === 'kindroid')
     return {
       provider: 'kindroid',

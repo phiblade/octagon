@@ -1,7 +1,7 @@
 {
   "name": "octagon",
   "version": "1.0.1",
-  "description": "Multi-Kin Discord room bridge with durable delivery and independent response cycles",
+  "description": "Multi-agent Discord bridge with durable delivery and independent response cycles",
   "main": "dist/octagon/main.js",
   "scripts": {
     "start": "npm run build && node dist/octagon/main.js",
