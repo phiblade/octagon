@@ -3,8 +3,9 @@ import {
   Chunk,
   Clock,
   DiscordTransport,
+  AgentReply,
+  AgentTransport,
   KinTransport,
-  NativeReply,
   Reconciliation,
 } from './types';
 
@@ -40,18 +41,19 @@ export class FakeClock implements Clock {
   }
 }
 
-export class FakeKin implements KinTransport {
+/** Provider-neutral fake used by Octagon tests and simulations. */
+export class FakeAgent implements AgentTransport {
   readonly calls: Batch[] = [];
   readonly checks: string[] = [];
-  readonly history = new Map<string, NativeReply>();
+  readonly history = new Map<string, AgentReply>();
   active = 0;
   maxActive = 0;
-  onSend: (batch: Batch) => Promise<NativeReply> = async () => ({
+  onSend: (batch: Batch) => Promise<AgentReply> = async () => ({
     text: 'none.',
   });
-  onReconcile?: (batch: Batch) => Promise<Reconciliation<NativeReply>>;
+  onReconcile?: (batch: Batch) => Promise<Reconciliation<AgentReply>>;
 
-  async send(_kinId: string, batch: Batch): Promise<NativeReply> {
+  async send(_agentId: string, batch: Batch): Promise<AgentReply> {
     this.calls.push({ ...batch });
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
@@ -65,15 +67,18 @@ export class FakeKin implements KinTransport {
   }
 
   async reconcile(
-    _kinId: string,
+    _agentId: string,
     batch: Batch,
-  ): Promise<Reconciliation<NativeReply>> {
+  ): Promise<Reconciliation<AgentReply>> {
     this.checks.push(batch.id);
     if (this.onReconcile) return this.onReconcile(batch);
     const result = this.history.get(batch.id);
     return result ? { status: 'found', result } : { status: 'unknown' };
   }
 }
+
+/** Kindroid-native compatibility name. */
+export class FakeKin extends FakeAgent implements KinTransport {}
 
 export class FakeDiscord implements DiscordTransport {
   readonly calls: Chunk[] = [];

@@ -43,7 +43,7 @@ test('fresh intake waits for a new room message and ignores DMs, other rooms and
   }
 });
 
-test('new Kin boundary is chosen oldest-first across descending pages and overlapping live events', async (t) => {
+test('new agent boundary is chosen oldest-first across descending pages and overlapping live events', async (t) => {
   const c = config(1),
     f = fixture(t, c);
   f.store.observe(message('100'));
@@ -64,10 +64,10 @@ test('new Kin boundary is chosen oldest-first across descending pages and overla
   try {
     const recovery = intake.ready();
     intake.create(message('300', 'live during catch-up'));
-    assert.equal(f.store.kin('guest').start_message_id, null);
+    assert.equal(f.store.agent('guest').start_message_id, null);
     pause.resolve();
     await recovery;
-    assert.equal(f.store.kin('guest').start_message_id, '150');
+    assert.equal(f.store.agent('guest').start_message_id, '150');
     assert.deepEqual(
       f.store.pending('guest').map((m) => m.id),
       ['150', '180', '240', '250', '300'],
@@ -94,7 +94,7 @@ test('failed history page remains durable and gated; restart finishes a newcomer
   await assert.rejects(first.ready(), /network/);
   await first.stop();
   f.reopen();
-  assert.equal(f.store.kin('guest').start_message_id, null);
+  assert.equal(f.store.agent('guest').start_message_id, null);
   assert.equal(f.store.room().recovering, true);
   const second = new OctagonIngestion(f.store, {
     async fetch(before) {
@@ -105,7 +105,7 @@ test('failed history page remains durable and gated; restart finishes a newcomer
   });
   try {
     await second.ready();
-    assert.equal(f.store.kin('guest').start_message_id, '180');
+    assert.equal(f.store.agent('guest').start_message_id, '180');
     assert.deepEqual(
       f.store.pending('guest').map((m) => m.id),
       ['180', '240', '250'],
@@ -261,7 +261,7 @@ for (const problem of ['identity', 'permissions'])
     }
   });
 
-test('posting-bot disconnect pauses only its Kin; reader reconnect gates shared catch-up', async (t) => {
+test('posting-bot disconnect pauses only its agent; reader reconnect gates shared catch-up', async (t) => {
   const f = fixture(t, config(2)),
     bots = clients(f.c),
     apis = transports(f.c, f.clock);
@@ -281,13 +281,13 @@ test('posting-bot disconnect pauses only its Kin; reader reconnect gates shared 
     await room.settled();
     f.clock.advance(5000);
     await room.settled();
-    assert.equal(apis.host.kin.calls.length, 1);
-    assert.equal(apis.guest.kin.calls.length, 0);
+    assert.equal(apis.host.agent.calls.length, 1);
+    assert.equal(apis.guest.agent.calls.length, 0);
     bots.guest.online = true;
     bots.guest.emit(Events.ShardResume);
     await tick();
     await room.settled();
-    assert.equal(apis.guest.kin.calls.length, 1);
+    assert.equal(apis.guest.agent.calls.length, 1);
     bots.host.online = false;
     bots.host.emit(Events.ShardDisconnect, { code: 1001 });
     assert.equal(f.store.room().recovering, true);

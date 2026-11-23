@@ -3,11 +3,15 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { parseConfig } = require('../../dist/octagon/config');
 const { RoomStore } = require('../../dist/octagon/store');
-const { FakeClock, FakeKin, FakeDiscord } = require('../../dist/native/fakes');
+const {
+  FakeClock,
+  FakeAgent,
+  FakeDiscord,
+} = require('../../dist/native/fakes');
 
 function config(count = 3) {
   const c = parseConfig(readFileSync('octagon.example.yaml', 'utf8'));
-  const template = structuredClone(c.agents.syzygy);
+  const template = structuredClone(c.agents.host);
   c.agents = {};
   const names = ['host', 'guest', 'visitor'].slice(0, count);
   for (const [i, id] of names.entries())
@@ -69,14 +73,14 @@ const message = (id = '100', content = 'Hello', extra = {}) => ({
   ...extra,
 });
 
-function ready(f, kin = 'host') {
-  const due = f.store.nextDue(kin);
+function ready(f, agent = 'host') {
+  const due = f.store.nextDue(agent);
   if (due > f.clock.now()) f.clock.advance(due - f.clock.now());
-  return f.store.prepare(kin);
+  return f.store.prepare(agent);
 }
 
-function finish(f, kin, reply) {
-  const b = ready(f, kin);
+function finish(f, agent, reply) {
+  const b = ready(f, agent);
   f.store.begin('batches', b.id);
   f.store.confirmNative(b.id, { text: reply });
   return b;
@@ -86,9 +90,9 @@ function transports(c, clock) {
   let sequence = 100000n;
   return Object.fromEntries(
     Object.keys(c.agents).map((id) => {
-      const kin = new FakeKin(),
+      const agent = new FakeAgent(),
         discord = new FakeDiscord(clock);
-      kin.onSend = async () => ({ text: 'done.' });
+      agent.onSend = async () => ({ text: 'done.' });
       discord.onPost = async (chunk) => {
         const post = {
           messageId: String(sequence++),
@@ -99,7 +103,7 @@ function transports(c, clock) {
         discord.posts.push(post);
         return { messageId: post.messageId };
       };
-      return [id, { kin, discord }];
+      return [id, { agent, discord }];
     }),
   );
 }

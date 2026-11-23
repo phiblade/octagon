@@ -1,6 +1,6 @@
 # Native Discord bridge design
 
-Status: inherited single-Kin design notes, originally recorded October 21, 2026. The copied baseline now implements native storage, Discord ingestion, and Kindroid delivery; some proposal language below predates that implementation. Use the [baseline runbook](milestone-3.md) for current behavior. For Octagon's separate discussion draft, see the [multi-Kin design](octagon-design.md); no multi-Kin scheduling is implemented or approved here.
+Status: inherited single-Kin design notes, originally recorded October 21, 2026. The copied baseline now implements native storage, Discord ingestion, and Kindroid delivery; some proposal language below predates that implementation. Use the [baseline runbook](milestone-3.md) for current behavior. For Octagon's separate discussion draft, see the [multi-agent design](octagon-design.md); no multi-agent scheduling is implemented or approved here.
 
 The bridge connects one Discord bot and its home channel to one dedicated Kindroid conversation. It saves incoming messages durably, delivers pending messages in order, and lets the kin decide when to speak. The user manages exclusive use of the kin and its personality configuration.
 

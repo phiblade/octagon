@@ -48,7 +48,7 @@ class DiscordClient extends EventEmitter {
       discordMessage(
         String(100000n + BigInt(id) * 1000n + BigInt(this.posts.length)),
         {
-          author: { id, username: 'Kin' },
+          author: { id, username: 'agent' },
           member: null,
           content: options.content,
           nonce: options.nonce,

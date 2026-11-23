@@ -45,28 +45,28 @@ function scenario(t, c = config(), fault) {
   };
 }
 
-test('separate Kins overlap, each Kin stays serialized, and a late result cannot dismiss newer messages', async (t) => {
+test('separate agents overlap, each agent stays serialized, and a late result cannot dismiss newer messages', async (t) => {
   const s = scenario(t);
   let release;
-  s.apis.host.kin.onSend = () => new Promise((r) => (release = r));
+  s.apis.host.agent.onSend = () => new Promise((r) => (release = r));
   s.room.ingest(message());
   await s.room.settled();
   s.f.clock.advance(5000);
   await flush();
-  assert.equal(s.apis.host.kin.active, 1);
-  assert.equal(s.apis.guest.kin.calls.length, 1);
-  assert.equal(s.apis.visitor.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.active, 1);
+  assert.equal(s.apis.guest.agent.calls.length, 1);
+  assert.equal(s.apis.visitor.agent.calls.length, 1);
   s.room.ingest(message('101', 'while host thinks', { timestamp: 5000 }));
   await flush();
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  s.apis.host.kin.onSend = async () => ({ text: 'done.' });
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  s.apis.host.agent.onSend = async () => ({ text: 'done.' });
   release({ text: 'done.' });
   await s.room.settled();
   assert.equal(s.f.store.counts('host').pending, 1);
   await s.advance(5000);
-  assert.equal(s.apis.host.kin.calls.length, 2);
-  assert.equal(s.apis.host.kin.maxActive, 1);
-  assert.match(s.apis.host.kin.calls[1].payload, /while host thinks/);
+  assert.equal(s.apis.host.agent.calls.length, 2);
+  assert.equal(s.apis.host.agent.maxActive, 1);
+  assert.match(s.apis.host.agent.calls[1].payload, /while host thinks/);
 });
 test('every new event restarts debounce, duplicate and edit do not; live timestamps use receipt time', async (t) => {
   const s = scenario(t, config(1));
@@ -79,78 +79,78 @@ test('every new event restarts debounce, duplicate and edit do not; live timesta
   s.room.ingest(message('101', 'edited', { version: 1000, timestamp: 0 }));
   await s.room.settled();
   await s.advance(4999);
-  assert.equal(s.apis.host.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 0);
   await s.advance(1);
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  assert.match(s.apis.host.kin.calls[0].payload, /edited/);
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  assert.match(s.apis.host.agent.calls[0].payload, /edited/);
 });
 test('next with no messages waits for settlement and reflection, then goes dormant', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({ text: 'next.' });
+  s.apis.host.agent.onSend = async () => ({ text: 'next.' });
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(5000);
-  assert.equal(s.apis.host.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
   await s.advance(6000);
   await s.advance(7000);
   assert.deepEqual(
-    s.apis.host.kin.calls.map((b) => b.payload.split('\n').at(-1)),
+    s.apis.host.agent.calls.map((b) => b.payload.split('\n').at(-1)),
     ['0 | 2', '0 | 1', '0 | 0'],
   );
   assert.equal(s.apis.host.discord.posts.length, 0);
   assert.equal(s.f.clock.scheduled, 0);
   await s.advance(100000);
-  assert.equal(s.apis.host.kin.calls.length, 3);
+  assert.equal(s.apis.host.agent.calls.length, 3);
 });
 test('catch-up drains backlog without spending timed opportunities; done preserves undelivered backlog', async (t) => {
   const c = config(1);
   c.delivery.max_chars = 180;
   const s = scenario(t, c);
   let count = 0;
-  s.apis.host.kin.onSend = async () => ({
+  s.apis.host.agent.onSend = async () => ({
     text: ++count < 3 ? 'next.' : 'done.',
   });
   s.room.ingest(message('100', 'abcd'.repeat(200)));
   await s.room.settled();
   await s.advance(5000);
-  assert.equal(s.apis.host.kin.calls.length, 3);
-  assert.ok(s.apis.host.kin.calls.every((b) => b.payload.endsWith(' | 2')));
+  assert.equal(s.apis.host.agent.calls.length, 3);
+  assert.ok(s.apis.host.agent.calls.every((b) => b.payload.endsWith(' | 2')));
   assert.equal(s.f.store.counts('host').pending, 1);
   await s.advance(60000);
-  assert.equal(s.apis.host.kin.calls.length, 3);
+  assert.equal(s.apis.host.agent.calls.length, 3);
   s.room.ingest(message('101', 'reactivates', { timestamp: s.f.clock.now() }));
   await s.room.settled();
   await s.advance(5000);
-  assert.equal(s.apis.host.kin.calls.length, 4);
+  assert.equal(s.apis.host.agent.calls.length, 4);
 });
-test('public reply resets peers and is delivered to them once, not echoed to its own Kin', async (t) => {
+test('public reply resets peers and is delivered to them once, not echoed to its own agent', async (t) => {
   const s = scenario(t);
-  s.apis.host.kin.onSend = async () => ({ text: 'Welcome to the bar.' });
+  s.apis.host.agent.onSend = async () => ({ text: 'Welcome to the bar.' });
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(3000);
   assert.equal(s.apis.host.discord.posts.length, 1);
-  assert.equal(s.apis.guest.kin.calls.length, 0);
+  assert.equal(s.apis.guest.agent.calls.length, 0);
   await s.advance(5000);
-  assert.match(s.apis.guest.kin.calls[0].payload, /Welcome to the bar/);
+  assert.match(s.apis.guest.agent.calls[0].payload, /Welcome to the bar/);
   assert.equal(s.f.store.counts('host').pending, 0);
-  assert.equal(s.apis.host.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
 });
 test('native acknowledgement loss reconciles after restart without regenerating or rotating twice', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async (b) => {
-    s.apis.host.kin.history.set(b.id, { text: 'done.' });
+  s.apis.host.agent.onSend = async (b) => {
+    s.apis.host.agent.history.set(b.id, { text: 'done.' });
     throw Error('accepted then disconnected');
   };
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(5000);
-  const before = s.apis.host.kin.calls[0];
+  const before = s.apis.host.agent.calls[0];
   assert.equal(s.f.store.active('host').state, 'uncertain');
   await s.restart();
   await s.advance(10);
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  assert.deepEqual(s.apis.host.kin.checks, [before.id]);
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  assert.deepEqual(s.apis.host.agent.checks, [before.id]);
   assert.equal(s.f.store.active('host'), undefined);
   assert.equal(s.f.store.counts('host').pending, 0);
 });
@@ -158,22 +158,22 @@ test('uncertain quiet generation is reconciled by immutable batch ID even with n
   const c = config(1);
   c.agents.host.proactive.enabled = true;
   const s = scenario(t, c);
-  s.apis.host.kin.onSend = async (b) => {
-    s.apis.host.kin.history.set(b.id, { text: 'next.' });
+  s.apis.host.agent.onSend = async (b) => {
+    s.apis.host.agent.history.set(b.id, { text: 'next.' });
     throw Error('lost ack');
   };
   s.room.start();
   await s.room.settled();
   await s.advance(30000);
-  assert.equal(s.apis.host.kin.calls[0].members.length, 0);
+  assert.equal(s.apis.host.agent.calls[0].members.length, 0);
   await s.restart();
   await s.advance(10);
   assert.equal(s.f.store.cycle('host').stage, 1);
-  assert.equal(s.apis.host.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
 });
 test('lost Discord acknowledgement and split posts recover without reposting, with one rotation', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({ text: 'x'.repeat(4200) });
+  s.apis.host.agent.onSend = async () => ({ text: 'x'.repeat(4200) });
   const normal = s.apis.host.discord.onPost;
   let fail = true;
   s.apis.host.discord.onPost = async (chunk) => {
@@ -201,7 +201,7 @@ test('lost Discord acknowledgement and split posts recover without reposting, wi
 });
 test('gateway echo can acknowledge publication before an HTTP timeout', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({ text: 'Hello' });
+  s.apis.host.agent.onSend = async () => ({ text: 'Hello' });
   s.apis.host.discord.onPost = async (chunk) => {
     s.room.ingest(
       message('100000', chunk.content, {
@@ -219,11 +219,11 @@ test('gateway echo can acknowledge publication before an HTTP timeout', async (t
   assert.equal(s.apis.host.discord.checks.length, 0);
   assert.equal(s.f.store.counts('host').cached, 2);
 });
-test('unknown outcome eventually blocks only its Kin; absence from history never authorizes a resend', async (t) => {
+test('unknown outcome eventually blocks only its agent; absence from history never authorizes a resend', async (t) => {
   const c = config();
   c.delivery.max_reconcile_checks = 2;
   const s = scenario(t, c);
-  s.apis.host.kin.onSend = async () => {
+  s.apis.host.agent.onSend = async () => {
     throw Error('ambiguous');
   };
   s.room.ingest(message());
@@ -232,29 +232,29 @@ test('unknown outcome eventually blocks only its Kin; absence from history never
   await s.advance(10);
   await s.advance(20);
   assert.equal(s.f.store.active('host').state, 'blocked');
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  assert.equal(s.apis.host.kin.checks.length, 2);
-  assert.equal(s.apis.guest.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  assert.equal(s.apis.host.agent.checks.length, 2);
+  assert.equal(s.apis.guest.agent.calls.length, 1);
   assert.equal(s.f.store.counts('host').pending, 1);
 });
 test('only definitive rejection retries the same payload; permanent rejection stays blocked and logs redact provider details', async (t) => {
   const s = scenario(t);
   let count = 0;
-  s.apis.host.kin.onSend = async () => {
+  s.apis.host.agent.onSend = async () => {
     if (!count++) throw new RejectedRequest('secret-token', 10);
     return { text: 'done.' };
   };
-  s.apis.guest.kin.onSend = async () => {
+  s.apis.guest.agent.onSend = async () => {
     throw new PermanentFailure('secret-token');
   };
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(5000);
   await s.advance(10);
-  assert.equal(s.apis.host.kin.calls.length, 2);
+  assert.equal(s.apis.host.agent.calls.length, 2);
   assert.equal(
-    s.apis.host.kin.calls[0].payload,
-    s.apis.host.kin.calls[1].payload,
+    s.apis.host.agent.calls[0].payload,
+    s.apis.host.agent.calls[1].payload,
   );
   assert.equal(s.f.store.active('guest').state, 'blocked');
   assert.ok(!JSON.stringify(s.logs).includes('secret-token'));
@@ -265,11 +265,11 @@ test('shared account reservations and cooldowns delay calls without consuming op
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(5000);
-  assert.equal(s.apis.host.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 0);
   assert.equal(s.f.store.cycle('host').stage, 0);
   await s.restart();
   await s.advance(25000);
-  assert.equal(s.apis.host.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
   s.f.store.cooldown('primary', 40000);
   assert.equal(s.f.store.reserve('primary', false), 40000);
   assert.equal(s.f.store.reserve('other', false), null);
@@ -281,9 +281,9 @@ test('only enabled host initiates; quiet periods coalesce after long downtime; o
   s.room.start();
   await s.room.settled();
   await s.advance(300000);
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  assert.equal(s.apis.guest.kin.calls.length, 0);
-  assert.equal(s.apis.visitor.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  assert.equal(s.apis.guest.agent.calls.length, 0);
+  assert.equal(s.apis.visitor.agent.calls.length, 0);
   assert.equal(s.f.store.cycle('host').proactiveDue, 330000);
   s.room.ingest(message('100', 'activity', { timestamp: s.f.clock.now() }));
   await s.room.settled();
@@ -301,10 +301,10 @@ test('proactive/reactive collision coalesces after debounce and does not create 
   s.room.ingest(message('100', 'event', { timestamp: 29000 }));
   await s.room.settled();
   await s.advance(1000);
-  assert.equal(s.apis.host.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 0);
   await s.advance(4000);
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  assert.equal(s.apis.host.kin.calls[0].proactive, true);
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls[0].proactive, true);
   assert.equal(s.f.store.cycle('host').proactiveDue, 64000);
 });
 test('recovery gates native sends, deduplicates replay, and releases history after all pages', async (t) => {
@@ -313,12 +313,12 @@ test('recovery gates native sends, deduplicates replay, and releases history aft
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(100000);
-  assert.equal(s.apis.host.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 0);
   await s.restart();
   s.room.ingest(message());
   s.room.completeRecovery('100');
   await s.room.settled();
-  assert.equal(s.apis.host.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
   assert.equal(s.f.store.cycle('host').revision, 1);
 });
 test('database failure after durable send intent stops locally; restart reconciles instead of resending', async (t) => {
@@ -334,17 +334,17 @@ test('database failure after durable send intent stops locally; restart reconcil
   s.f.clock.advance(5000);
   await assert.rejects(s.room.settled(), /disk fault/);
   armed = false;
-  assert.equal(s.apis.host.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 0);
   assert.equal(s.f.store.active('host').state, 'in_flight');
   const b = s.f.store.active('host');
-  s.apis.host.kin.history.set(b.id, { text: 'done.' });
+  s.apis.host.agent.history.set(b.id, { text: 'done.' });
   await s.restart();
-  assert.equal(s.apis.host.kin.calls.length, 0);
-  assert.equal(s.apis.host.kin.checks.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 0);
+  assert.equal(s.apis.host.agent.checks.length, 1);
 });
 test('exact lowercase controls: uppercase and old controls are public; mentions restricted and long replies split safely', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({
+  s.apis.host.agent.onSend = async () => ({
     text: 'none. <@200> @everyone <@999>',
   });
   s.room.ingest(message());
@@ -356,7 +356,7 @@ test('exact lowercase controls: uppercase and old controls are public; mentions 
     users: ['200'],
     replied_user: false,
   });
-  s.apis.host.kin.onSend = async () => ({ text: 'Done.' });
+  s.apis.host.agent.onSend = async () => ({ text: 'Done.' });
   s.room.ingest(message('101'));
   await s.room.settled();
   await s.advance(5000);
@@ -368,11 +368,11 @@ test('manual bot posts are incoming context; only confirmed native replies are a
   s.room.ingest(message('100', 'manual bot post', { authorId: '900' }));
   await s.room.settled();
   await s.advance(5000);
-  assert.match(s.apis.host.kin.calls[0].payload, /manual bot post/);
+  assert.match(s.apis.host.agent.calls[0].payload, /manual bot post/);
 });
 test('a gateway echo without nonce is corrected by the HTTP receipt without self activation', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({ text: 'Hello' });
+  s.apis.host.agent.onSend = async () => ({ text: 'Hello' });
   s.apis.host.discord.onPost = async (chunk) => {
     s.room.ingest(
       message('100000', chunk.content, {
@@ -388,11 +388,11 @@ test('a gateway echo without nonce is corrected by the HTTP receipt without self
   assert.equal(s.f.store.counts('host').pending, 0);
   assert.equal(s.f.store.nextDue('host'), null);
   await s.advance(10000);
-  assert.equal(s.apis.host.kin.calls.length, 1);
+  assert.equal(s.apis.host.agent.calls.length, 1);
 });
 test('late correlation of a nonce-less echo preserves later human activity', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({ text: 'Hello' });
+  s.apis.host.agent.onSend = async () => ({ text: 'Hello' });
   s.apis.host.discord.onPost = async (chunk) => {
     s.room.ingest(
       message('100000', chunk.content, {
@@ -422,20 +422,20 @@ test('rate-limited opportunities batch the latest context and respect a renewed 
   s.room.ingest(message('101', 'late context', { timestamp: s.f.clock.now() }));
   await s.room.settled();
   await s.advance(1000);
-  assert.equal(s.apis.host.kin.calls.length, 0);
+  assert.equal(s.apis.host.agent.calls.length, 0);
   await s.advance(4000);
-  assert.equal(s.apis.host.kin.calls.length, 1);
-  assert.match(s.apis.host.kin.calls[0].payload, /late context/);
+  assert.equal(s.apis.host.agent.calls.length, 1);
+  assert.match(s.apis.host.agent.calls[0].payload, /late context/);
 });
 test('control replies tolerate surrounding whitespace but not quotation marks', async (t) => {
   const s = scenario(t, config(1));
-  s.apis.host.kin.onSend = async () => ({ text: '  done.\n' });
+  s.apis.host.agent.onSend = async () => ({ text: '  done.\n' });
   s.room.ingest(message());
   await s.room.settled();
   await s.advance(5000);
   assert.equal(s.apis.host.discord.calls.length, 0);
   assert.equal(s.f.store.nextDue('host'), null);
-  s.apis.host.kin.onSend = async () => ({ text: '"done."' });
+  s.apis.host.agent.onSend = async () => ({ text: '"done."' });
   s.room.ingest(message('101'));
   await s.room.settled();
   await s.advance(5000);
@@ -454,7 +454,7 @@ test('disabled narrator caches human, bot, mention and backfill activity without
   s.room.ingest(message('102', 'manual narrator post', { authorId: '902' }));
   await s.room.settled();
   await s.advance(60000);
-  assert.equal(s.apis.narrator.kin.calls.length, 0);
+  assert.equal(s.apis.narrator.agent.calls.length, 0);
   assert.equal(s.f.store.counts('narrator').pending, 3);
   assert.equal(s.f.store.cycle('narrator').due, null);
   assert.equal(s.f.store.cycle('narrator').revision, 0);
@@ -462,7 +462,7 @@ test('disabled narrator caches human, bot, mention and backfill activity without
 });
 test('narrator proactively posts queued context, pushes its timer once per event, and activates participants', async (t) => {
   const s = scenario(t, narratorConfig());
-  s.apis.narrator.kin.onSend = async () => ({
+  s.apis.narrator.agent.onSend = async () => ({
     text: 'A bell rings from the empty tower.',
   });
   s.room.ingest(message());
@@ -471,11 +471,11 @@ test('narrator proactively posts queued context, pushes its timer once per event
   assert.equal(s.f.store.cycle('narrator').proactiveDue, 32000);
   assert.equal(s.f.store.cycle('guest').due, 5000);
   await s.advance(31999);
-  assert.equal(s.apis.narrator.kin.calls.length, 0);
+  assert.equal(s.apis.narrator.agent.calls.length, 0);
   await s.advance(1);
-  assert.equal(s.apis.narrator.kin.calls.length, 1);
-  assert.match(s.apis.narrator.kin.calls[0].payload, /Hello/);
-  assert.ok(s.apis.narrator.kin.calls[0].payload.endsWith('0 | 0'));
+  assert.equal(s.apis.narrator.agent.calls.length, 1);
+  assert.match(s.apis.narrator.agent.calls[0].payload, /Hello/);
+  assert.ok(s.apis.narrator.agent.calls[0].payload.endsWith('0 | 0'));
   assert.equal(s.apis.narrator.discord.posts.length, 1);
   assert.equal(s.f.store.counts('narrator').pending, 0);
   assert.equal(s.f.store.counts('host').pending, 1);
@@ -487,23 +487,25 @@ test('narrator next catches up in batches with zero extra turns, then waits for 
   const c = narratorConfig();
   c.delivery.max_chars = 256;
   const s = scenario(t, c);
-  s.apis.narrator.kin.onSend = async () => ({ text: 'next.' });
+  s.apis.narrator.agent.onSend = async () => ({ text: 'next.' });
   s.room.ingest(message('100', 'x'.repeat(600)));
   await s.room.settled();
   await s.advance(32000);
-  assert.ok(s.apis.narrator.kin.calls.length > 1);
-  assert.ok(s.apis.narrator.kin.calls.every((b) => b.payload.endsWith(' | 0')));
+  assert.ok(s.apis.narrator.agent.calls.length > 1);
+  assert.ok(
+    s.apis.narrator.agent.calls.every((b) => b.payload.endsWith(' | 0')),
+  );
   assert.equal(s.f.store.counts('narrator').pending, 0);
   assert.equal(s.f.store.cycle('narrator').due, null);
-  const calls = s.apis.narrator.kin.calls.length;
+  const calls = s.apis.narrator.agent.calls.length;
   await s.advance(15000);
-  assert.equal(s.apis.narrator.kin.calls.length, calls);
+  assert.equal(s.apis.narrator.agent.calls.length, calls);
   assert.deepEqual(s.f.store.queue(), ['host', 'guest']);
 });
 test('incoming activity during narrator generation does not create another response cycle', async (t) => {
   const s = scenario(t, narratorConfig());
   let release;
-  s.apis.narrator.kin.onSend = () =>
+  s.apis.narrator.agent.onSend = () =>
     new Promise((resolve) => (release = resolve));
   s.room.start();
   await s.room.settled();
@@ -520,7 +522,7 @@ test('incoming activity during narrator generation does not create another respo
   assert.equal(s.f.store.cycle('narrator').proactiveDue, 62000);
   assert.equal(s.f.store.counts('narrator').pending, 1);
   await s.advance(5000);
-  assert.equal(s.apis.narrator.kin.calls.length, 1);
+  assert.equal(s.apis.narrator.agent.calls.length, 1);
 });
 test('narrator-only room needs no priority queue and next creates no quiet follow-up', async (t) => {
   const c = narratorConfig();
@@ -528,15 +530,15 @@ test('narrator-only room needs no priority queue and next creates no quiet follo
   delete c.agents.guest;
   c.response.queue.initial_order = [];
   const s = scenario(t, c);
-  s.apis.narrator.kin.onSend = async () => ({ text: 'next.' });
+  s.apis.narrator.agent.onSend = async () => ({ text: 'next.' });
   s.room.start();
   await s.room.settled();
   await s.advance(30000);
-  assert.equal(s.apis.narrator.kin.calls.length, 1);
-  assert.ok(s.apis.narrator.kin.calls[0].payload.endsWith('0 | 0'));
+  assert.equal(s.apis.narrator.agent.calls.length, 1);
+  assert.ok(s.apis.narrator.agent.calls[0].payload.endsWith('0 | 0'));
   assert.deepEqual(s.f.store.queue(), []);
   await s.advance(29999);
-  assert.equal(s.apis.narrator.kin.calls.length, 1);
+  assert.equal(s.apis.narrator.agent.calls.length, 1);
   await s.advance(1);
-  assert.equal(s.apis.narrator.kin.calls.length, 2);
+  assert.equal(s.apis.narrator.agent.calls.length, 2);
 });

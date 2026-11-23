@@ -62,9 +62,9 @@ export class OctagonOpenAI implements AgentTransport {
     private readonly apiKey: string,
     private readonly options: OpenAIOptions = {},
   ) {
-    const kin = store.config.agents[id];
-    if (!kin) throw new Error('Unknown agent');
-    const account = store.config.accounts[kin.account];
+    const agent = store.config.agents[id];
+    if (!agent) throw new Error('Unknown agent');
+    const account = store.config.accounts[agent.account];
     if (account.provider !== 'openai')
       throw new Error('OpenAI transport requires an OpenAI provider account');
     if (!apiKey.trim()) throw new Error('OpenAI API key is required');
@@ -76,7 +76,7 @@ export class OctagonOpenAI implements AgentTransport {
       agentId !== this.store.config.agents[this.id].agent.id ||
       batch.bridge_id !== this.id
     )
-      throw new PermanentFailure('Agent identity does not match the exchange');
+      throw new PermanentFailure('agent identity does not match the exchange');
   }
 
   async send(agentId: string, batch: Batch): Promise<AgentReply> {

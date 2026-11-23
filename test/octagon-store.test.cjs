@@ -9,7 +9,7 @@ const {
   ready,
   finish,
 } = require('./helpers/octagon.cjs');
-test('one shared history, per-Kin receipts, exact controls and durable rotation', (t) => {
+test('one shared history, per-agent receipts, exact controls and durable rotation', (t) => {
   const f = fixture(t);
   f.store.observe(message());
   const a = finish(f, 'host', 'next.');
@@ -60,7 +60,7 @@ test('public receipt rotates once, acknowledges own history, activates peers; ga
   f.store.begin('chunks', chunk.id);
   const event = message('100000', chunk.content, {
     authorId: '900',
-    speaker: 'Syzygy',
+    speaker: 'Host',
     nonce: chunk.nonce,
     timestamp: f.clock.now(),
   });
@@ -111,7 +111,7 @@ test('catch-up fragments preserve stage, payload budget, Unicode and source prog
   assert.ok(count > 2);
   assert.equal(f.store.cycle('host').stage, 1);
 });
-test('edits freeze separately per Kin; deletes do not redeliver; pruning preserves lagging readers', (t) => {
+test('edits freeze separately per agent; deletes do not redeliver; pruning preserves lagging readers', (t) => {
   const f = fixture(t);
   f.store.observe(message('100', 'original'));
   const b = ready(f);

@@ -10,7 +10,7 @@ const stored = (id, content, extra = {}) => ({
   bridge_id: 'host',
   id,
   author_id: '200',
-  speaker: 'Erich',
+  speaker: 'Riley',
   content,
   timestamp: Date.parse('2026-11-23T09:30:00Z'),
   version: 0,
@@ -24,22 +24,22 @@ test('DM batches use compact indented YAML without decorative blank lines', () =
   const result = assembleDMBatch(
     'batch-1',
     '900200',
-    'Erich',
+    'Riley',
     [stored('100', 'Are you around?'), stored('101', 'One\n\nTwo')],
     4000,
   );
   assert.deepEqual(parse(result.payload), {
     batch: 'batch-1',
-    source: { type: 'dm', id: '900200', name: 'Erich' },
+    source: { type: 'dm', id: '900200', name: 'Riley' },
     messages: [
       {
         at: '2026-11-23 09:30Z',
-        from: 'Erich',
+        from: 'Riley',
         text: 'Are you around?',
       },
       {
         at: '2026-11-23 09:30Z',
-        from: 'Erich',
+        from: 'Riley',
         text: 'One\n\nTwo',
       },
     ],
@@ -54,7 +54,7 @@ test('DM batches expose only real truncation and continuation metadata', () => {
   const result = assembleDMBatch(
     'batch-2',
     '900200',
-    'Erich',
+    'Riley',
     [stored('100', 'x'.repeat(500))],
     300,
   );

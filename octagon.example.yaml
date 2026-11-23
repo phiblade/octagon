@@ -17,7 +17,7 @@ accounts:
   #   api_key_env: OPENAI_API_KEY
 response:
   queue:
-    initial_order: [syzygy]
+    initial_order: [host]
   curves:
     initial:
       base_seconds: 10
@@ -35,17 +35,17 @@ response:
       shape: 1
       fuzz_seconds: 1
 agents:
-  syzygy:
+  host:
     role: host
     # Omit channels or use [] to disable guild participation.
     channels: ['800']
     # Numeric Discord user IDs, not DM channel IDs. Empty means DMs disabled.
     dm_users: []
     agent:
-      id: your_syzygy_kin_id
+      id: your_kindroid_agent_id
     account: primary
     discord_bot_id: '900'
-    discord_bot_token_env: SYZYGY_DISCORD_BOT_TOKEN
+    discord_bot_token_env: HOST_DISCORD_BOT_TOKEN
     proactive:
       enabled: true
       period_seconds: [1800, 1800]

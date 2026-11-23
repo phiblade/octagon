@@ -4,7 +4,6 @@ import {
   IncomingMessage,
   AgentReply,
   AgentTransport,
-  KinTransport,
   PermanentFailure,
   RejectedRequest,
   RetryLater,
@@ -18,12 +17,10 @@ export interface Transports {
   reserve?: (account: string, history: boolean) => number | null;
   cooldown?: (account: string, at: number) => void;
   /** Provider-neutral live path. */
-  agent?: AgentTransport;
-  /** @deprecated Test/extension compatibility alias. */
-  kin?: KinTransport;
+  agent: AgentTransport;
   provider?: string;
   discord: DiscordTransport;
-  /** Reconnect/permission checks wake the room when this Kin can operate again. */
+  /** Reconnect/permission checks wake the room when this agent can operate again. */
   available?: () => boolean;
 }
 
@@ -32,7 +29,7 @@ export type Log = (
   detail: Record<string, string | number>,
 ) => void;
 
-/** Independent async loops in one Node process. The queue never locks another Kin. */
+/** Independent async loops in one Node process. The queue never locks another agent. */
 export class OctagonRoom {
   private workers: Worker[];
   private release: () => void;
@@ -46,10 +43,7 @@ export class OctagonRoom {
     wakeOthers: () => void = () => {},
   ) {
     for (const id of Object.keys(store.config.agents))
-      if (
-        !(transports[id]?.agent ?? transports[id]?.kin) ||
-        !transports[id]?.discord
-      )
+      if (!transports[id]?.agent || !transports[id]?.discord)
         throw new Error('Missing agent transports');
     this.release = store.claim();
     this.workers = Object.keys(store.config.agents).map(
@@ -148,7 +142,7 @@ class Worker {
       .catch((error) => {
         this.fatal = error;
         this.log('fatal', {
-          kin: this.id,
+          agent: this.id,
           error:
             'Local state transition failed; inspect locally before resuming',
         });
@@ -275,7 +269,7 @@ class Worker {
           : 'Remote outcome unknown',
       reconciling && !throttled,
     );
-    this.log(state, { kin: this.id, kind, id: op.id, retry_at: at });
+    this.log(state, { agent: this.id, kind, id: op.id, retry_at: at });
     this.wait(state === 'blocked' ? null : at);
     this.wakeRoom();
   }
@@ -287,7 +281,7 @@ class Worker {
     if (!uncertain) this.store.begin('batches', op.id);
     op = this.store.exchange(op.id);
     this.log(uncertain ? 'agent_reconcile' : 'agent_send', {
-      kin: this.id,
+      agent: this.id,
       provider: this.api.provider ?? 'test',
       batch: op.id,
       messages: op.members.length,
@@ -298,7 +292,7 @@ class Worker {
     let reply: AgentReply;
     try {
       const agentId = this.store.config.agents[this.id].agent.id;
-      const agent = this.api.agent ?? this.api.kin!;
+      const agent = this.api.agent;
       if (uncertain) {
         const result = await agent.reconcile(agentId, op);
         if (result.status !== 'found') throw new Error('Unknown outcome');
@@ -318,7 +312,7 @@ class Worker {
     this.wakeRoom();
     const confirmed = this.store.exchange(op.id);
     this.log('agent_confirmed', {
-      kin: this.id,
+      agent: this.id,
       provider: this.api.provider ?? 'test',
       batch: op.id,
       reply_characters: reply.text.length,
@@ -358,7 +352,7 @@ class Worker {
     }
     this.store.confirmChunk(chunk.id, messageId);
     this.log('discord_confirmed', {
-      kin: this.id,
+      agent: this.id,
       message: messageId,
       characters: chunk.content.length,
     });

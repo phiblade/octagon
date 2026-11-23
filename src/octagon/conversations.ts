@@ -14,7 +14,7 @@ interface Scope {
   room: OctagonRoom;
 }
 
-/** Preserve independent chat histories while serializing a Kin's native conversation. */
+/** Preserve independent chat histories while serializing an agent's provider conversation. */
 export function createConversationBridge(
   input: OctagonConfig,
   env: Record<string, string | undefined>,
@@ -61,12 +61,12 @@ export function createConversationBridge(
     const result = structuredClone(config);
     result.agents = Object.fromEntries(
       selected.map((id) => {
-        const kin = structuredClone(config.agents[id]);
+        const agent = structuredClone(config.agents[id]);
         if (dm) {
-          kin.role = 'participant';
-          kin.proactive.enabled = false;
+          agent.role = 'participant';
+          agent.proactive.enabled = false;
         }
-        return [id, kin];
+        return [id, agent];
       }),
     );
     result.response.queue.initial_order = dm
@@ -109,12 +109,12 @@ export function createConversationBridge(
       log(event, { ...detail, conversation: key });
       if (event === 'fatal') fatal();
     };
-  const canGenerate = (kin: string, own: RoomStore) => {
+  const canGenerate = (agent: string, own: RoomStore) => {
     if (
       scopes.some((scope) => {
-        if (scope.store === own || !scope.store.config.agents[kin])
+        if (scope.store === own || !scope.store.config.agents[agent])
           return false;
-        const batch = scope.store.active(kin);
+        const batch = scope.store.active(agent);
         return (
           batch &&
           (batch.state === 'in_flight' ||
@@ -128,21 +128,21 @@ export function createConversationBridge(
       return false;
     // Oldest due conversation goes first; busy public catch-up cannot continually
     // jump ahead of an already waiting DM. Unknown outcomes retain ownership above.
-    if (own.active(kin)) return true;
+    if (own.active(agent)) return true;
     const due = scopes
       .filter((scope) => {
         if (
-          !scope.store.config.agents[kin] ||
-          !scope.discord.available(kin) ||
+          !scope.store.config.agents[agent] ||
+          !scope.discord.available(agent) ||
           scope.store.room().recovering
         )
           return false;
-        const batch = scope.store.active(kin);
+        const batch = scope.store.active(agent);
         if (batch?.state === 'confirmed') return false;
-        const at = scope.store.nextDue(kin);
+        const at = scope.store.nextDue(agent);
         return at !== null && at <= clock.now();
       })
-      .sort((a, b) => a.store.nextDue(kin)! - b.store.nextDue(kin)!);
+      .sort((a, b) => a.store.nextDue(agent)! - b.store.nextDue(agent)!);
     return !due.length || due[0].store === own;
   };
   const add = (channel: string, selected: string[], userId?: string) => {
