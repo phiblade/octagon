@@ -71,6 +71,14 @@ export interface PrivateNote {
   created_at: number;
 }
 
+export interface AgentProviderState {
+  id: string;
+  type: 'gpt' | 'codex';
+  target: string;
+  remote_id: string | null;
+  creation_key: string;
+}
+
 export interface ConversationState {
   boundary: string | null;
   cursor: string | null;
@@ -88,6 +96,7 @@ type Table =
   | 'batches'
   | 'publications'
   | 'notes'
+  | 'provider_sessions'
   | 'tombstones';
 
 export type Fault = (point: 'before_commit' | 'after_commit') => void;
@@ -174,7 +183,7 @@ export class ConversationStore {
       const version = (
         this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       ).user_version;
-      if (application && version !== 6)
+      if (application && version !== 7)
         throw new Error(
           'Legacy Octagon databases are not compatible with the work-coordination schema',
         );
@@ -183,11 +192,7 @@ export class ConversationStore {
       const roster = Object.entries(config.agents)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([id, agent]) => {
-          const provider = config.accounts[agent.account]?.provider;
-          const target =
-            provider === 'kindroid'
-              ? agent.agent.id
-              : `${provider}:${agent.agent.id}:${agent.agent.conversation_id ?? ''}`;
+          const target = `${agent.agent.type}:${agent.agent.id}`;
           return [id, target, agent.account];
         });
       const identity = JSON.stringify({
@@ -204,6 +209,7 @@ export class ConversationStore {
           CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS publications (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS provider_sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
@@ -272,7 +278,7 @@ export class ConversationStore {
               this.put(table, operation.id, operation);
             }
         this.db.exec(
-          'PRAGMA application_id=1329812551; PRAGMA user_version=6;',
+          'PRAGMA application_id=1329812551; PRAGMA user_version=7;',
         );
       });
     } catch (error) {
@@ -382,6 +388,72 @@ export class ConversationStore {
     return this.all<PrivateNote>('notes')
       .filter((note) => note.agent === agent)
       .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+  }
+
+  auditProviderState(
+    id: string,
+    type: 'gpt' | 'codex',
+    target: string,
+    configuredId?: string,
+  ): AgentProviderState {
+    return this.tx(() => {
+      const existing = this.get<AgentProviderState>('provider_sessions', id);
+      const duplicate = configuredId
+        ? this.all<AgentProviderState>('provider_sessions').find(
+            (entry) => entry.id !== id && entry.remote_id === configuredId,
+          )
+        : undefined;
+      if (duplicate) throw new Error('Duplicate provider session identity');
+      if (!existing) {
+        const created: AgentProviderState = {
+          id,
+          type,
+          target,
+          remote_id: configuredId ?? null,
+          creation_key: randomUUID(),
+        };
+        this.put('provider_sessions', id, created);
+        return created;
+      }
+      if (existing.type !== type || existing.target !== target)
+        throw new Error(
+          'Agent provider identity changed; explicit migration required',
+        );
+      if (
+        configuredId !== undefined &&
+        existing.remote_id !== null &&
+        configuredId !== existing.remote_id
+      )
+        throw new Error(
+          'Configured provider session differs from durable state',
+        );
+      if (existing.remote_id === null && configuredId !== undefined) {
+        existing.remote_id = configuredId;
+        this.put('provider_sessions', id, existing);
+      }
+      return existing;
+    });
+  }
+
+  saveProviderState(id: string, remoteId: string): AgentProviderState {
+    if (!remoteId) throw new Error('Provider returned an empty session ID');
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      if (!state) throw new Error('Agent provider state was not audited');
+      if (state.remote_id !== null && state.remote_id !== remoteId)
+        throw new Error('Conflicting provider session identity');
+      const duplicate = this.all<AgentProviderState>('provider_sessions').find(
+        (entry) => entry.id !== id && entry.remote_id === remoteId,
+      );
+      if (duplicate) throw new Error('Duplicate provider session identity');
+      state.remote_id = remoteId;
+      this.put('provider_sessions', id, state);
+      return state;
+    });
+  }
+
+  providerState(id: string): AgentProviderState | undefined {
+    return this.get<AgentProviderState>('provider_sessions', id);
   }
 
   claim(): () => void {

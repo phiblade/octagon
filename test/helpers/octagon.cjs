@@ -22,7 +22,7 @@ function config(count = 1) {
   for (const [index, name] of names.entries())
     c.agents[name] = {
       ...structuredClone(template),
-      agent: { id: name },
+      agent: { type: 'kindroid', id: name },
       discord_bot_id: String(900 + index),
       discord_bot_token_env: `${name.toUpperCase()}_DISCORD_BOT_TOKEN`,
       dm_users: ['200'],
@@ -50,6 +50,20 @@ function fixture(t, c = config(), fault) {
     conversation,
     { scope: conversation.id },
   );
+  const auditProviderStates = () => {
+    for (const [id, agent] of Object.entries(c.agents)) {
+      if (agent.agent.type === 'kindroid') continue;
+      store.auditProviderState(
+        id,
+        agent.agent.type,
+        agent.agent.id,
+        agent.agent.type === 'gpt'
+          ? agent.agent.conversation_id
+          : agent.agent.session_id,
+      );
+    }
+  };
+  auditProviderStates();
   t.after(() => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -71,6 +85,7 @@ function fixture(t, c = config(), fault) {
         conversation,
         { scope: conversation.id },
       );
+      auditProviderStates();
       return store;
     },
   };

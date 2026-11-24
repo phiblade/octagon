@@ -100,8 +100,15 @@ outbound publications. Discord IDs and channel shapes are translated at the
 Discord adapter boundary. Provider batching and current DM behavior remain the
 same, while another hub can now supply the same normalized contracts.
 
-Database schema 6 is another intentional clean break for manual testing; it
-does not migrate the DM-only schema 5 prototype.
+Database schema 7 is another intentional clean break for manual testing; it
+does not migrate earlier DM-only schemas. It stores provider-owned identity per
+agent: a GPT conversation or managed Codex session. Configuration may seed an
+ID once, but a later mismatch with durable state is rejected.
+
+The first Codex adapter creates an OpenAI-hosted environment and retains its
+durable Agents API session. It consumes the provider stream internally but
+publishes only the completed final response. Intermediate status, steering,
+and durable run/event recovery remain a later stage.
 
 ## Next stages
 

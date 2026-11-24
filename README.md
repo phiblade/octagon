@@ -11,7 +11,8 @@ prototype. The runnable surface is deliberately small:
 
 - Discord DMs are the only supported hub conversation.
 - Each configured agent has its own Discord bot and DM allowlist.
-- Kindroid and OpenAI Responses API adapters share one provider boundary.
+- Kindroid, GPT Responses API, and managed Codex adapters share one provider
+  boundary.
 - Hub-neutral conversations, participants, inbound messages, prepared provider
   requests, private notes, outbound publications, retries, and recovery state
   are durable in SQLite.
@@ -39,10 +40,42 @@ Edit `octagon.yaml`. Each agent names a provider account, provider-native
 target, Discord bot user ID, bot-token environment variable, and the numeric
 Discord user IDs it may DM. Put the actual secrets in `.env`.
 
-Each configured agent currently needs its own Discord bot. A Kindroid target is
-a Kindroid ID. An OpenAI target is a model name plus optional instructions and
-an existing `conv_...` conversation ID for provider-side continuity. Custom
-GPTs created in the ChatGPT product are not API model targets.
+Each configured agent currently needs its own Discord bot. A `kindroid` target
+uses a Kindroid ID. A `gpt` target uses the Responses API, while a `codex`
+target uses the managed Agents API with an OpenAI-hosted environment. OpenAI
+targets name a model and may seed an existing conversation/session ID; when the
+ID is omitted, Octagon creates it once and stores it durably. Custom GPTs
+created in the ChatGPT product are not API model targets.
+
+```yaml
+accounts:
+  openai:
+    provider: openai
+    api_key_env: OPENAI_API_KEY
+
+agents:
+  researcher:
+    account: openai
+    agent:
+      type: gpt
+      id: gpt-5.1
+      instructions: Be concise and cite uncertainty.
+      # conversation_id: conv_existing  # Optional; otherwise created once.
+    discord_bot_id: '900'
+    discord_bot_token_env: RESEARCHER_DISCORD_BOT_TOKEN
+    dm_users: ['800']
+
+  developer:
+    account: openai
+    agent:
+      type: codex
+      id: gpt-6.2-astra
+      instructions: Work in the hosted environment and report the final result.
+      # session_id: sess_existing  # Optional; otherwise created once.
+    discord_bot_id: '901'
+    discord_bot_token_env: DEVELOPER_DISCORD_BOT_TOKEN
+    dm_users: ['800']
+```
 
 ```sh
 npm run check:octagon
@@ -57,7 +90,7 @@ allowlisted DM, catches up durable history, and starts delivery.
 file. Database paths are relative to the YAML file. Defaults are
 `octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
-Configuration version 2 and database schema 6 are intentional clean breaks.
+Configuration version 3 and database schema 7 are intentional clean breaks.
 There is no migration from the room prototype; start with a new database.
 
 ## Message contract

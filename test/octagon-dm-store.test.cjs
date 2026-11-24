@@ -86,6 +86,11 @@ test('OpenAI fails closed on malformed actions while Kindroid keeps raw-reply co
     api_key_env: 'OPENAI_API_KEY',
   };
   c.agents.host.account = 'openai';
+  c.agents.host.agent = {
+    type: 'gpt',
+    id: 'gpt-5.1',
+    conversation_id: 'conv_store_test',
+  };
   let now = 2000;
   const conversation = directConversation(
     { protocol: 'test', account: 'host' },
@@ -122,12 +127,12 @@ test('durable DM progress resumes after restart without replaying completed inpu
   assert.equal(f.store.nextDue('host'), null);
 });
 
-test('schema 5 databases require an explicit clean break', (t) => {
+test('schema 6 databases require an explicit clean break', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'octagon-schema-test-'));
   const path = join(dir, 'legacy.sqlite');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA application_id=1329812551; PRAGMA user_version=5;');
+  db.exec('PRAGMA application_id=1329812551; PRAGMA user_version=6;');
   db.close();
   assert.throws(
     () => new ConversationStore(path, config(), () => 0),

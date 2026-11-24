@@ -1,10 +1,11 @@
 import { AgentTransport } from '../native/types';
+import { OctagonCodex } from './codex';
 import { OctagonKindroid } from './kindroid';
 import { OctagonOpenAI } from './openai';
 import { ConversationStore } from './store';
 
 export interface AgentBinding {
-  provider: 'kindroid' | 'openai';
+  provider: 'kindroid' | 'gpt' | 'codex';
   agent: AgentTransport;
   reserve: (account: string, reconciliation: boolean) => number | null;
   cooldown: (account: string, at: number) => void;
@@ -20,10 +21,7 @@ export function createAgentBinding(
     timeoutMs: number;
     signal: AbortSignal;
   },
-  rateStore: Pick<
-    ConversationStore,
-    'reserve' | 'cooldown' | 'cooldownUntil'
-  > = store,
+  rateStore: ConversationStore = store,
 ): AgentBinding {
   const agent = store.config.agents[id];
   if (!agent) throw new Error('Unknown agent');
@@ -37,8 +35,11 @@ export function createAgentBinding(
       cooldown: (name, at) => rateStore.cooldown(name, at),
     };
   return {
-    provider: 'openai',
-    agent: new OctagonOpenAI(store, id, apiKey, options),
+    provider: agent.agent.type,
+    agent:
+      agent.agent.type === 'codex'
+        ? new OctagonCodex(store, id, apiKey, options, rateStore)
+        : new OctagonOpenAI(store, id, apiKey, options, rateStore),
     reserve: (name) => rateStore.cooldownUntil(name),
     cooldown: (name, at) => rateStore.cooldown(name, at),
   };

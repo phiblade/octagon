@@ -1,5 +1,5 @@
 # Copy to octagon.yaml and replace sample IDs before a local live trial.
-version: 2
+version: 3
 database_path: data/octagon.sqlite
 dm_delay_seconds: 2
 
@@ -20,6 +20,7 @@ agents:
   agent:
     account: kindroid
     agent:
+      type: kindroid
       id: your_kindroid_agent_id
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
