@@ -102,6 +102,10 @@ to the durable session. The hosted environment sees a placeholder in
 listed hosts. The token is never placed in YAML, SQLite, an agent prompt, or an
 Octagon log. Changing a credential's exposure or host boundary requires a new
 secret alias; changing the local token value is picked up on restart.
+Octagon creates secret-enabled sessions with restricted networking for those
+hosts. An older session created with unrestricted networking cannot be changed
+in place; create a new session after removing `session_id` and resetting or
+explicitly migrating its durable provider state.
 
 Every agent must define `dm_whitelist`, `dm_blacklist`, or both. A whitelist
 permits only listed Discord user IDs. A blacklist permits everyone except
