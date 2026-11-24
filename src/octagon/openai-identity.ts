@@ -1,4 +1,5 @@
-import { dmResponseInstructions } from './dm-protocol';
+import { dmResponseInstructionsFor } from './dm-protocol';
+import { permittedAgentTargets } from './agent-routing';
 import { OctagonConfig } from './config';
 import { externalFailure } from './diagnostics';
 import {
@@ -61,6 +62,22 @@ export async function initializeOpenAIIdentities(
     let state = store.providerState(id)!;
     const existingId = state.remote_id;
     const configuredSecrets = agent.secrets;
+    const sessionInstructions =
+      agent.agent.type === 'gpt-api'
+        ? [
+            agent.agent.instructions,
+            dmResponseInstructionsFor(permittedAgentTargets(config, id)),
+          ]
+            .filter((value): value is string => value !== undefined)
+            .join('\n\n')
+        : undefined;
+    const sessionConfiguration =
+      agent.agent.type === 'gpt-api'
+        ? JSON.stringify({
+            instructions: sessionInstructions,
+            effort: agent.agent.effort ?? null,
+          })
+        : undefined;
     const allowedDomains = [
       ...new Set(
         configuredSecrets.flatMap(
@@ -76,12 +93,17 @@ export async function initializeOpenAIIdentities(
       throw new Error(
         `Cannot detach hosted environment credentials from agent ${id} as a reversible configuration change; create a new gpt-api session or explicitly migrate its durable provider state`,
       );
-    if (
-      existingId !== null &&
-      (agent.agent.type !== 'gpt-api' ||
-        (agent.agent.effort === undefined && !configuredSecrets.length))
-    )
-      continue;
+    // Responses API conversations need no startup mutation. Hosted agent
+    // sessions are updated so routing aliases and the response contract cannot
+    // drift from the running Octagon configuration.
+    if (existingId !== null) {
+      if (agent.agent.type !== 'gpt-api') continue;
+      if (
+        !configuredSecrets.length &&
+        state.configuration === sessionConfiguration
+      )
+        continue;
+    }
     const account = config.accounts[agent.account];
     const apiKey = apiKeys[id];
     if (!apiKey) throw new Error('Missing OpenAI API key for agent');
@@ -216,8 +238,17 @@ export async function initializeOpenAIIdentities(
         const update: NonNullable<
           Parameters<typeof client.beta.agents.sessions.update>[1]
         > & { vault_ids?: string[] } = {
-          ...(agent.agent.effort
-            ? { agent: { reasoning: { effort: agent.agent.effort } } }
+          ...(agent.agent.type === 'gpt-api'
+            ? {
+                agent: {
+                  ...(sessionInstructions
+                    ? { instructions: sessionInstructions }
+                    : {}),
+                  ...(agent.agent.effort
+                    ? { reasoning: { effort: agent.agent.effort } }
+                    : {}),
+                },
+              }
             : {}),
           ...(vaultId !== undefined ? { vault_ids: [vaultId] } : {}),
         };
@@ -232,14 +263,13 @@ export async function initializeOpenAIIdentities(
         );
         remoteId = conversation.id;
       } else {
-        const instructions = [agent.agent.instructions, dmResponseInstructions]
-          .filter((value): value is string => value !== undefined)
-          .join('\n\n');
         const session = await client.beta.agents.sessions.create(
           {
             agent: {
               model: agent.agent.id,
-              ...(instructions ? { instructions } : {}),
+              ...(sessionInstructions
+                ? { instructions: sessionInstructions }
+                : {}),
               ...(agent.agent.effort
                 ? { reasoning: { effort: agent.agent.effort } }
                 : {}),
@@ -267,6 +297,8 @@ export async function initializeOpenAIIdentities(
       throw externalFailure(action, error);
     }
     if (existingId === null) store.saveProviderState(id, remoteId);
+    if (sessionConfiguration !== undefined)
+      store.saveProviderConfiguration(id, sessionConfiguration);
     if (state.vault && vaultId !== undefined)
       store.saveProviderVaultAttachment(id, true);
   }

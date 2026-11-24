@@ -1,5 +1,5 @@
 import { Client, ClientEvents, Events } from 'discord.js';
-import { Clock } from '../native/types';
+import { Clock, PermanentFailure } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import { externalFailure } from './diagnostics';
@@ -16,18 +16,27 @@ import {
   discordDirectConversation,
 } from './discord';
 import { createAgentBinding } from './provider';
+import {
+  agentDirectConversation,
+  agentDirectRoute,
+  permittedAgentTargets,
+} from './agent-routing';
 import { initializeOpenAIIdentities } from './openai-identity';
 import { GptPlanCloudPool } from './gpt-plan-cloud';
 import { GptPlanLocalPool } from './gpt-plan';
 import { Log, ConversationRuntime } from './runtime';
 import { AgentStatusCoordinator } from './status';
 import { ConversationStore } from './store';
+import { Publication, PublicationTransport } from './hub';
 
 interface Scope {
   key: string;
   store: ConversationStore;
-  discord: ReturnType<typeof connectOctagonDiscord>;
   runtime: ConversationRuntime;
+  available(agent: string): boolean;
+  refresh(): void;
+  whenReady: Promise<void>;
+  stop(): Promise<void>;
 }
 
 /** Preserve independent DM histories while serializing each agent's provider conversation. */
@@ -98,6 +107,8 @@ export function createConversationBridge(
   const wake = () => {
     if (running && !stopped) scopes.forEach((s) => s.runtime.wake());
   };
+  const canMessageAgent = (from: string, to: string) =>
+    permittedAgentTargets(config, from).includes(to);
   const fatal = () => {
     failed = true;
     void stop();
@@ -131,7 +142,7 @@ export function createConversationBridge(
       .filter((scope) => {
         if (
           !scope.store.config.agents[agent] ||
-          !scope.discord.available(agent) ||
+          !scope.available(agent) ||
           scope.store.state().recovering
         )
           return false;
@@ -143,7 +154,65 @@ export function createConversationBridge(
       .sort((a, b) => a.store.nextDue(agent)! - b.store.nextDue(agent)!);
     return !due.length || due[0].store === own;
   };
-  const add = (channel: string, selected: string[], userId: string): Scope => {
+  const internalRemoteId = (scope: Scope, publication: Publication) =>
+    `${scope.key}:${publication.id}`;
+  const deliverInternal = async (
+    sender: string,
+    recipient: string,
+    publication: Publication,
+  ) => {
+    if (!canMessageAgent(sender, recipient))
+      throw new PermanentFailure('Internal agent route is not permitted');
+    const scope = addInternal(recipient, sender);
+    scope.store.receiveAgentMessage(
+      publication.id,
+      sender,
+      publication.content,
+      clock.now(),
+    );
+    scope.runtime.wake();
+    return { remoteId: internalRemoteId(scope, publication) };
+  };
+  const reconcileInternal = async (
+    sender: string,
+    recipient: string,
+    publication: Publication,
+  ) => {
+    const scope = addInternal(recipient, sender);
+    if (
+      scope.store.hasAgentMessage(publication.id, sender, publication.content)
+    )
+      return {
+        status: 'found' as const,
+        result: { remoteId: internalRemoteId(scope, publication) },
+      };
+    if (!canMessageAgent(sender, recipient))
+      throw new PermanentFailure('Internal agent route is not permitted');
+    return { status: 'unknown' as const };
+  };
+  const routePublications = (
+    sender: string,
+    currentRecipient: string | undefined,
+    current: PublicationTransport,
+  ): PublicationTransport => ({
+    publish(conversationId, publication) {
+      const recipient = publication.destination?.agent ?? currentRecipient;
+      return recipient
+        ? deliverInternal(sender, recipient, publication)
+        : current.publish(conversationId, publication);
+    },
+    reconcile(conversationId, publication) {
+      const recipient = publication.destination?.agent ?? currentRecipient;
+      return recipient
+        ? reconcileInternal(sender, recipient, publication)
+        : current.reconcile(conversationId, publication);
+    },
+  });
+  const addDiscord = (
+    channel: string,
+    selected: string[],
+    userId: string,
+  ): Scope => {
     const agent = selected[0];
     const binding: DiscordDirectBinding = {
       agent,
@@ -162,7 +231,7 @@ export function createConversationBridge(
       () => clock.now(),
       undefined,
       conversation,
-      { scope: key, shared: root },
+      { scope: key, shared: root, canMessageAgent, agentAliases: ids },
     );
     const status = statuses.reporter(agent, key);
     let discord: ReturnType<typeof connectOctagonDiscord>;
@@ -195,7 +264,11 @@ export function createConversationBridge(
                 },
                 root,
               ),
-              publication: discord.publication,
+              publication: routePublications(
+                id,
+                undefined,
+                discord.publication,
+              ),
               status,
               available: () => running && discord.available(id),
               canGenerate: () => canGenerate(id, store),
@@ -206,7 +279,15 @@ export function createConversationBridge(
         scopeLog(key),
         wake,
       );
-      const scope = { key, store, discord, runtime };
+      const scope: Scope = {
+        key,
+        store,
+        runtime,
+        available: (id) => discord.available(id),
+        refresh: () => discord.refresh(),
+        whenReady: discord.whenReady,
+        stop: () => discord.stop(),
+      };
       scopes.push(scope);
       return scope;
     } catch (e) {
@@ -215,6 +296,84 @@ export function createConversationBridge(
       throw e;
     }
   };
+
+  function addInternal(recipient: string, sender: string): Scope {
+    if (
+      !config.agents[recipient] ||
+      !config.agents[sender] ||
+      recipient === sender
+    )
+      throw new PermanentFailure('Invalid internal agent route');
+    const conversation = agentDirectConversation(recipient, sender);
+    const key = conversation.id;
+    const existing = scopes.find((scope) => scope.key === key);
+    if (existing) return existing;
+    const store = new ConversationStore(
+      config.database_path,
+      scopedConfig([recipient]),
+      () => clock.now(),
+      undefined,
+      conversation,
+      { scope: key, shared: root, canMessageAgent, agentAliases: ids },
+    );
+    const status = statuses.reporter(recipient, key);
+    try {
+      const current: PublicationTransport = {
+        publish: (_conversationId, publication) =>
+          deliverInternal(recipient, sender, publication),
+        reconcile: (_conversationId, publication) =>
+          reconcileInternal(recipient, sender, publication),
+      };
+      const runtime = new ConversationRuntime(
+        store,
+        {
+          [recipient]: {
+            ...createAgentBinding(
+              store,
+              recipient,
+              credentials[recipient].providerApiKey,
+              {
+                fetch: options.fetch,
+                now: () => clock.now(),
+                timeoutMs: config.runtime.provider_timeout_ms,
+                signal: abort.signal,
+                gptPlanLocal,
+                gptPlanCloud,
+              },
+              root,
+            ),
+            publication: routePublications(recipient, sender, current),
+            status,
+            available: () => running && !stopped,
+            canGenerate: () => canGenerate(recipient, store),
+          },
+        },
+        clock,
+        scopeLog(key),
+        wake,
+      );
+      const scope: Scope = {
+        key,
+        store,
+        runtime,
+        available: (id) => id === recipient && running && !stopped,
+        refresh: () => {},
+        whenReady: Promise.resolve(),
+        stop: async () => {},
+      };
+      scopes.push(scope);
+      root.registerConversations([
+        ...new Set([...root.registeredConversations(), key]),
+      ]);
+      if (running) runtime.start();
+      return scope;
+    } catch (error) {
+      status.close();
+      store.close();
+      throw error;
+    }
+  }
+
   const open = async (
     agent: string,
     userId: string,
@@ -225,7 +384,7 @@ export function createConversationBridge(
     try {
       const channel = await clients[agent].users.createDM(userId);
       if (stopped) return undefined;
-      return add(channel.id, [agent], userId);
+      return addDiscord(channel.id, [agent], userId);
     } catch (error) {
       throw externalFailure(
         `Cannot open Discord DM for agent ${agent} and user ${userId}`,
@@ -261,15 +420,15 @@ export function createConversationBridge(
         return;
       }
       try {
-        const scope = add(message.channelId, [id], userId);
+        const scope = addDiscord(message.channelId, [id], userId);
         root.registerConversations([
           ...new Set([
             ...root.registeredConversations(),
             ...scopes.map((item) => item.key),
           ]),
         ]);
-        scope.discord.refresh();
-        void scope.discord.whenReady
+        scope.refresh();
+        void scope.whenReady
           .then(() => {
             if (stopped) return;
             scope.runtime.start();
@@ -312,7 +471,7 @@ export function createConversationBridge(
           Promise.resolve(gptPlanCloud.close()),
         ])),
         ...(await Promise.allSettled(scopes.map((s) => s.runtime.stop()))),
-        ...(await Promise.allSettled(scopes.map((s) => s.discord.stop()))),
+        ...(await Promise.allSettled(scopes.map((s) => s.stop()))),
         ...(await Promise.allSettled(ids.map((id) => clients[id].destroy()))),
       ];
       let cleanupFailed = results.some(
@@ -390,17 +549,16 @@ export function createConversationBridge(
                 }),
               );
               if (stopped) return;
-              for (const [agent, settings] of Object.entries(config.agents))
-                for (const userId of settings.dm_whitelist ?? []) {
-                  const peer = registeredAgentForBot(config, userId);
-                  if (peer && allowsDiscordDM(config, agent, userId))
-                    log('internal_dm_route_deferred', {
-                      agent,
-                      peer,
-                      reason: 'agent outbox is not implemented yet',
-                    });
-                }
               const registered = root.registeredConversations();
+              for (const id of registered) {
+                const route = agentDirectRoute(id);
+                if (
+                  route &&
+                  config.agents[route.recipient] &&
+                  config.agents[route.sender]
+                )
+                  addInternal(route.recipient, route.sender);
+              }
               for (const { agent, userId } of startupDiscordDMs(
                 config,
                 registered,
@@ -411,7 +569,7 @@ export function createConversationBridge(
                   !message.inGuild() &&
                   allowsDiscordDM(config, agent, message.author.id)
                 )
-                  add(message.channelId, [agent], message.author.id);
+                  addDiscord(message.channelId, [agent], message.author.id);
               root.registerConversations([
                 ...new Set([
                   ...registered,
@@ -421,8 +579,8 @@ export function createConversationBridge(
               const creates = buffered.splice(0);
               const edits = bufferedEdits.splice(0);
               const deletes = bufferedDeletes.splice(0);
-              scopes.forEach((s) => s.discord.refresh());
-              await Promise.all(scopes.map((s) => s.discord.whenReady));
+              scopes.forEach((s) => s.refresh());
+              await Promise.all(scopes.map((s) => s.whenReady));
               if (stopped) return;
               running = true;
               scopes.forEach((s) => s.runtime.start());

@@ -525,6 +525,10 @@ export function connectOctagonDiscord(
         throw new PermanentFailure(
           'Refusing to publish outside the conversation',
         );
+      if (outgoing.destination)
+        throw new PermanentFailure(
+          'Refusing to publish an internal agent message through Discord',
+        );
       const result = await nativePosting.post(
         binding.channelId,
         discordPublication(outgoing),
@@ -535,6 +539,10 @@ export function connectOctagonDiscord(
       if (conversationId !== store.conversation!.id)
         throw new PermanentFailure(
           'Refusing to reconcile outside the conversation',
+        );
+      if (outgoing.destination)
+        throw new PermanentFailure(
+          'Refusing to reconcile an internal agent message through Discord',
         );
       const result = await nativePosting.reconcile(
         binding.channelId,

@@ -1,10 +1,14 @@
 import { Document, Scalar, isScalar, parseDocument, visit } from 'yaml';
 import { BatchMember, StoredMessage } from '../native/types';
 
-export type DMResponse =
+export type DMAction =
   | { action: 'reply'; text: string }
   | { action: 'note'; text: string }
-  | { action: 'ignore' };
+  | { action: 'message'; to: string; text: string };
+
+export interface DMResponse {
+  actions: DMAction[];
+}
 
 interface DMMessage {
   id?: string;
@@ -22,7 +26,15 @@ interface DMEnvelope {
   messages: DMMessage[];
 }
 
-export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. Use action: reply with a nonempty text field to send text to the originating conversation, action: note with a nonempty text field to save a private note without publishing, or action: ignore with no text field to publish nothing.`;
+export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with a configured agent alias in to and nonempty text to message that agent; or action: note with nonempty text to save a private note. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
+
+export function dmResponseInstructionsFor(targets: string[]): string {
+  return `${dmResponseInstructions} ${
+    targets.length
+      ? `Permitted agent aliases: ${targets.join(', ')}.`
+      : 'No agent-message targets are permitted.'
+  }`;
+}
 
 function singleLine(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]+/g, ' ');
@@ -181,6 +193,29 @@ function mapping(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function parseAction(value: unknown): DMAction | 'ignore' {
+  const row = mapping(value);
+  if (row.action === 'ignore') {
+    if (Object.keys(row).some((key) => key !== 'action'))
+      throw new Error('An ignored DM response has no other fields');
+    return 'ignore';
+  }
+  const fields =
+    row.action === 'message' ? ['action', 'to', 'text'] : ['action', 'text'];
+  if (Object.keys(row).some((key) => !fields.includes(key)))
+    throw new Error('DM response action contains an unknown field');
+  if (!['reply', 'note', 'message'].includes(String(row.action)))
+    throw new Error('Unknown DM response action');
+  if (typeof row.text !== 'string' || !row.text.trim())
+    throw new Error('DM response text must be nonempty');
+  if (row.action === 'message') {
+    if (typeof row.to !== 'string' || !/^[a-z][a-z0-9_]*$/.test(row.to))
+      throw new Error('Agent message target must be a valid alias');
+    return { action: 'message', to: row.to, text: row.text };
+  }
+  return { action: row.action as 'reply' | 'note', text: row.text };
+}
+
 /** Parse the complete DM response document; extra fields fail closed. */
 export function parseDMResponse(source: string): DMResponse {
   const doc = parseDocument(source, { uniqueKeys: true });
@@ -193,15 +228,20 @@ export function parseDMResponse(source: string): DMResponse {
     throw new Error('DM response YAML aliases are not supported');
   }
   const row = mapping(value);
-  if (Object.keys(row).some((key) => !['action', 'text'].includes(key)))
-    throw new Error('DM response contains an unknown field');
-  if (row.action === 'ignore') {
-    if ('text' in row) throw new Error('An ignored DM response has no text');
-    return { action: 'ignore' };
+  if ('actions' in row) {
+    if (Object.keys(row).some((key) => key !== 'actions'))
+      throw new Error('DM response contains an unknown field');
+    if (!Array.isArray(row.actions))
+      throw new Error('DM response actions must be a list');
+    if (row.actions.length > 100)
+      throw new Error('DM response contains too many actions');
+    const actions = row.actions.map(parseAction);
+    if (actions.some((action) => action === 'ignore'))
+      throw new Error('Use an empty actions list instead of ignore');
+    return { actions: actions as DMAction[] };
   }
-  if (row.action !== 'reply' && row.action !== 'note')
-    throw new Error('Unknown DM response action');
-  if (typeof row.text !== 'string' || !row.text.trim())
-    throw new Error('DM response text must be nonempty');
-  return { action: row.action, text: row.text };
+  // Read the version-1 single-action contract so in-flight provider results and
+  // existing Kindroid instructions remain recoverable during rollout.
+  const legacy = parseAction(row);
+  return { actions: legacy === 'ignore' ? [] : [legacy] };
 }

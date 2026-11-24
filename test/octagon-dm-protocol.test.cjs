@@ -69,16 +69,38 @@ test('DM batches expose only real truncation and continuation metadata', () => {
   assert.ok(value.messages[0].text.length < 500);
 });
 
-test('DM responses accept reply, note and ignore and reject ambiguous output', () => {
+test('DM responses accept transactional action lists and version-1 replies', () => {
   assert.deepEqual(
     parseDMResponse('action: reply\ntext: |-\n  Hello there.\n'),
-    { action: 'reply', text: 'Hello there.' },
+    { actions: [{ action: 'reply', text: 'Hello there.' }] },
   );
   assert.deepEqual(
-    parseDMResponse('action: note\ntext: |-\n  Ask about the lantern.\n'),
-    { action: 'note', text: 'Ask about the lantern.' },
+    parseDMResponse(`actions:
+  - action: reply
+    text: Hello there.
+  - action: message
+    to: worker_two
+    text: Please inspect this.
+  - action: note
+    text: Remember the lantern.
+`),
+    {
+      actions: [
+        { action: 'reply', text: 'Hello there.' },
+        {
+          action: 'message',
+          to: 'worker_two',
+          text: 'Please inspect this.',
+        },
+        { action: 'note', text: 'Remember the lantern.' },
+      ],
+    },
   );
-  assert.deepEqual(parseDMResponse('action: ignore\n'), { action: 'ignore' });
+  assert.deepEqual(parseDMResponse('actions: []\n'), { actions: [] });
+  assert.deepEqual(parseDMResponse('action: ignore\n'), { actions: [] });
+});
+
+test('DM responses reject ambiguous or malformed action lists', () => {
   assert.throws(() => parseDMResponse('action: ignore\ntext: nope\n'));
   assert.throws(() => parseDMResponse('action: reply\ntext: ""\n'));
   assert.throws(() =>
@@ -87,4 +109,11 @@ test('DM responses accept reply, note and ignore and reject ambiguous output', (
   assert.throws(() =>
     parseDMResponse('action: reply\naction: note\ntext: hi\n'),
   );
+  assert.throws(() => parseDMResponse('actions:\n  - action: ignore\n'));
+  assert.throws(() =>
+    parseDMResponse(
+      'actions:\n  - action: message\n    to: Bad Alias\n    text: hi\n',
+    ),
+  );
+  assert.throws(() => parseDMResponse('actions: []\naction: ignore\n'));
 });

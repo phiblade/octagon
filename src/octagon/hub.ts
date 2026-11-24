@@ -55,6 +55,8 @@ export interface Publication {
   content: string;
   nonce: string;
   mention_ids: string[];
+  /** Absent means reply to the conversation that produced the batch. */
+  destination?: { type: 'agent'; agent: string };
   state: OperationState;
   attempts: number;
   checks: number;
