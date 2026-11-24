@@ -4,8 +4,8 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const {
   CodexAppServer,
-  GptPlanPool,
-  OctagonGptPlan,
+  GptPlanLocalPool,
+  OctagonGptPlanLocal,
 } = require('../dist/octagon/gpt-plan');
 const { config, fixture } = require('./helpers/octagon.cjs');
 
@@ -19,7 +19,7 @@ function planConfig() {
   };
   c.agents.host.account = 'plan';
   c.agents.host.agent = {
-    type: 'gpt-plan',
+    type: 'gpt-plan-local',
     id: 'gpt-6.1',
     effort: 'high',
     instructions: 'You are Banana.',
@@ -29,7 +29,7 @@ function planConfig() {
   return c;
 }
 
-test('gpt-plan starts and durably resumes one app-server thread', async (t) => {
+test('gpt-plan-local starts and durably resumes one app-server thread', async (t) => {
   const f = fixture(t, planConfig());
   const calls = [];
   const createClient = (input) => {
@@ -59,14 +59,14 @@ test('gpt-plan starts and durably resumes one app-server thread', async (t) => {
     secretValues: { host: { github: 'github-secret' } },
     createClient,
   };
-  const pool = new GptPlanPool(f.c, f.store, options);
+  const pool = new GptPlanLocalPool(f.c, f.store, options);
   await pool.initialize();
   assert.equal(f.store.providerState('host').remote_id, '019_plan_thread');
   assert.deepEqual(calls[0].input.secrets, { GITHUB_TOKEN: 'github-secret' });
   assert.match(calls[1].settings.instructions, /You are Banana/);
   assert.match(calls[1].settings.instructions, /action: reply/);
 
-  const transport = new OctagonGptPlan(
+  const transport = new OctagonGptPlanLocal(
     f.store,
     'host',
     pool.client('host'),
@@ -85,7 +85,7 @@ test('gpt-plan starts and durably resumes one app-server thread', async (t) => {
   await pool.close();
 
   f.reopen();
-  const resumed = new GptPlanPool(f.c, f.store, options);
+  const resumed = new GptPlanLocalPool(f.c, f.store, options);
   await resumed.initialize();
   assert.equal(calls.at(-1).type, 'resume');
   assert.equal(calls.at(-1).settings.threadId, '019_plan_thread');

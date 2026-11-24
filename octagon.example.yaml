@@ -1,5 +1,5 @@
 # Copy to octagon.yaml and replace sample IDs before a local live trial.
-version: 5
+version: 6
 database_path: data/octagon.sqlite
 dm_delay_seconds: 2
 
@@ -20,7 +20,7 @@ accounts:
   #   # codex_command: /absolute/path/to/codex
 
 # Secrets stay in .env. gpt-api uses hosted write-only vault credentials;
-# gpt-plan exposes them to its local Codex worker environment.
+# gpt-plan-local exposes them to its local Codex worker environment.
 # secrets:
 #   github:
 #     value_env: GH_TOKEN
@@ -37,7 +37,7 @@ agents:
       # effort: high
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
-    # gpt-api or gpt-plan only: secrets: [github]
+    # gpt-api or gpt-plan-local only: secrets: [github]
     # Numeric Discord user IDs. Define whitelist, blacklist, or both.
     dm_whitelist: ['800']
 

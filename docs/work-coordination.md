@@ -103,21 +103,29 @@ same, while another hub can now supply the same normalized contracts.
 
 Database schema 7 is another intentional clean break for manual testing; it
 does not migrate earlier DM-only schemas. It stores provider-owned identity per
-agent: a GPT conversation, metered Agents API session, or ChatGPT-plan Codex
-thread. Configuration may seed an ID once, but a later mismatch with durable
-state is rejected.
+agent: a GPT conversation, metered Agents API session, local ChatGPT-plan Codex
+thread, or Codex Cloud environment identity. Configuration may seed an ID once,
+but a later mismatch with durable state is rejected.
 
 The first Codex adapter creates an OpenAI-hosted environment and retains its
 durable Agents API session. It consumes the provider stream internally but
 publishes only the completed final response. Intermediate status, steering,
 and durable run/event recovery remain a later stage.
 
-That metered adapter is named `gpt-api`. The `gpt-plan` adapter instead owns one
+That metered adapter is named `gpt-api`. The `gpt-plan-local` adapter owns one
 local Codex app-server process per configured agent, uses the operating-system
 user's existing `codex login`, and persists the app-server thread ID. Its
 workspace and tools run locally or in an operator-managed VM; Octagon resumes
 the same thread after restart and reconciles interrupted sends by the durable
 batch ID supplied as `clientUserMessageId`.
+
+The `gpt-plan-cloud` adapter uses the same ChatGPT login but delegates each
+batch through `codex cloud exec` to a published OpenAI-managed environment. It
+persists the accepted task ID on the in-flight batch before polling, so restart
+reconciliation continues the same remote task rather than resubmitting it.
+The public CLI currently exposes task creation, status, listing, diffs, and
+apply, but not steering or final narrative retrieval; Discord therefore gets a
+terminal status and task link while later messages become later tasks.
 
 Harness credentials cross the provider boundary through provider-native,
 write-only vaults rather than prompts. Octagon resolves configured values from

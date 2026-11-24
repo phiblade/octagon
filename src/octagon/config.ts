@@ -2,7 +2,8 @@ import { parseDocument } from 'yaml';
 
 export type ProviderType = 'kindroid' | 'openai' | 'openai-plan';
 
-export type AgentType = 'kindroid' | 'gpt' | 'gpt-api' | 'gpt-plan';
+export type AgentType =
+  'kindroid' | 'gpt' | 'gpt-api' | 'gpt-plan-local' | 'gpt-plan-cloud';
 
 export type AgentEffort =
   'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -42,6 +43,14 @@ export interface AgentTargetConfig {
   thread_id?: string;
   /** Working directory for a locally hosted Codex app-server thread. */
   workspace?: string;
+  /** Published Codex Cloud environment ID or unambiguous label. */
+  environment?: string;
+  /** Git ref used to start each Codex Cloud task. */
+  branch?: string;
+  /** Best-of-N attempts requested for each Codex Cloud task. */
+  attempts?: number;
+  /** Delay between Codex Cloud task status checks. */
+  poll_seconds?: number;
 }
 
 export interface AgentConfig {
@@ -55,7 +64,7 @@ export interface AgentConfig {
 }
 
 export interface OctagonConfig {
-  version: 5;
+  version: 6;
   database_path: string;
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
@@ -201,9 +210,9 @@ export function validateConfig(value: unknown): OctagonConfig {
     'delivery',
     'runtime',
   ]);
-  if (root.version !== 5)
+  if (root.version !== 6)
     throw new Error(
-      `Unsupported Octagon configuration version ${String(root.version)}; expected 5`,
+      `Unsupported Octagon configuration version ${String(root.version)}; expected 6`,
     );
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
@@ -325,19 +334,36 @@ export function validateConfig(value: unknown): OctagonConfig {
         'session_id',
         'thread_id',
         'workspace',
+        'environment',
+        'branch',
+        'attempts',
+        'poll_seconds',
       ]);
       const type = string(target.type, `agents.${key}.agent.type`);
       if (type === 'codex')
         throw new Error(
-          `agents.${key}.agent.type codex was renamed to gpt-api; use gpt-plan for ChatGPT-plan billing`,
+          `agents.${key}.agent.type codex was renamed to gpt-api; use a gpt-plan type for ChatGPT-plan billing`,
         );
-      if (!['kindroid', 'gpt', 'gpt-api', 'gpt-plan'].includes(type))
+      if (type === 'gpt-plan')
+        throw new Error(
+          `agents.${key}.agent.type gpt-plan was split into gpt-plan-local and gpt-plan-cloud`,
+        );
+      if (
+        ![
+          'kindroid',
+          'gpt',
+          'gpt-api',
+          'gpt-plan-local',
+          'gpt-plan-cloud',
+        ].includes(type)
+      )
         throw new Error(`agents.${key}.agent.type is unknown`);
       if (
         (accounts[account].provider === 'kindroid' && type !== 'kindroid') ||
         (accounts[account].provider === 'openai' &&
           !['gpt', 'gpt-api'].includes(type)) ||
-        (accounts[account].provider === 'openai-plan' && type !== 'gpt-plan')
+        (accounts[account].provider === 'openai-plan' &&
+          !['gpt-plan-local', 'gpt-plan-cloud'].includes(type))
       )
         throw new Error(
           `agents.${key}.agent.type does not match its provider account`,
@@ -376,7 +402,7 @@ export function validateConfig(value: unknown): OctagonConfig {
       const threadId = target.thread_id;
       if (
         threadId !== undefined &&
-        (type !== 'gpt-plan' ||
+        (type !== 'gpt-plan-local' ||
           typeof threadId !== 'string' ||
           !/^[A-Za-z0-9][A-Za-z0-9_-]+$/.test(threadId))
       )
@@ -386,13 +412,46 @@ export function validateConfig(value: unknown): OctagonConfig {
       const workspace = target.workspace;
       if (
         workspace !== undefined &&
-        (type !== 'gpt-plan' ||
+        (type !== 'gpt-plan-local' ||
           typeof workspace !== 'string' ||
           !workspace.trim())
       )
         throw new Error(
-          `agents.${key}.agent.workspace requires a nonempty gpt-plan workspace`,
+          `agents.${key}.agent.workspace requires a nonempty gpt-plan-local workspace`,
         );
+      const environment = target.environment;
+      const branch = target.branch;
+      const attempts = target.attempts;
+      const pollSeconds = target.poll_seconds;
+      if (type === 'gpt-plan-cloud') {
+        if (target.id !== undefined)
+          throw new Error(
+            `agents.${key}.agent.id is not supported by gpt-plan-cloud; configure environment instead`,
+          );
+        string(environment, `agents.${key}.agent.environment`);
+        string(branch, `agents.${key}.agent.branch`);
+      } else if (
+        environment !== undefined ||
+        branch !== undefined ||
+        attempts !== undefined ||
+        pollSeconds !== undefined
+      )
+        throw new Error(
+          `agents.${key}.agent cloud settings require gpt-plan-cloud`,
+        );
+      const cloudAttempts =
+        type === 'gpt-plan-cloud'
+          ? integer(attempts ?? 1, `agents.${key}.agent.attempts`, 1, 4)
+          : undefined;
+      const cloudPollSeconds =
+        type === 'gpt-plan-cloud'
+          ? integer(
+              pollSeconds ?? 15,
+              `agents.${key}.agent.poll_seconds`,
+              1,
+              300,
+            )
+          : undefined;
       const rawSecrets = row.secrets ?? [];
       if (!Array.isArray(rawSecrets))
         throw new Error(`agents.${key}.secrets must be a list`);
@@ -405,9 +464,9 @@ export function validateConfig(value: unknown): OctagonConfig {
       });
       if (new Set(agentSecrets).size !== agentSecrets.length)
         throw new Error(`agents.${key}.secrets contains duplicates`);
-      if (agentSecrets.length && !['gpt-api', 'gpt-plan'].includes(type))
+      if (agentSecrets.length && !['gpt-api', 'gpt-plan-local'].includes(type))
         throw new Error(
-          `agents.${key}.secrets requires a gpt-api or gpt-plan agent`,
+          `agents.${key}.secrets requires a gpt-api or gpt-plan-local agent`,
         );
       const exposed = agentSecrets.map((secret) => secrets[secret].expose_as);
       if (new Set(exposed).size !== exposed.length)
@@ -436,7 +495,10 @@ export function validateConfig(value: unknown): OctagonConfig {
           ...dmPolicy,
           agent: {
             type: type as AgentType,
-            id: string(target.id, `agents.${key}.agent.id`),
+            id:
+              type === 'gpt-plan-cloud'
+                ? (environment as string)
+                : string(target.id, `agents.${key}.agent.id`),
             ...(effort === undefined ? {} : { effort: effort as AgentEffort }),
             ...(instructions === undefined ? {} : { instructions }),
             ...(conversationId === undefined
@@ -445,6 +507,14 @@ export function validateConfig(value: unknown): OctagonConfig {
             ...(sessionId === undefined ? {} : { session_id: sessionId }),
             ...(threadId === undefined ? {} : { thread_id: threadId }),
             ...(workspace === undefined ? {} : { workspace }),
+            ...(type !== 'gpt-plan-cloud'
+              ? {}
+              : {
+                  environment: environment as string,
+                  branch: branch as string,
+                  attempts: cloudAttempts,
+                  poll_seconds: cloudPollSeconds,
+                }),
           },
           account,
           discord_bot_id: id(
@@ -505,7 +575,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'shutdown_timeout_ms',
   ]);
   return {
-    version: 5,
+    version: 6,
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',

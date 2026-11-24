@@ -10,7 +10,7 @@ import {
 } from '../native/types';
 import { dmResponseInstructions } from './dm-protocol';
 import { OctagonConfig } from './config';
-import { externalFailure } from './diagnostics';
+import { externalFailure, SafeDiagnosticError } from './diagnostics';
 import { ConversationStore } from './store';
 
 interface RpcResponse {
@@ -39,7 +39,7 @@ interface ThreadResult {
   thread: { id: string; turns?: Turn[] };
 }
 
-export interface GptPlanAppServer {
+export interface GptPlanLocalAppServer {
   startThread(input: {
     model: string;
     effort?: string;
@@ -109,7 +109,7 @@ const operationalEnvironment = [
 ] as const;
 
 /** A minimal newline-delimited JSON-RPC client for one local Codex worker. */
-export class CodexAppServer implements GptPlanAppServer {
+export class CodexAppServer implements GptPlanLocalAppServer {
   private readonly process: ChildProcessWithoutNullStreams;
   private readonly events = new EventEmitter();
   private readonly pending = new Map<number, Deferred>();
@@ -148,8 +148,16 @@ export class CodexAppServer implements GptPlanAppServer {
     // Consume diagnostics so a noisy child cannot block. Never forward raw output:
     // a local tool may accidentally print a configured credential.
     this.process.stderr.resume();
-    this.process.once('error', () => this.fail('Codex app-server failed'));
-    this.process.once('exit', () => this.fail('Codex app-server stopped'));
+    this.process.once('error', (error: NodeJS.ErrnoException) =>
+      this.fail(
+        error.code === 'ENOENT'
+          ? new PermanentFailure(`Codex executable not found: ${input.command}`)
+          : new Error('Codex app-server failed'),
+      ),
+    );
+    this.process.once('exit', () =>
+      this.fail(new Error('Codex app-server stopped')),
+    );
     input.signal.addEventListener('abort', () => void this.close(), {
       once: true,
     });
@@ -169,7 +177,7 @@ export class CodexAppServer implements GptPlanAppServer {
     try {
       message = JSON.parse(line) as RpcResponse;
     } catch {
-      this.fail('Codex app-server returned invalid JSON');
+      this.fail(new Error('Codex app-server returned invalid JSON'));
       return;
     }
     if (message.id !== undefined) {
@@ -190,10 +198,9 @@ export class CodexAppServer implements GptPlanAppServer {
     this.events.emit(message.method, message.params);
   }
 
-  private fail(message: string): void {
+  private fail(error: Error): void {
     if (this.closed) return;
     this.closed = true;
-    const error = new Error(message);
     for (const deferred of this.pending.values()) {
       clearTimeout(deferred.timer);
       deferred.reject(error);
@@ -354,7 +361,7 @@ export class CodexAppServer implements GptPlanAppServer {
   }
 }
 
-export interface GptPlanPoolOptions {
+export interface GptPlanLocalPoolOptions {
   signal: AbortSignal;
   timeoutMs: number;
   secretValues: Record<string, Record<string, string>>;
@@ -364,31 +371,31 @@ export interface GptPlanPoolOptions {
     secrets: Record<string, string>;
     signal: AbortSignal;
     timeoutMs: number;
-  }) => GptPlanAppServer;
+  }) => GptPlanLocalAppServer;
 }
 
 /** Own one app-server process and one durable thread for each plan agent. */
-export class GptPlanPool {
-  private readonly clients = new Map<string, GptPlanAppServer>();
+export class GptPlanLocalPool {
+  private readonly clients = new Map<string, GptPlanLocalAppServer>();
 
   constructor(
     private readonly config: OctagonConfig,
     private readonly store: ConversationStore,
-    private readonly options: GptPlanPoolOptions,
+    private readonly options: GptPlanLocalPoolOptions,
   ) {}
 
   async initialize(): Promise<void> {
     let initializing: string | undefined;
     try {
       for (const [id, agent] of Object.entries(this.config.agents)) {
-        if (agent.agent.type !== 'gpt-plan') continue;
+        if (agent.agent.type !== 'gpt-plan-local') continue;
         initializing = id;
         const account = this.config.accounts[agent.account];
         const workspace = agent.agent.workspace ?? process.cwd();
         const configuredId = agent.agent.thread_id;
         let state = this.store.auditProviderState(
           id,
-          'gpt-plan',
+          'gpt-plan-local',
           agent.agent.id,
           configuredId,
         );
@@ -429,6 +436,11 @@ export class GptPlanPool {
       }
     } catch (error) {
       await this.close();
+      if (
+        error instanceof PermanentFailure ||
+        error instanceof SafeDiagnosticError
+      )
+        throw error;
       throw externalFailure(
         `Cannot initialize ChatGPT-plan agent${initializing ? ` ${initializing}` : ''}`,
         error,
@@ -436,7 +448,7 @@ export class GptPlanPool {
     }
   }
 
-  client(id: string): GptPlanAppServer {
+  client(id: string): GptPlanLocalAppServer {
     const client = this.clients.get(id);
     if (!client) throw new Error('GPT plan agent is not initialized');
     return client;
@@ -450,21 +462,23 @@ export class GptPlanPool {
   }
 }
 
-export class OctagonGptPlan implements AgentTransport {
+export class OctagonGptPlanLocal implements AgentTransport {
   private readonly threadId: string;
 
   constructor(
     private readonly store: ConversationStore,
     private readonly id: string,
-    private readonly client: GptPlanAppServer,
+    private readonly client: GptPlanLocalAppServer,
     private readonly timeoutMs: number,
     identityStore: ConversationStore = store,
   ) {
     const agent = store.config.agents[id];
-    if (!agent || agent.agent.type !== 'gpt-plan')
-      throw new Error('GPT plan transport requires a gpt-plan agent');
+    if (!agent || agent.agent.type !== 'gpt-plan-local')
+      throw new Error(
+        'GPT plan local transport requires a gpt-plan-local agent',
+      );
     const state = identityStore.providerState(id);
-    if (!state?.remote_id || state.type !== 'gpt-plan')
+    if (!state?.remote_id || state.type !== 'gpt-plan-local')
       throw new Error('GPT plan thread is not initialized');
     this.threadId = state.remote_id;
   }

@@ -1,12 +1,14 @@
 import { AgentTransport } from '../native/types';
 import { OctagonCodex } from './codex';
-import { GptPlanPool, OctagonGptPlan } from './gpt-plan';
+import { GptPlanCloudPool, OctagonGptPlanCloud } from './gpt-plan-cloud';
+import { GptPlanLocalPool, OctagonGptPlanLocal } from './gpt-plan';
 import { OctagonKindroid } from './kindroid';
 import { OctagonOpenAI } from './openai';
 import { ConversationStore } from './store';
 
 export interface AgentBinding {
-  provider: 'kindroid' | 'gpt' | 'gpt-api' | 'gpt-plan';
+  provider:
+    'kindroid' | 'gpt' | 'gpt-api' | 'gpt-plan-local' | 'gpt-plan-cloud';
   agent: AgentTransport;
   reserve: (account: string, reconciliation: boolean) => number | null;
   cooldown: (account: string, at: number) => void;
@@ -21,7 +23,8 @@ export function createAgentBinding(
     now: () => number;
     timeoutMs: number;
     signal: AbortSignal;
-    gptPlan?: GptPlanPool;
+    gptPlanLocal?: GptPlanLocalPool;
+    gptPlanCloud?: GptPlanCloudPool;
   },
   rateStore: ConversationStore = store,
 ): AgentBinding {
@@ -39,20 +42,30 @@ export function createAgentBinding(
   return {
     provider: agent.agent.type,
     agent:
-      agent.agent.type === 'gpt-plan'
-        ? new OctagonGptPlan(
+      agent.agent.type === 'gpt-plan-local'
+        ? new OctagonGptPlanLocal(
             store,
             id,
-            options.gptPlan?.client(id) ??
+            options.gptPlanLocal?.client(id) ??
               (() => {
-                throw new Error('GPT plan pool is not configured');
+                throw new Error('GPT plan local pool is not configured');
               })(),
             options.timeoutMs,
             rateStore,
           )
-        : agent.agent.type === 'gpt-api'
-          ? new OctagonCodex(store, id, apiKey, options, rateStore)
-          : new OctagonOpenAI(store, id, apiKey, options, rateStore),
+        : agent.agent.type === 'gpt-plan-cloud'
+          ? new OctagonGptPlanCloud(
+              store,
+              id,
+              options.gptPlanCloud?.client(id) ??
+                (() => {
+                  throw new Error('GPT plan cloud pool is not configured');
+                })(),
+              options.signal,
+            )
+          : agent.agent.type === 'gpt-api'
+            ? new OctagonCodex(store, id, apiKey, options, rateStore)
+            : new OctagonOpenAI(store, id, apiKey, options, rateStore),
     reserve: (name) => rateStore.cooldownUntil(name),
     cooldown: (name, at) => rateStore.cooldown(name, at),
   };

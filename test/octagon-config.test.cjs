@@ -9,9 +9,9 @@ const {
 
 const yaml = readFileSync('octagon.example.yaml', 'utf8');
 
-test('version 5 config describes DM-only agents and resolves secrets separately', () => {
+test('version 6 config describes DM-only agents and resolves secrets separately', () => {
   const config = parseConfig(yaml);
-  assert.equal(config.version, 5);
+  assert.equal(config.version, 6);
   assert.deepEqual(config.agents.agent.dm_whitelist, ['800']);
   assert.equal(config.accounts.kindroid.provider, 'kindroid');
   assert.equal(config.agents.agent.agent.id, 'your_kindroid_agent_id');
@@ -103,7 +103,10 @@ test('hosted Codex secrets resolve locally and validate their proxy boundary', (
   assert.throws(() => validateConfig(reserved), /reserved/);
   const gpt = structuredClone(config);
   gpt.agents.agent.agent.type = 'gpt';
-  assert.throws(() => validateConfig(gpt), /requires a gpt-api or gpt-plan/);
+  assert.throws(
+    () => validateConfig(gpt),
+    /requires a gpt-api or gpt-plan-local/,
+  );
   const duplicate = structuredClone(config);
   duplicate.secrets.other = {
     value_env: 'OTHER_TOKEN',
@@ -114,7 +117,7 @@ test('hosted Codex secrets resolve locally and validate their proxy boundary', (
   assert.throws(() => validateConfig(duplicate), /duplicate environment/);
 });
 
-test('ChatGPT plan targets use Codex login instead of an API key', () => {
+test('ChatGPT plan local and cloud targets use Codex login instead of an API key', () => {
   const config = parseConfig(yaml);
   config.accounts.plan = {
     provider: 'openai-plan',
@@ -122,14 +125,14 @@ test('ChatGPT plan targets use Codex login instead of an API key', () => {
   };
   config.agents.agent.account = 'plan';
   config.agents.agent.agent = {
-    type: 'gpt-plan',
+    type: 'gpt-plan-local',
     id: 'gpt-6.1',
     effort: 'high',
     workspace: './worker',
     thread_id: '019abc_worker',
   };
   const validated = validateConfig(config);
-  assert.equal(validated.agents.agent.agent.type, 'gpt-plan');
+  assert.equal(validated.agents.agent.agent.type, 'gpt-plan-local');
   assert.equal(validated.accounts.plan.api_key_env, undefined);
   assert.equal(
     resolveCredentials(validated, {
@@ -144,13 +147,40 @@ test('ChatGPT plan targets use Codex login instead of an API key', () => {
   const mismatch = structuredClone(config);
   mismatch.agents.agent.agent.type = 'gpt-api';
   assert.throws(() => validateConfig(mismatch), /does not match/);
+
+  const cloud = structuredClone(config);
+  cloud.agents.agent.agent = {
+    type: 'gpt-plan-cloud',
+    environment: 'ccarenv_worker',
+    branch: 'main',
+    effort: 'high',
+    attempts: 2,
+    poll_seconds: 10,
+  };
+  const cloudTarget = validateConfig(cloud).agents.agent.agent;
+  assert.equal(cloudTarget.type, 'gpt-plan-cloud');
+  assert.equal(cloudTarget.id, 'ccarenv_worker');
+  assert.equal(cloudTarget.branch, 'main');
+  assert.equal(cloudTarget.attempts, 2);
+  assert.equal(cloudTarget.poll_seconds, 10);
+  const cloudWithId = structuredClone(cloud);
+  cloudWithId.agents.agent.agent.id = 'gpt-6-sol';
+  assert.throws(() => validateConfig(cloudWithId), /id is not supported/);
+  const cloudSecret = structuredClone(cloud);
+  cloudSecret.secrets.github = {
+    value_env: 'GH_TOKEN',
+    expose_as: 'GH_TOKEN',
+    allowed_hosts: ['github.com'],
+  };
+  cloudSecret.agents.agent.secrets = ['github'];
+  assert.throws(() => validateConfig(cloudSecret), /gpt-plan-local/);
 });
 
 test('retired room and scheduling settings fail instead of silently lingering', () => {
   for (const setting of ['room: {}', 'response: {}', 'proactive: {}'])
     assert.throws(() => parseConfig(`${yaml}\n${setting}\n`), /not supported/);
   assert.throws(
-    () => parseConfig(yaml.replace('version: 5', 'version: 3')),
+    () => parseConfig(yaml.replace('version: 6', 'version: 3')),
     /Unsupported Octagon configuration version/,
   );
 });

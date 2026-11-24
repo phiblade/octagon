@@ -61,7 +61,9 @@ function fixture(t, c = config(), fault) {
           ? agent.agent.conversation_id
           : agent.agent.type === 'gpt-api'
             ? agent.agent.session_id
-            : agent.agent.thread_id,
+            : agent.agent.type === 'gpt-plan-local'
+              ? agent.agent.thread_id
+              : undefined,
       );
     }
   };
