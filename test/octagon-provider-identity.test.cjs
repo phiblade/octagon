@@ -1,0 +1,132 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { validateConfig } = require('../dist/octagon/config');
+const {
+  initializeOpenAIIdentities,
+} = require('../dist/octagon/openai-identity');
+const { ConversationStore } = require('../dist/octagon/store');
+const { config } = require('./helpers/octagon.cjs');
+
+function openaiAgents() {
+  const c = config(2);
+  c.accounts.openai = {
+    provider: 'openai',
+    api_key_env: 'OPENAI_API_KEY',
+    base_url: 'https://openai.example/v1',
+  };
+  c.agents.host.account = 'openai';
+  c.agents.host.agent = {
+    type: 'gpt',
+    id: 'gpt-5.1',
+    instructions: 'Be concise.',
+  };
+  c.agents.guest.account = 'openai';
+  c.agents.guest.agent = {
+    type: 'codex',
+    id: 'gpt-6.2-astra',
+    instructions: 'Work carefully.',
+  };
+  return validateConfig(c);
+}
+
+function ledger(c, path = ':memory:') {
+  const root = structuredClone(c);
+  root.agents = {};
+  return new ConversationStore(path, root, () => 0, undefined, undefined, {
+    scope: 'ledger',
+  });
+}
+
+test('new GPT and Codex identities are created once and reused durably', async (t) => {
+  const c = openaiAgents();
+  const dir = mkdtempSync(join(tmpdir(), 'octagon-provider-test-'));
+  const path = join(dir, 'octagon.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let store = ledger(c, path);
+  const requests = [];
+  const fetch = async (input, init) => {
+    const url = String(input);
+    requests.push({ url, init, body: JSON.parse(init.body) });
+    if (url.endsWith('/conversations'))
+      return Response.json({
+        id: 'conv_created',
+        object: 'conversation',
+        created_at: 1,
+        metadata: {},
+      });
+    if (url.endsWith('/agents/sessions'))
+      return Response.json({ id: 'sess_created', status: 'idle' });
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  try {
+    await initializeOpenAIIdentities(
+      c,
+      { host: 'sk-test', guest: 'sk-test' },
+      store,
+      { fetch },
+    );
+    assert.equal(store.providerState('host').remote_id, 'conv_created');
+    assert.equal(store.providerState('guest').remote_id, 'sess_created');
+    assert.equal(requests.length, 2);
+    const codex = requests.find((request) =>
+      request.url.endsWith('/agents/sessions'),
+    );
+    assert.deepEqual(codex.body.environment, {
+      type: 'openai_hosted',
+      network: { access: 'enabled' },
+    });
+    assert.equal(codex.body.agent.model, 'gpt-6.2-astra');
+    assert.match(codex.body.agent.instructions, /action: reply/);
+
+    store.close();
+    store = ledger(c, path);
+    await initializeOpenAIIdentities(
+      c,
+      { host: 'sk-test', guest: 'sk-test' },
+      store,
+      { fetch },
+    );
+    assert.equal(requests.length, 2);
+
+    const changed = structuredClone(c);
+    changed.agents.host.agent.conversation_id = 'conv_different';
+    await assert.rejects(
+      initializeOpenAIIdentities(
+        changed,
+        { host: 'sk-test', guest: 'sk-test' },
+        store,
+        { fetch },
+      ),
+      /differs from durable state/,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test('a configured identity fills an empty durable provider row without API work', async () => {
+  const c = openaiAgents();
+  const store = ledger(c);
+  store.auditProviderState('host', 'gpt', 'gpt-5.1');
+  c.agents.host.agent.conversation_id = 'conv_seeded';
+  c.agents.guest.agent.session_id = 'sess_seeded';
+  try {
+    await initializeOpenAIIdentities(
+      c,
+      { host: 'sk-test', guest: 'sk-test' },
+      store,
+      {
+        fetch: async () => {
+          throw new Error('No API call expected');
+        },
+      },
+    );
+    assert.equal(store.providerState('host').remote_id, 'conv_seeded');
+    assert.equal(store.providerState('guest').remote_id, 'sess_seeded');
+  } finally {
+    store.close();
+  }
+});

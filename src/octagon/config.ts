@@ -2,6 +2,8 @@ import { parseDocument } from 'yaml';
 
 export type ProviderType = 'kindroid' | 'openai';
 
+export type AgentType = 'kindroid' | 'gpt' | 'codex';
+
 export interface ProviderAccountConfig {
   provider: ProviderType;
   api_key_env: string;
@@ -10,12 +12,16 @@ export interface ProviderAccountConfig {
 }
 
 export interface AgentTargetConfig {
+  /** Runtime/harness selected behind the provider account. */
+  type: AgentType;
   /** Provider-native target: a Kindroid ID or OpenAI model name. */
   id: string;
   /** OpenAI Responses API instructions prepended to each turn. */
   instructions?: string;
   /** Optional durable OpenAI Conversations API conversation identifier. */
   conversation_id?: string;
+  /** Optional durable OpenAI Agents API session identifier. */
+  session_id?: string;
 }
 
 export interface AgentConfig {
@@ -27,7 +33,7 @@ export interface AgentConfig {
 }
 
 export interface OctagonConfig {
-  version: 2;
+  version: 3;
   database_path: string;
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
@@ -154,7 +160,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'delivery',
     'runtime',
   ]);
-  if (root.version !== 2)
+  if (root.version !== 3)
     throw new Error('Unsupported Octagon configuration version');
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
@@ -195,22 +201,44 @@ export function validateConfig(value: unknown): OctagonConfig {
       if (!Object.prototype.hasOwnProperty.call(accounts, account))
         throw new Error(`agents.${key}.account is unknown`);
       const target = object(row.agent, `agents.${key}.agent`, [
+        'type',
         'id',
         'instructions',
         'conversation_id',
+        'session_id',
       ]);
+      const type = string(target.type, `agents.${key}.agent.type`);
+      if (!['kindroid', 'gpt', 'codex'].includes(type))
+        throw new Error(`agents.${key}.agent.type is unknown`);
+      if (
+        (accounts[account].provider === 'kindroid' && type !== 'kindroid') ||
+        (accounts[account].provider === 'openai' && type === 'kindroid')
+      )
+        throw new Error(
+          `agents.${key}.agent.type does not match its provider account`,
+        );
       const instructions = target.instructions;
       if (instructions !== undefined && typeof instructions !== 'string')
         throw new Error(`agents.${key}.agent.instructions must be a string`);
       const conversationId = target.conversation_id;
       if (
         conversationId !== undefined &&
-        (accounts[account].provider !== 'openai' ||
+        (type !== 'gpt' ||
           typeof conversationId !== 'string' ||
           !/^conv_[A-Za-z0-9_-]+$/.test(conversationId))
       )
         throw new Error(
           `agents.${key}.agent.conversation_id must be an OpenAI conversation ID`,
+        );
+      const sessionId = target.session_id;
+      if (
+        sessionId !== undefined &&
+        (type !== 'codex' ||
+          typeof sessionId !== 'string' ||
+          !/^[A-Za-z][A-Za-z0-9_-]+$/.test(sessionId))
+      )
+        throw new Error(
+          `agents.${key}.agent.session_id must be an OpenAI agent session ID`,
         );
       const rawUsers = row.dm_users ?? [];
       if (!Array.isArray(rawUsers))
@@ -225,11 +253,13 @@ export function validateConfig(value: unknown): OctagonConfig {
         {
           dm_users: dmUsers,
           agent: {
+            type: type as AgentType,
             id: string(target.id, `agents.${key}.agent.id`),
             ...(instructions === undefined ? {} : { instructions }),
             ...(conversationId === undefined
               ? {}
               : { conversation_id: conversationId }),
+            ...(sessionId === undefined ? {} : { session_id: sessionId }),
           },
           account,
           discord_bot_id: id(
@@ -252,7 +282,7 @@ export function validateConfig(value: unknown): OctagonConfig {
   )
     throw new Error('Duplicate discord_bot_id');
   const exclusiveTargets = Object.values(agents)
-    .filter((agent) => accounts[agent.account].provider === 'kindroid')
+    .filter((agent) => agent.agent.type === 'kindroid')
     .map((agent) => agent.agent.id);
   if (new Set(exclusiveTargets).size !== exclusiveTargets.length)
     throw new Error('Duplicate Kindroid agent ID');
@@ -261,6 +291,11 @@ export function validateConfig(value: unknown): OctagonConfig {
     .filter((entry): entry is string => entry !== undefined);
   if (new Set(conversations).size !== conversations.length)
     throw new Error('Duplicate OpenAI conversation ID');
+  const sessions = Object.values(agents)
+    .map((agent) => agent.agent.session_id)
+    .filter((entry): entry is string => entry !== undefined);
+  if (new Set(sessions).size !== sessions.length)
+    throw new Error('Duplicate OpenAI agent session ID');
   const delivery = object(root.delivery ?? {}, 'delivery', [
     'max_chars',
     'retry_base_ms',
@@ -279,7 +314,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'shutdown_timeout_ms',
   ]);
   return {
-    version: 2,
+    version: 3,
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',

@@ -22,6 +22,7 @@ function openaiConfig() {
   };
   c.agents.host.account = 'openai';
   c.agents.host.agent = {
+    type: 'gpt',
     id: 'gpt-5.1',
     instructions: 'Speak as the host.',
     conversation_id: 'conv_octagon_host',
@@ -86,6 +87,7 @@ test('OpenAI DM requests include the structured private-response contract', asyn
     undefined,
     conversation,
   );
+  store.auditProviderState('host', 'gpt', 'gpt-5.1', 'conv_octagon_host');
   try {
     let body;
     const api = new OctagonOpenAI(store, 'host', 'sk-private', {

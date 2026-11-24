@@ -7,13 +7,11 @@ import {
   RejectedRequest,
 } from '../native/types';
 import { dmResponseInstructions } from './dm-protocol';
+import { OpenAIClientOptions } from './openai-client';
 import { ConversationStore } from './store';
 
-export interface OpenAIOptions {
-  fetch?: typeof fetch;
+export interface OpenAIOptions extends OpenAIClientOptions {
   now?: () => number;
-  timeoutMs?: number;
-  signal?: AbortSignal;
 }
 
 function retryAfter(value: string | null, now: number): number {
@@ -55,19 +53,26 @@ export function parseOpenAIResponse(value: unknown): AgentReply {
 /** OpenAI Responses API provider. Unknown POST outcomes remain blocked for safe review. */
 export class OctagonOpenAI implements AgentTransport {
   private readonly baseUrl: string;
+  private readonly conversationId: string;
 
   constructor(
     private readonly store: ConversationStore,
     private readonly id: string,
     private readonly apiKey: string,
     private readonly options: OpenAIOptions = {},
+    identityStore: ConversationStore = store,
   ) {
     const agent = store.config.agents[id];
-    if (!agent) throw new Error('Unknown agent');
+    if (!agent || agent.agent.type !== 'gpt')
+      throw new Error('OpenAI transport requires a GPT agent');
     const account = store.config.accounts[agent.account];
     if (account.provider !== 'openai')
       throw new Error('OpenAI transport requires an OpenAI provider account');
     if (!apiKey.trim()) throw new Error('OpenAI API key is required');
+    const state = identityStore.providerState(id);
+    if (!state?.remote_id || state.type !== 'gpt')
+      throw new Error('OpenAI conversation is not initialized');
+    this.conversationId = state.remote_id;
     this.baseUrl = account.base_url ?? 'https://api.openai.com/v1';
   }
 
@@ -110,9 +115,7 @@ export class OctagonOpenAI implements AgentTransport {
             input: batch.payload,
             store: true,
             ...(instructions ? { instructions } : {}),
-            ...(target.conversation_id === undefined
-              ? {}
-              : { conversation: target.conversation_id }),
+            conversation: this.conversationId,
           }),
         },
       );

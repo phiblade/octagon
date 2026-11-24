@@ -9,6 +9,7 @@ import {
   discordDirectConversation,
 } from './discord';
 import { createAgentBinding } from './provider';
+import { initializeOpenAIIdentities } from './openai-identity';
 import { Log, ConversationRuntime } from './runtime';
 import { ConversationStore } from './store';
 
@@ -276,12 +277,28 @@ export function createConversationBridge(
       if (stopped) return Promise.reject(new Error('Bridge is stopped'));
       starting = (async () => {
         let cancel: (() => void) | undefined;
-        const deadline = new Promise<never>((_, reject) => {
-          cancel = clock.schedule(config.runtime.discord_ready_timeout_ms, () =>
-            reject(new Error('Discord startup timed out')),
-          );
-        });
         try {
+          await initializeOpenAIIdentities(
+            config,
+            Object.fromEntries(
+              Object.entries(credentials).map(([id, value]) => [
+                id,
+                value.providerApiKey,
+              ]),
+            ),
+            root,
+            {
+              fetch: options.fetch,
+              timeoutMs: config.runtime.provider_timeout_ms,
+              signal: abort.signal,
+            },
+          );
+          const deadline = new Promise<never>((_, reject) => {
+            cancel = clock.schedule(
+              config.runtime.discord_ready_timeout_ms,
+              () => reject(new Error('Discord startup timed out')),
+            );
+          });
           await Promise.race([
             (async () => {
               await Promise.all(
