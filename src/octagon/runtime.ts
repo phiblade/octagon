@@ -8,11 +8,13 @@ import {
 } from '../native/types';
 import { systemClock } from '../native/delivery';
 import {
+  AgentStatusPhase,
   HubMessage,
   HubMessageReference,
   Publication,
   PublicationTransport,
 } from './hub';
+import { AgentStatusReporter } from './status';
 import { Exchange, ConversationStore } from './store';
 
 export interface Transports {
@@ -23,6 +25,8 @@ export interface Transports {
   agent: AgentTransport;
   provider?: string;
   publication: PublicationTransport;
+  /** Conversation-local reporter aggregated into the hub-wide agent status. */
+  status?: AgentStatusReporter;
   /** Reconnect/permission checks wake this conversation when the agent can operate again. */
   available?: () => boolean;
 }
@@ -66,7 +70,7 @@ export class ConversationRuntime {
   }
 
   start(): void {
-    this.wake();
+    for (const worker of this.workers) worker.start();
   }
 
   wake(): void {
@@ -129,6 +133,35 @@ class Worker {
     return !!this.running;
   }
 
+  start(): void {
+    const active = this.store.active(this.id);
+    if (active?.state === 'in_flight' || active?.state === 'uncertain')
+      this.status('blocked', 'Provider outcome unknown');
+    else if (active?.state === 'blocked')
+      this.status(
+        active.error === 'Permanent provider rejection' ? 'error' : 'blocked',
+        active.error === 'Permanent provider rejection'
+          ? 'Provider request failed'
+          : 'Provider outcome unknown',
+      );
+    else if (active?.state === 'confirmed') {
+      const publication = this.store.nextPublication(active.id);
+      if (
+        publication?.state === 'in_flight' ||
+        publication?.state === 'uncertain' ||
+        publication?.state === 'blocked'
+      )
+        this.status(
+          publication.state === 'blocked' ? 'error' : 'blocked',
+          publication.state === 'blocked'
+            ? 'Reply delivery failed'
+            : 'Reply delivery uncertain',
+        );
+      else this.status('idle');
+    } else this.status('idle');
+    this.wake();
+  }
+
   wake(): void {
     if (this.stopped || this.fatal) return;
     this.dirty = true;
@@ -144,6 +177,7 @@ class Worker {
       })
       .catch((error) => {
         this.fatal = error;
+        this.status('error', 'Local coordination failure');
         this.log('fatal', {
           agent: this.id,
           error:
@@ -166,6 +200,15 @@ class Worker {
     this.cancel?.();
     this.cancel = undefined;
     await this.running;
+    this.api.status?.close();
+  }
+
+  private status(phase: AgentStatusPhase, detail?: string): void {
+    this.api.status?.set({
+      phase,
+      ...(detail ? { detail } : {}),
+      since: this.clock.now(),
+    });
   }
 
   private wait(at: number | null): void {
@@ -273,6 +316,21 @@ class Worker {
       reconciling && !throttled,
     );
     this.log(state, { agent: this.id, kind, id: op.id, retry_at: at });
+    if (error instanceof PermanentFailure)
+      this.status(
+        'error',
+        kind === 'batches'
+          ? 'Provider request failed'
+          : 'Reply delivery failed',
+      );
+    else if (state === 'uncertain' || state === 'blocked')
+      this.status(
+        'blocked',
+        kind === 'batches'
+          ? 'Provider outcome unknown'
+          : 'Reply delivery uncertain',
+      );
+    else this.status('idle');
     this.wait(state === 'blocked' ? null : at);
     this.wakeConversation();
   }
@@ -283,6 +341,10 @@ class Worker {
   ): Promise<boolean> {
     if (!uncertain) this.store.begin('batches', op.id);
     op = this.store.exchange(op.id);
+    this.status(
+      'working',
+      uncertain ? 'Checking previous work' : 'Processing a direct message',
+    );
     this.log(uncertain ? 'agent_reconcile' : 'agent_send', {
       agent: this.id,
       provider: this.api.provider ?? 'test',
@@ -311,6 +373,7 @@ class Worker {
       this.failure('batches', op, error, uncertain);
       return false;
     }
+    this.status('idle');
     this.wakeConversation();
     const confirmed = this.store.exchange(op.id);
     this.log('agent_confirmed', {
@@ -352,6 +415,7 @@ class Worker {
       return false;
     }
     this.store.confirmPublication(publication.id, remoteId);
+    this.status('idle');
     this.log('publication_confirmed', {
       agent: this.id,
       remote_id: remoteId,

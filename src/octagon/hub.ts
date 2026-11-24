@@ -74,6 +74,20 @@ export interface PublicationTransport {
   ): Promise<Reconciliation<{ remoteId: string }>>;
 }
 
+export type AgentStatusPhase = 'idle' | 'working' | 'blocked' | 'error';
+
+/** Semantic agent state independent of any hub's presence vocabulary. */
+export interface AgentStatus {
+  phase: AgentStatusPhase;
+  detail?: string;
+  since: number;
+}
+
+/** A hub-wide status publisher. One agent may have several conversation scopes. */
+export interface AgentStatusTransport {
+  set(agentId: string, status: AgentStatus): void;
+}
+
 export function agentParticipant(
   id: string,
   displayName = id,

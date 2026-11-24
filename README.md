@@ -17,6 +17,8 @@ prototype. The runnable surface is deliberately small:
   requests, private notes, outbound publications, retries, and recovery state
   are durable in SQLite.
 - Provider replies use `action: reply`, `action: note`, or `action: ignore`.
+- Agent work state is exposed through a hub-neutral status layer and Discord
+  presence.
 
 Room participation, priority queues, response phases, `next.`/`done.` controls,
 roles, narrators, and proactive conversation timers have been removed. Rooms
@@ -138,6 +140,10 @@ npm run format:check
 
 Automated checks use mocked networks. Live Discord/provider operation should be
 treated as experimental until a fresh DM-only trial has been completed.
+
+During that trial, Discord shows each bot as available, working, blocked, or in
+need of attention. Status is global per agent across its DMs. The runtime owns
+the phase; provider streaming may add more specific work detail later.
 
 The inherited single-agent connector remains available as `npm run
 start:native`; Octagon reuses some of its delivery primitives but does not

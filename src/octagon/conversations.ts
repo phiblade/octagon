@@ -5,12 +5,14 @@ import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import {
   connectOctagonDiscord,
   createDiscordClient,
+  createDiscordStatusTransport,
   DiscordDirectBinding,
   discordDirectConversation,
 } from './discord';
 import { createAgentBinding } from './provider';
 import { initializeOpenAIIdentities } from './openai-identity';
 import { Log, ConversationRuntime } from './runtime';
+import { AgentStatusCoordinator } from './status';
 import { ConversationStore } from './store';
 
 interface Scope {
@@ -42,6 +44,8 @@ export function createConversationBridge(
   const clock = options.clock ?? systemClock;
   const log =
     options.log ?? ((event, detail) => console.log('[octagon]', event, detail));
+  const discordStatus = createDiscordStatusTransport(clients, log);
+  const statuses = new AgentStatusCoordinator(discordStatus);
   const scopes: Scope[] = [];
   const abort = new AbortController();
   let running = false,
@@ -139,6 +143,7 @@ export function createConversationBridge(
       conversation,
       { scope: key, shared: root },
     );
+    const status = statuses.reporter(agent, key);
     let discord: ReturnType<typeof connectOctagonDiscord>;
     try {
       discord = connectOctagonDiscord(store, binding, wake, {
@@ -147,6 +152,7 @@ export function createConversationBridge(
         log: scopeLog(key),
         onFatal: fatal,
         sharedClients: true,
+        status: discordStatus,
       });
       const runtime = new ConversationRuntime(
         store,
@@ -167,6 +173,7 @@ export function createConversationBridge(
                 root,
               ),
               publication: discord.publication,
+              status,
               available: () => running && discord.available(id),
               canGenerate: () => canGenerate(id, store),
             },
@@ -178,6 +185,7 @@ export function createConversationBridge(
       );
       scopes.push({ key, store, discord, runtime });
     } catch (e) {
+      status.close();
       store.close();
       throw e;
     }
