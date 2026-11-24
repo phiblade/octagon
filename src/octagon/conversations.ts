@@ -17,6 +17,7 @@ import {
 } from './discord';
 import { createAgentBinding } from './provider';
 import { initializeOpenAIIdentities } from './openai-identity';
+import { GptPlanPool } from './gpt-plan';
 import { Log, ConversationRuntime } from './runtime';
 import { AgentStatusCoordinator } from './status';
 import { ConversationStore } from './store';
@@ -82,6 +83,13 @@ export function createConversationBridge(
     undefined,
     { scope: 'ledger' },
   );
+  const gptPlan = new GptPlanPool(config, root, {
+    signal: abort.signal,
+    timeoutMs: config.runtime.provider_timeout_ms,
+    secretValues: Object.fromEntries(
+      Object.entries(credentials).map(([id, value]) => [id, value.secrets]),
+    ),
+  });
   const wake = () => {
     if (running && !stopped) scopes.forEach((s) => s.runtime.wake());
   };
@@ -177,6 +185,7 @@ export function createConversationBridge(
                   now: () => clock.now(),
                   timeoutMs: config.runtime.provider_timeout_ms,
                   signal: abort.signal,
+                  gptPlan,
                 },
                 root,
               ),
@@ -292,6 +301,7 @@ export function createConversationBridge(
     removeDiscovery.forEach((remove) => remove());
     stopping = (async () => {
       const results = [
+        ...(await Promise.allSettled([gptPlan.close()])),
         ...(await Promise.allSettled(scopes.map((s) => s.runtime.stop()))),
         ...(await Promise.allSettled(scopes.map((s) => s.discord.stop()))),
         ...(await Promise.allSettled(ids.map((id) => clients[id].destroy()))),
@@ -348,6 +358,7 @@ export function createConversationBridge(
               ),
             },
           );
+          await gptPlan.initialize();
           const deadline = new Promise<never>((_, reject) => {
             cancel = clock.schedule(
               config.runtime.discord_ready_timeout_ms,

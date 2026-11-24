@@ -11,7 +11,7 @@ function codexConfig() {
   };
   c.agents.host.account = 'openai';
   c.agents.host.agent = {
-    type: 'codex',
+    type: 'gpt-api',
     id: 'gpt-6.2-astra',
     session_id: 'sess_octagon_host',
   };

@@ -1,0 +1,198 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const {
+  CodexAppServer,
+  GptPlanPool,
+  OctagonGptPlan,
+} = require('../dist/octagon/gpt-plan');
+const { config, fixture } = require('./helpers/octagon.cjs');
+
+function planConfig() {
+  const c = config();
+  c.accounts.plan = { provider: 'openai-plan' };
+  c.secrets.github = {
+    value_env: 'BANANA_GITHUB_TOKEN',
+    expose_as: 'GITHUB_TOKEN',
+    allowed_hosts: ['github.com', 'api.github.com'],
+  };
+  c.agents.host.account = 'plan';
+  c.agents.host.agent = {
+    type: 'gpt-plan',
+    id: 'gpt-6.1',
+    effort: 'high',
+    instructions: 'You are Banana.',
+    workspace: '/workspace/repository',
+  };
+  c.agents.host.secrets = ['github'];
+  return c;
+}
+
+test('gpt-plan starts and durably resumes one app-server thread', async (t) => {
+  const f = fixture(t, planConfig());
+  const calls = [];
+  const createClient = (input) => {
+    calls.push({ type: 'client', input });
+    return {
+      async startThread(settings) {
+        calls.push({ type: 'start', settings });
+        return '019_plan_thread';
+      },
+      async resumeThread(settings) {
+        calls.push({ type: 'resume', settings });
+        return settings.threadId;
+      },
+      async runTurn(threadId, input, batchId, effort) {
+        calls.push({ type: 'turn', threadId, input, batchId, effort });
+        return { text: 'action: reply\nmessage: hello', turnId: 'turn-1' };
+      },
+      async findTurn() {
+        return { text: 'action: reply\nmessage: hello', turnId: 'turn-1' };
+      },
+      async close() {},
+    };
+  };
+  const options = {
+    signal: new AbortController().signal,
+    timeoutMs: 1000,
+    secretValues: { host: { github: 'github-secret' } },
+    createClient,
+  };
+  const pool = new GptPlanPool(f.c, f.store, options);
+  await pool.initialize();
+  assert.equal(f.store.providerState('host').remote_id, '019_plan_thread');
+  assert.deepEqual(calls[0].input.secrets, { GITHUB_TOKEN: 'github-secret' });
+  assert.match(calls[1].settings.instructions, /You are Banana/);
+  assert.match(calls[1].settings.instructions, /action: reply/);
+
+  const transport = new OctagonGptPlan(
+    f.store,
+    'host',
+    pool.client('host'),
+    1000,
+  );
+  const batch = {
+    id: 'batch-1',
+    bridge_id: 'host',
+    payload: 'type: dm',
+  };
+  assert.deepEqual(await transport.send('gpt-6.1', batch), {
+    text: 'action: reply\nmessage: hello',
+    nativeId: 'turn-1',
+  });
+  assert.equal((await transport.reconcile('gpt-6.1', batch)).status, 'found');
+  await pool.close();
+
+  f.reopen();
+  const resumed = new GptPlanPool(f.c, f.store, options);
+  await resumed.initialize();
+  assert.equal(calls.at(-1).type, 'resume');
+  assert.equal(calls.at(-1).settings.threadId, '019_plan_thread');
+  await resumed.close();
+});
+
+test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async () => {
+  const requests = [];
+  let spawnInput;
+  const spawnProcess = (command, args, options) => {
+    spawnInput = { command, args, options };
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {
+      queueMicrotask(() => child.emit('exit', 0));
+      return true;
+    };
+    let buffer = '';
+    child.stdin.on('data', (chunk) => {
+      buffer += chunk.toString();
+      while (buffer.includes('\n')) {
+        const index = buffer.indexOf('\n');
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (!line) continue;
+        const message = JSON.parse(line);
+        requests.push(message);
+        if (message.id === undefined) continue;
+        let result = {};
+        if (message.method === 'thread/start')
+          result = { thread: { id: '019_rpc_thread' } };
+        if (message.method === 'turn/start')
+          result = {
+            turn: { id: 'turn-rpc', status: 'inProgress', items: [] },
+          };
+        if (message.method === 'thread/read')
+          result = {
+            thread: {
+              id: '019_rpc_thread',
+              turns: [
+                {
+                  id: 'turn-rpc',
+                  status: 'completed',
+                  items: [
+                    { type: 'userMessage', clientId: 'batch-rpc' },
+                    { type: 'agentMessage', text: 'action: ignore' },
+                  ],
+                },
+              ],
+            },
+          };
+        queueMicrotask(() => {
+          child.stdout.write(`${JSON.stringify({ id: message.id, result })}\n`);
+          if (message.method === 'turn/start')
+            child.stdout.write(
+              `${JSON.stringify({
+                method: 'turn/completed',
+                params: {
+                  threadId: '019_rpc_thread',
+                  turn: {
+                    id: 'turn-rpc',
+                    status: 'completed',
+                    items: [{ type: 'agentMessage', text: 'action: ignore' }],
+                  },
+                },
+              })}\n`,
+            );
+        });
+      }
+    });
+    return child;
+  };
+  const abort = new AbortController();
+  const app = new CodexAppServer({
+    command: '/usr/local/bin/codex',
+    workspace: '/workspace/repository',
+    secrets: { GITHUB_TOKEN: 'github-secret' },
+    signal: abort.signal,
+    timeoutMs: 1000,
+    spawnProcess,
+  });
+  assert.equal(
+    await app.startThread({
+      model: 'gpt-6.1',
+      instructions: 'Be useful.',
+      workspace: '/workspace/repository',
+    }),
+    '019_rpc_thread',
+  );
+  assert.equal(spawnInput.options.env.GITHUB_TOKEN, 'github-secret');
+  assert.equal(spawnInput.options.env.OPENAI_API_KEY, undefined);
+  assert.deepEqual(
+    await app.runTurn(
+      '019_rpc_thread',
+      'type: dm',
+      'batch-rpc',
+      'high',
+      AbortSignal.timeout(1000),
+    ),
+    { text: 'action: ignore', turnId: 'turn-rpc' },
+  );
+  assert.deepEqual(await app.findTurn('019_rpc_thread', 'batch-rpc'), {
+    text: 'action: ignore',
+    turnId: 'turn-rpc',
+  });
+  assert.ok(requests.some((request) => request.method === 'initialized'));
+  await app.close();
+});

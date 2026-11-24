@@ -24,7 +24,8 @@ export async function initializeOpenAIIdentities(
     id: string;
   }[] = [];
   for (const [id, agent] of Object.entries(config.agents)) {
-    if (agent.agent.type === 'kindroid') continue;
+    if (agent.agent.type === 'kindroid' || agent.agent.type === 'gpt-plan')
+      continue;
     const configuredId =
       agent.agent.type === 'gpt'
         ? agent.agent.conversation_id
@@ -35,7 +36,7 @@ export async function initializeOpenAIIdentities(
       agent.agent.id,
       configuredId,
     );
-    if (agent.agent.type === 'codex')
+    if (agent.agent.type === 'gpt-api')
       store.auditProviderSecrets(
         id,
         Object.fromEntries(
@@ -63,16 +64,18 @@ export async function initializeOpenAIIdentities(
         ),
       ),
     ];
-    const shouldDetachVault =
-      agent.agent.type === 'codex' &&
+    if (
+      agent.agent.type === 'gpt-api' &&
       !configuredSecrets.length &&
-      state.vault?.attached === true;
+      state.vault?.attached === true
+    )
+      throw new Error(
+        `Cannot detach hosted environment credentials from agent ${id} as a reversible configuration change; create a new gpt-api session or explicitly migrate its durable provider state`,
+      );
     if (
       existingId !== null &&
-      (agent.agent.type !== 'codex' ||
-        (agent.agent.effort === undefined &&
-          !configuredSecrets.length &&
-          !shouldDetachVault))
+      (agent.agent.type !== 'gpt-api' ||
+        (agent.agent.effort === undefined && !configuredSecrets.length))
     )
       continue;
     const account = config.accounts[agent.account];
@@ -83,7 +86,7 @@ export async function initializeOpenAIIdentities(
     let remoteId = existingId;
     let vaultId: string | undefined;
 
-    if (agent.agent.type === 'codex' && configuredSecrets.length) {
+    if (agent.agent.type === 'gpt-api' && configuredSecrets.length) {
       if (remoteId !== null) {
         let session;
         try {
@@ -111,6 +114,14 @@ export async function initializeOpenAIIdentities(
         )
           throw new Error(
             `Codex session for agent ${id} cannot use configured secrets; its environment must use restricted networking for ${allowedDomains.join(', ')}. Create a new session by removing session_id and resetting or explicitly migrating its durable provider state`,
+          );
+        if (
+          state.vault?.attached !== true ||
+          !state.vault.id ||
+          !session.vault_ids.includes(state.vault.id)
+        )
+          throw new Error(
+            `Codex session for agent ${id} cannot add hosted environment-variable credentials after creation; create a new session by removing session_id and resetting or explicitly migrating its durable provider state`,
           );
       }
       if (!state.vault)
@@ -204,11 +215,7 @@ export async function initializeOpenAIIdentities(
           ...(agent.agent.effort
             ? { agent: { reasoning: { effort: agent.agent.effort } } }
             : {}),
-          ...(vaultId !== undefined
-            ? { vault_ids: [vaultId] }
-            : shouldDetachVault
-              ? { vault_ids: [] }
-              : {}),
+          ...(vaultId !== undefined ? { vault_ids: [vaultId] } : {}),
         };
         await client.beta.agents.sessions.update(remoteId, update, { signal });
       } else if (agent.agent.type === 'gpt') {
@@ -256,7 +263,7 @@ export async function initializeOpenAIIdentities(
       throw externalFailure(action, error);
     }
     if (existingId === null) store.saveProviderState(id, remoteId);
-    if (state.vault && (vaultId !== undefined || shouldDetachVault))
-      store.saveProviderVaultAttachment(id, vaultId !== undefined);
+    if (state.vault && vaultId !== undefined)
+      store.saveProviderVaultAttachment(id, true);
   }
 }

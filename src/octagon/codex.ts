@@ -30,14 +30,14 @@ export class OctagonCodex implements AgentTransport {
     identityStore: ConversationStore = store,
   ) {
     const agent = store.config.agents[id];
-    if (!agent || agent.agent.type !== 'codex')
-      throw new Error('Codex transport requires a Codex agent');
+    if (!agent || agent.agent.type !== 'gpt-api')
+      throw new Error('GPT API transport requires a gpt-api agent');
     const account = store.config.accounts[agent.account];
     if (account.provider !== 'openai')
       throw new Error('Codex transport requires an OpenAI provider account');
     if (!apiKey.trim()) throw new Error('OpenAI API key is required');
     const state = identityStore.providerState(id);
-    if (!state?.remote_id || state.type !== 'codex')
+    if (!state?.remote_id || state.type !== 'gpt-api')
       throw new Error('Codex agent session is not initialized');
     this.sessionId = state.remote_id;
     this.client =

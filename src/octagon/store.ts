@@ -73,7 +73,7 @@ export interface PrivateNote {
 
 export interface AgentProviderState {
   id: string;
-  type: 'gpt' | 'codex';
+  type: 'gpt' | 'gpt-api' | 'gpt-plan';
   target: string;
   remote_id: string | null;
   creation_key: string;
@@ -409,7 +409,7 @@ export class ConversationStore {
 
   auditProviderState(
     id: string,
-    type: 'gpt' | 'codex',
+    type: 'gpt' | 'gpt-api' | 'gpt-plan',
     target: string,
     configuredId?: string,
   ): AgentProviderState {

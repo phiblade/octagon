@@ -1,11 +1,12 @@
 import { AgentTransport } from '../native/types';
 import { OctagonCodex } from './codex';
+import { GptPlanPool, OctagonGptPlan } from './gpt-plan';
 import { OctagonKindroid } from './kindroid';
 import { OctagonOpenAI } from './openai';
 import { ConversationStore } from './store';
 
 export interface AgentBinding {
-  provider: 'kindroid' | 'gpt' | 'codex';
+  provider: 'kindroid' | 'gpt' | 'gpt-api' | 'gpt-plan';
   agent: AgentTransport;
   reserve: (account: string, reconciliation: boolean) => number | null;
   cooldown: (account: string, at: number) => void;
@@ -20,6 +21,7 @@ export function createAgentBinding(
     now: () => number;
     timeoutMs: number;
     signal: AbortSignal;
+    gptPlan?: GptPlanPool;
   },
   rateStore: ConversationStore = store,
 ): AgentBinding {
@@ -37,9 +39,20 @@ export function createAgentBinding(
   return {
     provider: agent.agent.type,
     agent:
-      agent.agent.type === 'codex'
-        ? new OctagonCodex(store, id, apiKey, options, rateStore)
-        : new OctagonOpenAI(store, id, apiKey, options, rateStore),
+      agent.agent.type === 'gpt-plan'
+        ? new OctagonGptPlan(
+            store,
+            id,
+            options.gptPlan?.client(id) ??
+              (() => {
+                throw new Error('GPT plan pool is not configured');
+              })(),
+            options.timeoutMs,
+            rateStore,
+          )
+        : agent.agent.type === 'gpt-api'
+          ? new OctagonCodex(store, id, apiKey, options, rateStore)
+          : new OctagonOpenAI(store, id, apiKey, options, rateStore),
     reserve: (name) => rateStore.cooldownUntil(name),
     cooldown: (name, at) => rateStore.cooldown(name, at),
   };

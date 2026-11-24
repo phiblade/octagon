@@ -1,17 +1,19 @@
 import { parseDocument } from 'yaml';
 
-export type ProviderType = 'kindroid' | 'openai';
+export type ProviderType = 'kindroid' | 'openai' | 'openai-plan';
 
-export type AgentType = 'kindroid' | 'gpt' | 'codex';
+export type AgentType = 'kindroid' | 'gpt' | 'gpt-api' | 'gpt-plan';
 
 export type AgentEffort =
   'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface ProviderAccountConfig {
   provider: ProviderType;
-  api_key_env: string;
+  api_key_env?: string;
   /** OpenAI-compatible API root. Kindroid uses its fixed native endpoint. */
   base_url?: string;
+  /** Executable used for a ChatGPT-plan Codex app-server account. */
+  codex_command?: string;
 }
 
 export interface SecretConfig {
@@ -36,6 +38,10 @@ export interface AgentTargetConfig {
   conversation_id?: string;
   /** Optional durable OpenAI Agents API session identifier. */
   session_id?: string;
+  /** Optional durable Codex app-server thread identifier. */
+  thread_id?: string;
+  /** Working directory for a locally hosted Codex app-server thread. */
+  workspace?: string;
 }
 
 export interface AgentConfig {
@@ -49,7 +55,7 @@ export interface AgentConfig {
 }
 
 export interface OctagonConfig {
-  version: 4;
+  version: 5;
   database_path: string;
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
@@ -195,9 +201,9 @@ export function validateConfig(value: unknown): OctagonConfig {
     'delivery',
     'runtime',
   ]);
-  if (root.version !== 4)
+  if (root.version !== 5)
     throw new Error(
-      `Unsupported Octagon configuration version ${String(root.version)}; expected 4`,
+      `Unsupported Octagon configuration version ${String(root.version)}; expected 5`,
     );
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
@@ -206,20 +212,48 @@ export function validateConfig(value: unknown): OctagonConfig {
         'provider',
         'api_key_env',
         'base_url',
+        'codex_command',
       ]);
       const provider = row.provider ?? 'kindroid';
-      if (provider !== 'kindroid' && provider !== 'openai')
+      if (
+        provider !== 'kindroid' &&
+        provider !== 'openai' &&
+        provider !== 'openai-plan'
+      )
         throw new Error(`accounts.${key}.provider is unknown`);
-      if (provider === 'kindroid' && row.base_url !== undefined)
-        throw new Error('base_url is only supported by OpenAI providers');
+      if (provider !== 'openai' && row.base_url !== undefined)
+        throw new Error('base_url is only supported by OpenAI API accounts');
+      if (provider !== 'openai-plan' && row.codex_command !== undefined)
+        throw new Error(
+          'codex_command is only supported by OpenAI plan accounts',
+        );
+      if (provider === 'openai-plan' && row.api_key_env !== undefined)
+        throw new Error('OpenAI plan accounts do not use api_key_env');
+      if (provider !== 'openai-plan' && row.api_key_env === undefined)
+        throw new Error(`accounts.${key}.api_key_env is required`);
       return [
         key,
         {
           provider,
-          api_key_env: envName(row.api_key_env, `accounts.${key}.api_key_env`),
+          ...(row.api_key_env === undefined
+            ? {}
+            : {
+                api_key_env: envName(
+                  row.api_key_env,
+                  `accounts.${key}.api_key_env`,
+                ),
+              }),
           ...(row.base_url === undefined
             ? {}
             : { base_url: providerBaseUrl(row.base_url) }),
+          ...(row.codex_command === undefined
+            ? {}
+            : {
+                codex_command: string(
+                  row.codex_command,
+                  `accounts.${key}.codex_command`,
+                ),
+              }),
         },
       ];
     }),
@@ -289,13 +323,21 @@ export function validateConfig(value: unknown): OctagonConfig {
         'instructions',
         'conversation_id',
         'session_id',
+        'thread_id',
+        'workspace',
       ]);
       const type = string(target.type, `agents.${key}.agent.type`);
-      if (!['kindroid', 'gpt', 'codex'].includes(type))
+      if (type === 'codex')
+        throw new Error(
+          `agents.${key}.agent.type codex was renamed to gpt-api; use gpt-plan for ChatGPT-plan billing`,
+        );
+      if (!['kindroid', 'gpt', 'gpt-api', 'gpt-plan'].includes(type))
         throw new Error(`agents.${key}.agent.type is unknown`);
       if (
         (accounts[account].provider === 'kindroid' && type !== 'kindroid') ||
-        (accounts[account].provider === 'openai' && type === 'kindroid')
+        (accounts[account].provider === 'openai' &&
+          !['gpt', 'gpt-api'].includes(type)) ||
+        (accounts[account].provider === 'openai-plan' && type !== 'gpt-plan')
       )
         throw new Error(
           `agents.${key}.agent.type does not match its provider account`,
@@ -324,12 +366,32 @@ export function validateConfig(value: unknown): OctagonConfig {
       const sessionId = target.session_id;
       if (
         sessionId !== undefined &&
-        (type !== 'codex' ||
+        (type !== 'gpt-api' ||
           typeof sessionId !== 'string' ||
           !/^[A-Za-z][A-Za-z0-9_-]+$/.test(sessionId))
       )
         throw new Error(
           `agents.${key}.agent.session_id must be an OpenAI agent session ID`,
+        );
+      const threadId = target.thread_id;
+      if (
+        threadId !== undefined &&
+        (type !== 'gpt-plan' ||
+          typeof threadId !== 'string' ||
+          !/^[A-Za-z0-9][A-Za-z0-9_-]+$/.test(threadId))
+      )
+        throw new Error(
+          `agents.${key}.agent.thread_id must be a Codex app-server thread ID`,
+        );
+      const workspace = target.workspace;
+      if (
+        workspace !== undefined &&
+        (type !== 'gpt-plan' ||
+          typeof workspace !== 'string' ||
+          !workspace.trim())
+      )
+        throw new Error(
+          `agents.${key}.agent.workspace requires a nonempty gpt-plan workspace`,
         );
       const rawSecrets = row.secrets ?? [];
       if (!Array.isArray(rawSecrets))
@@ -343,8 +405,10 @@ export function validateConfig(value: unknown): OctagonConfig {
       });
       if (new Set(agentSecrets).size !== agentSecrets.length)
         throw new Error(`agents.${key}.secrets contains duplicates`);
-      if (agentSecrets.length && type !== 'codex')
-        throw new Error(`agents.${key}.secrets requires a hosted Codex agent`);
+      if (agentSecrets.length && !['gpt-api', 'gpt-plan'].includes(type))
+        throw new Error(
+          `agents.${key}.secrets requires a gpt-api or gpt-plan agent`,
+        );
       const exposed = agentSecrets.map((secret) => secrets[secret].expose_as);
       if (new Set(exposed).size !== exposed.length)
         throw new Error(
@@ -379,6 +443,8 @@ export function validateConfig(value: unknown): OctagonConfig {
               ? {}
               : { conversation_id: conversationId }),
             ...(sessionId === undefined ? {} : { session_id: sessionId }),
+            ...(threadId === undefined ? {} : { thread_id: threadId }),
+            ...(workspace === undefined ? {} : { workspace }),
           },
           account,
           discord_bot_id: id(
@@ -416,6 +482,11 @@ export function validateConfig(value: unknown): OctagonConfig {
     .filter((entry): entry is string => entry !== undefined);
   if (new Set(sessions).size !== sessions.length)
     throw new Error('Duplicate OpenAI agent session ID');
+  const threads = Object.values(agents)
+    .map((agent) => agent.agent.thread_id)
+    .filter((entry): entry is string => entry !== undefined);
+  if (new Set(threads).size !== threads.length)
+    throw new Error('Duplicate Codex app-server thread ID');
   const delivery = object(root.delivery ?? {}, 'delivery', [
     'max_chars',
     'retry_base_ms',
@@ -434,7 +505,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'shutdown_timeout_ms',
   ]);
   return {
-    version: 4,
+    version: 5,
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',
@@ -507,32 +578,37 @@ export function resolveCredentials(
     return value;
   };
   const resolved = Object.fromEntries(
-    Object.entries(config.agents).map(([id, agent]) => [
-      id,
-      {
-        provider: config.accounts[agent.account].provider,
-        providerApiKey: read(config.accounts[agent.account].api_key_env),
-        discordBotToken: read(agent.discord_bot_token_env),
-        secrets: Object.fromEntries(
-          agent.secrets.map((secret) => [
-            secret,
-            readSecret(config.secrets[secret].value_env),
-          ]),
-        ),
-      },
-    ]),
+    Object.entries(config.agents).map(([id, agent]) => {
+      const account = config.accounts[agent.account];
+      return [
+        id,
+        {
+          provider: account.provider,
+          providerApiKey: account.api_key_env ? read(account.api_key_env) : '',
+          discordBotToken: read(agent.discord_bot_token_env),
+          secrets: Object.fromEntries(
+            agent.secrets.map((secret) => [
+              secret,
+              readSecret(config.secrets[secret].value_env),
+            ]),
+          ),
+        },
+      ];
+    }),
   );
   const accountKeys = new Map<string, string>();
   const botTokens = new Set<string>();
   for (const [id, credentials] of Object.entries(resolved)) {
     const account = config.agents[id].account;
-    const key = `${credentials.provider}\0${credentials.providerApiKey}`;
-    const previous = accountKeys.get(key);
-    if (previous !== undefined && previous !== account)
-      throw new Error(
-        'Agents sharing a provider API key must use the same account alias',
-      );
-    accountKeys.set(key, account);
+    if (credentials.providerApiKey) {
+      const key = `${credentials.provider}\0${credentials.providerApiKey}`;
+      const previous = accountKeys.get(key);
+      if (previous !== undefined && previous !== account)
+        throw new Error(
+          'Agents sharing a provider API key must use the same account alias',
+        );
+      accountKeys.set(key, account);
+    }
     if (botTokens.has(credentials.discordBotToken))
       throw new Error('Each agent must use a distinct Discord bot token');
     botTokens.add(credentials.discordBotToken);
