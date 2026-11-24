@@ -24,7 +24,11 @@ export async function initializeOpenAIIdentities(
     id: string;
   }[] = [];
   for (const [id, agent] of Object.entries(config.agents)) {
-    if (agent.agent.type === 'kindroid' || agent.agent.type === 'gpt-plan')
+    if (
+      agent.agent.type === 'kindroid' ||
+      agent.agent.type === 'gpt-plan-local' ||
+      agent.agent.type === 'gpt-plan-cloud'
+    )
       continue;
     const configuredId =
       agent.agent.type === 'gpt'

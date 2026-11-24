@@ -73,7 +73,7 @@ export interface PrivateNote {
 
 export interface AgentProviderState {
   id: string;
-  type: 'gpt' | 'gpt-api' | 'gpt-plan';
+  type: 'gpt' | 'gpt-api' | 'gpt-plan-local' | 'gpt-plan-cloud';
   target: string;
   remote_id: string | null;
   creation_key: string;
@@ -409,7 +409,7 @@ export class ConversationStore {
 
   auditProviderState(
     id: string,
-    type: 'gpt' | 'gpt-api' | 'gpt-plan',
+    type: 'gpt' | 'gpt-api' | 'gpt-plan-local' | 'gpt-plan-cloud',
     target: string,
     configuredId?: string,
   ): AgentProviderState {
@@ -830,6 +830,21 @@ export class ConversationStore {
 
   exchange(id: string): Exchange {
     return this.get<Exchange>('batches', id)!;
+  }
+
+  /** Persist a provider acceptance ID before waiting for long-running work. */
+  saveAgentNativeId(id: string, nativeId: string): void {
+    if (!nativeId) throw new Error('Provider returned an empty operation ID');
+    this.tx(() => {
+      const operation = this.exchange(id);
+      if (!operation) throw new Error('Unknown exchange');
+      if (!['in_flight', 'uncertain'].includes(operation.state))
+        throw new Error('Exchange is not awaiting a provider outcome');
+      if (operation.native_id && operation.native_id !== nativeId)
+        throw new Error('Conflicting provider operation identity');
+      operation.native_id = nativeId;
+      this.put('batches', id, operation);
+    });
   }
 
   nativeRecovery(id: string): {
