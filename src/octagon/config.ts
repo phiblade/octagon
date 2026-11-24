@@ -30,7 +30,8 @@ export interface AgentTargetConfig {
 }
 
 export interface AgentConfig {
-  dm_users: string[];
+  dm_whitelist?: string[];
+  dm_blacklist?: string[];
   agent: AgentTargetConfig;
   account: string;
   discord_bot_id: string;
@@ -38,7 +39,7 @@ export interface AgentConfig {
 }
 
 export interface OctagonConfig {
-  version: 3;
+  version: 4;
   database_path: string;
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
@@ -165,8 +166,10 @@ export function validateConfig(value: unknown): OctagonConfig {
     'delivery',
     'runtime',
   ]);
-  if (root.version !== 3)
-    throw new Error('Unsupported Octagon configuration version');
+  if (root.version !== 4)
+    throw new Error(
+      `Unsupported Octagon configuration version ${String(root.version)}; expected 4`,
+    );
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
       alias(key);
@@ -200,8 +203,14 @@ export function validateConfig(value: unknown): OctagonConfig {
         'account',
         'discord_bot_id',
         'discord_bot_token_env',
+        'dm_whitelist',
+        'dm_blacklist',
         'dm_users',
       ]);
+      if (row.dm_users !== undefined)
+        throw new Error(
+          `agents.${key}.dm_users was replaced by dm_whitelist and dm_blacklist`,
+        );
       const account = string(row.account, `agents.${key}.account`);
       if (!Object.prototype.hasOwnProperty.call(accounts, account))
         throw new Error(`agents.${key}.account is unknown`);
@@ -254,18 +263,26 @@ export function validateConfig(value: unknown): OctagonConfig {
         throw new Error(
           `agents.${key}.agent.session_id must be an OpenAI agent session ID`,
         );
-      const rawUsers = row.dm_users ?? [];
-      if (!Array.isArray(rawUsers))
-        throw new Error(`agents.${key}.dm_users must be a list`);
-      const dmUsers = rawUsers.map((value) =>
-        id(value, `agents.${key}.dm_users`),
-      );
-      if (new Set(dmUsers).size !== dmUsers.length)
-        throw new Error(`agents.${key}.dm_users contains duplicate IDs`);
+      if (row.dm_whitelist === undefined && row.dm_blacklist === undefined)
+        throw new Error(
+          `agents.${key} must define dm_whitelist, dm_blacklist, or both`,
+        );
+      const dmPolicy = Object.fromEntries(
+        (['dm_whitelist', 'dm_blacklist'] as const).flatMap((field) => {
+          const raw = row[field];
+          if (raw === undefined) return [];
+          if (!Array.isArray(raw))
+            throw new Error(`agents.${key}.${field} must be a list`);
+          const users = raw.map((value) => id(value, `agents.${key}.${field}`));
+          if (new Set(users).size !== users.length)
+            throw new Error(`agents.${key}.${field} contains duplicate IDs`);
+          return [[field, users]];
+        }),
+      ) as Pick<AgentConfig, 'dm_whitelist' | 'dm_blacklist'>;
       return [
         key,
         {
-          dm_users: dmUsers,
+          ...dmPolicy,
           agent: {
             type: type as AgentType,
             id: string(target.id, `agents.${key}.agent.id`),
@@ -329,7 +346,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'shutdown_timeout_ms',
   ]);
   return {
-    version: 3,
+    version: 4,
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',

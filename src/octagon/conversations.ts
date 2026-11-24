@@ -2,6 +2,12 @@ import { Client, ClientEvents, Events } from 'discord.js';
 import { Clock } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
+import { externalFailure } from './diagnostics';
+import {
+  allowsDiscordDM,
+  registeredAgentForBot,
+  startupDiscordDMs,
+} from './dm-policy';
 import {
   connectOctagonDiscord,
   createDiscordClient,
@@ -124,7 +130,7 @@ export function createConversationBridge(
       .sort((a, b) => a.store.nextDue(agent)! - b.store.nextDue(agent)!);
     return !due.length || due[0].store === own;
   };
-  const add = (channel: string, selected: string[], userId: string) => {
+  const add = (channel: string, selected: string[], userId: string): Scope => {
     const agent = selected[0];
     const binding: DiscordDirectBinding = {
       agent,
@@ -134,6 +140,8 @@ export function createConversationBridge(
     };
     const conversation = discordDirectConversation(binding);
     const key = conversation.id;
+    const existing = scopes.find((scope) => scope.key === key);
+    if (existing) return existing;
     const c = scopedConfig(selected);
     const store = new ConversationStore(
       config.database_path,
@@ -183,15 +191,36 @@ export function createConversationBridge(
         scopeLog(key),
         wake,
       );
-      scopes.push({ key, store, discord, runtime });
+      const scope = { key, store, discord, runtime };
+      scopes.push(scope);
+      return scope;
     } catch (e) {
       status.close();
       store.close();
       throw e;
     }
   };
+  const open = async (
+    agent: string,
+    userId: string,
+  ): Promise<Scope | undefined> => {
+    // Discord cannot create bot-to-bot DMs. Registered bot IDs are retained as
+    // internal routing permissions for the agent-to-agent outbox.
+    if (registeredAgentForBot(config, userId)) return undefined;
+    try {
+      const channel = await clients[agent].users.createDM(userId);
+      if (stopped) return undefined;
+      return add(channel.id, [agent], userId);
+    } catch (error) {
+      throw externalFailure(
+        `Cannot open Discord DM for agent ${agent} and user ${userId}`,
+        error,
+      );
+    }
+  };
   // Buffer events during channel discovery so fresh-DM boundaries aren't lost.
   const buffered: {
+    agent: string;
     client: Client;
     message: ClientEvents[Events.MessageCreate][0];
   }[] = [];
@@ -203,34 +232,46 @@ export function createConversationBridge(
     client: Client;
     message: ClientEvents[Events.MessageDelete][0];
   }[] = [];
-  const removeBuffers = ids.map((id) => {
+  const scopeKey = (agent: string, userId: string) =>
+    `discord:direct:${agent}:${userId}`;
+  const removeDiscovery = ids.map((id) => {
     const client = clients[id];
     const listener = (message: ClientEvents[Events.MessageCreate][0]) => {
-      if (
-        !running &&
-        !stopped &&
-        !message.inGuild() &&
-        config.agents[id].dm_users?.includes(message.author.id)
-      )
-        buffered.push({ client, message });
+      if (stopped || message.inGuild()) return;
+      const userId = message.author.id;
+      if (!allowsDiscordDM(config, id, userId)) return;
+      if (scopes.some((scope) => scope.key === scopeKey(id, userId))) return;
+      if (!running) {
+        buffered.push({ agent: id, client, message });
+        return;
+      }
+      try {
+        const scope = add(message.channelId, [id], userId);
+        root.registerConversations([
+          ...new Set([
+            ...root.registeredConversations(),
+            ...scopes.map((item) => item.key),
+          ]),
+        ]);
+        scope.discord.refresh();
+        void scope.discord.whenReady
+          .then(() => {
+            if (stopped) return;
+            scope.runtime.start();
+            client.emit(Events.MessageCreate, message);
+          })
+          .catch(() => fatal());
+      } catch {
+        fatal();
+      }
     };
     client.on(Events.MessageCreate, listener);
     const edit = (...args: ClientEvents[Events.MessageUpdate]) => {
-      if (
-        !running &&
-        !stopped &&
-        !args[1].inGuild() &&
-        config.agents[id].dm_users?.length
-      )
+      if (!running && !stopped && !args[1].inGuild())
         bufferedEdits.push({ client, args });
     };
     const remove = (message: ClientEvents[Events.MessageDelete][0]) => {
-      if (
-        !running &&
-        !stopped &&
-        !message.inGuild() &&
-        config.agents[id].dm_users?.length
-      )
+      if (!running && !stopped && !message.inGuild())
         bufferedDeletes.push({ client, message });
     };
     client.on(Events.MessageUpdate, edit);
@@ -248,7 +289,7 @@ export function createConversationBridge(
     running = false;
     abort.abort();
     options.onStopping?.();
-    removeBuffers.forEach((remove) => remove());
+    removeDiscovery.forEach((remove) => remove());
     stopping = (async () => {
       const results = [
         ...(await Promise.allSettled(scopes.map((s) => s.runtime.stop()))),
@@ -313,43 +354,57 @@ export function createConversationBridge(
                 ids.map(async (id) => {
                   try {
                     await clients[id].login(credentials[id].discordBotToken);
-                  } catch {
-                    throw new Error(
-                      'Discord login failed; check bot credentials',
+                  } catch (error) {
+                    throw externalFailure(
+                      `Discord login failed for agent ${id}`,
+                      error,
                     );
                   }
                 }),
               );
               if (stopped) return;
-              for (const id of ids)
-                for (const userId of config.agents[id].dm_users ?? []) {
-                  let channel;
-                  try {
-                    channel = await clients[id].users.createDM(userId);
-                  } catch {
-                    throw new Error(
-                      'Cannot open an allowlisted DM; check the user ID and Discord access',
-                    );
-                  }
-                  if (stopped) return;
-                  add(channel.id, [id], userId);
+              for (const [agent, settings] of Object.entries(config.agents))
+                for (const userId of settings.dm_whitelist ?? []) {
+                  const peer = registeredAgentForBot(config, userId);
+                  if (peer && allowsDiscordDM(config, agent, userId))
+                    log('internal_dm_route_deferred', {
+                      agent,
+                      peer,
+                      reason: 'agent outbox is not implemented yet',
+                    });
                 }
-              root.registerConversations(scopes.map((s) => s.key));
-              removeBuffers.forEach((remove) => remove());
-              for (const { client, message } of buffered)
-                client.emit(Events.MessageCreate, message);
-              for (const { client, args } of bufferedEdits)
-                client.emit(Events.MessageUpdate, ...args);
-              for (const { client, message } of bufferedDeletes)
-                client.emit(Events.MessageDelete, message);
-              buffered.length = 0;
-              bufferedEdits.length = 0;
-              bufferedDeletes.length = 0;
+              const registered = root.registeredConversations();
+              for (const { agent, userId } of startupDiscordDMs(
+                config,
+                registered,
+              ))
+                await open(agent, userId);
+              for (const { agent, message } of buffered)
+                if (
+                  !message.inGuild() &&
+                  allowsDiscordDM(config, agent, message.author.id)
+                )
+                  add(message.channelId, [agent], message.author.id);
+              root.registerConversations([
+                ...new Set([
+                  ...registered,
+                  ...scopes.map((scope) => scope.key),
+                ]),
+              ]);
+              const creates = buffered.splice(0);
+              const edits = bufferedEdits.splice(0);
+              const deletes = bufferedDeletes.splice(0);
               scopes.forEach((s) => s.discord.refresh());
               await Promise.all(scopes.map((s) => s.discord.whenReady));
               if (stopped) return;
               running = true;
               scopes.forEach((s) => s.runtime.start());
+              for (const { client, message } of creates)
+                client.emit(Events.MessageCreate, message);
+              for (const { client, args } of edits)
+                client.emit(Events.MessageUpdate, ...args);
+              for (const { client, message } of deletes)
+                client.emit(Events.MessageDelete, message);
               log('ready', {
                 agents: ids.length,
                 conversations: scopes.length,

@@ -139,3 +139,45 @@ test('a configured identity fills an empty durable provider row without API work
     store.close();
   }
 });
+
+test('OpenAI initialization errors identify the operation without leaking response bodies', async () => {
+  const c = openaiAgents();
+  const store = ledger(c);
+  const fetch = async () =>
+    Response.json(
+      {
+        error: {
+          message: 'sensitive provider detail must stay private',
+          type: 'permission_error',
+          code: 'permission_denied',
+        },
+      },
+      {
+        status: 403,
+        headers: { 'x-request-id': 'req_safe_test' },
+      },
+    );
+  try {
+    await assert.rejects(
+      initializeOpenAIIdentities(
+        c,
+        { host: 'sk-test', guest: 'sk-test' },
+        store,
+        { fetch },
+      ),
+      (error) => {
+        assert.match(
+          error.message,
+          /Cannot create GPT conversation for agent host/,
+        );
+        assert.match(error.message, /HTTP 403/);
+        assert.match(error.message, /code permission_denied/);
+        assert.match(error.message, /request req_safe_test/);
+        assert.doesNotMatch(error.message, /sensitive provider detail/);
+        return true;
+      },
+    );
+  } finally {
+    store.close();
+  }
+});
