@@ -14,6 +14,15 @@ export interface ProviderAccountConfig {
   base_url?: string;
 }
 
+export interface SecretConfig {
+  /** Local environment variable containing the write-only secret value. */
+  value_env: string;
+  /** Environment variable exposed to the remote agent harness. */
+  expose_as: string;
+  /** Exact HTTPS hosts where a provider proxy may substitute the secret. */
+  allowed_hosts: string[];
+}
+
 export interface AgentTargetConfig {
   /** Runtime/harness selected behind the provider account. */
   type: AgentType;
@@ -36,6 +45,7 @@ export interface AgentConfig {
   account: string;
   discord_bot_id: string;
   discord_bot_token_env: string;
+  secrets: string[];
 }
 
 export interface OctagonConfig {
@@ -43,6 +53,7 @@ export interface OctagonConfig {
   database_path: string;
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
+  secrets: Record<string, SecretConfig>;
   agents: Record<string, AgentConfig>;
   runtime: {
     provider_timeout_ms: number;
@@ -111,13 +122,30 @@ function alias(value: string): void {
     !/^[a-z][a-z0-9_]*$/.test(value) ||
     ['constructor', 'prototype'].includes(value)
   )
-    throw new Error('Roster/account aliases must be lowercase identifiers');
+    throw new Error('Configuration aliases must be lowercase identifiers');
 }
 
 function envName(value: unknown, path: string): string {
   const result = string(value, path);
   if (!/^[A-Z][A-Z0-9_]*$/.test(result))
     throw new Error(`${path} must name an environment variable`);
+  return result;
+}
+
+function secretHost(value: unknown, path: string): string {
+  const result = string(value, path);
+  if (
+    result !== result.toLowerCase() ||
+    result.length > 253 ||
+    !/^[a-z0-9.-]+$/.test(result) ||
+    result.startsWith('.') ||
+    result.endsWith('.') ||
+    result.includes('..') ||
+    result
+      .split('.')
+      .some((part) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+  )
+    throw new Error(`${path} must be an exact lowercase hostname`);
   return result;
 }
 
@@ -162,6 +190,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'database_path',
     'dm_delay_seconds',
     'accounts',
+    'secrets',
     'agents',
     'delivery',
     'runtime',
@@ -195,6 +224,44 @@ export function validateConfig(value: unknown): OctagonConfig {
       ];
     }),
   );
+  const secrets: Record<string, SecretConfig> = Object.fromEntries(
+    Object.entries(object(root.secrets ?? {}, 'secrets')).map(
+      ([key, value]) => {
+        alias(key);
+        const row = object(value, `secrets.${key}`, [
+          'value_env',
+          'expose_as',
+          'allowed_hosts',
+        ]);
+        const exposeAs = envName(row.expose_as, `secrets.${key}.expose_as`);
+        if (
+          exposeAs === 'PATH' ||
+          exposeAs === 'OPENAI_API_KEY' ||
+          exposeAs.startsWith('CODEX_')
+        )
+          throw new Error(`secrets.${key}.expose_as is reserved`);
+        if (!Array.isArray(row.allowed_hosts))
+          throw new Error(`secrets.${key}.allowed_hosts must be a list`);
+        const allowedHosts = row.allowed_hosts.map((host) =>
+          secretHost(host, `secrets.${key}.allowed_hosts`),
+        );
+        if (!allowedHosts.length || allowedHosts.length > 16)
+          throw new Error(
+            `secrets.${key}.allowed_hosts must contain from 1 to 16 hosts`,
+          );
+        if (new Set(allowedHosts).size !== allowedHosts.length)
+          throw new Error(`secrets.${key}.allowed_hosts contains duplicates`);
+        return [
+          key,
+          {
+            value_env: envName(row.value_env, `secrets.${key}.value_env`),
+            expose_as: exposeAs,
+            allowed_hosts: allowedHosts,
+          },
+        ];
+      },
+    ),
+  );
   const agents: Record<string, AgentConfig> = Object.fromEntries(
     Object.entries(object(root.agents, 'agents')).map(([key, value]) => {
       alias(key);
@@ -206,6 +273,7 @@ export function validateConfig(value: unknown): OctagonConfig {
         'dm_whitelist',
         'dm_blacklist',
         'dm_users',
+        'secrets',
       ]);
       if (row.dm_users !== undefined)
         throw new Error(
@@ -263,6 +331,25 @@ export function validateConfig(value: unknown): OctagonConfig {
         throw new Error(
           `agents.${key}.agent.session_id must be an OpenAI agent session ID`,
         );
+      const rawSecrets = row.secrets ?? [];
+      if (!Array.isArray(rawSecrets))
+        throw new Error(`agents.${key}.secrets must be a list`);
+      const agentSecrets = rawSecrets.map((value) => {
+        const secret = string(value, `agents.${key}.secrets`);
+        alias(secret);
+        if (!Object.prototype.hasOwnProperty.call(secrets, secret))
+          throw new Error(`agents.${key}.secrets references an unknown secret`);
+        return secret;
+      });
+      if (new Set(agentSecrets).size !== agentSecrets.length)
+        throw new Error(`agents.${key}.secrets contains duplicates`);
+      if (agentSecrets.length && type !== 'codex')
+        throw new Error(`agents.${key}.secrets requires a hosted Codex agent`);
+      const exposed = agentSecrets.map((secret) => secrets[secret].expose_as);
+      if (new Set(exposed).size !== exposed.length)
+        throw new Error(
+          `agents.${key}.secrets expose duplicate environment variables`,
+        );
       if (row.dm_whitelist === undefined && row.dm_blacklist === undefined)
         throw new Error(
           `agents.${key} must define dm_whitelist, dm_blacklist, or both`,
@@ -302,6 +389,7 @@ export function validateConfig(value: unknown): OctagonConfig {
             row.discord_bot_token_env,
             `agents.${key}.discord_bot_token_env`,
           ),
+          secrets: agentSecrets,
         },
       ];
     }),
@@ -353,6 +441,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     ),
     dm_delay_seconds: number(root.dm_delay_seconds ?? 2, 'dm_delay_seconds'),
     accounts,
+    secrets,
     agents,
     runtime: {
       provider_timeout_ms: integer(
@@ -409,6 +498,14 @@ export function resolveCredentials(
       throw new Error(`Missing credential environment variable ${key}`);
     return value;
   };
+  const readSecret = (key: string) => {
+    const value = read(key);
+    if (/[\0\r\n]/.test(value))
+      throw new Error(
+        `Credential environment variable ${key} contains unsupported control characters`,
+      );
+    return value;
+  };
   const resolved = Object.fromEntries(
     Object.entries(config.agents).map(([id, agent]) => [
       id,
@@ -416,6 +513,12 @@ export function resolveCredentials(
         provider: config.accounts[agent.account].provider,
         providerApiKey: read(config.accounts[agent.account].api_key_env),
         discordBotToken: read(agent.discord_bot_token_env),
+        secrets: Object.fromEntries(
+          agent.secrets.map((secret) => [
+            secret,
+            readSecret(config.secrets[secret].value_env),
+          ]),
+        ),
       },
     ]),
   );

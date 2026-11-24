@@ -111,6 +111,12 @@ durable Agents API session. It consumes the provider stream internally but
 publishes only the completed final response. Intermediate status, steering,
 and durable run/event recovery remain a later stage.
 
+Harness credentials cross the provider boundary through provider-native,
+write-only vaults rather than prompts. Octagon resolves configured values from
+its local environment, restricts each credential to explicit HTTPS hosts, and
+persists only provider IDs and the non-secret exposure shape. Hosted workers
+receive proxy placeholders, not the underlying values.
+
 Agent status is semantic rather than Discord-specific: `idle`, `working`,
 `blocked`, or `error`, with optional detail and a transition timestamp. A
 shared coordinator combines all DM scopes for one agent before the Discord

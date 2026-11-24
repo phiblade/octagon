@@ -16,6 +16,13 @@ accounts:
   #   provider: openai
   #   api_key_env: OPENAI_API_KEY
 
+# Hosted Codex secrets use write-only provider vaults. Values stay in .env.
+# secrets:
+#   github:
+#     value_env: GH_TOKEN
+#     expose_as: GH_TOKEN
+#     allowed_hosts: [github.com, api.github.com]
+
 agents:
   agent:
     account: kindroid
@@ -26,6 +33,7 @@ agents:
       # effort: high
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
+    # Hosted Codex only: secrets: [github]
     # Numeric Discord user IDs. Define whitelist, blacklist, or both.
     dm_whitelist: ['800']
 

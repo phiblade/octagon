@@ -59,6 +59,12 @@ accounts:
     provider: openai
     api_key_env: OPENAI_API_KEY
 
+secrets:
+  github:
+    value_env: GH_TOKEN
+    expose_as: GH_TOKEN
+    allowed_hosts: [github.com, api.github.com]
+
 agents:
   researcher:
     account: openai
@@ -80,11 +86,22 @@ agents:
       effort: high
       instructions: Work in the hosted environment and report the final result.
       # session_id: sess_existing  # Optional; otherwise created once.
+    secrets: [github]
     discord_bot_id: '901'
     discord_bot_token_env: DEVELOPER_DISCORD_BOT_TOKEN
     # Empty blacklist permits DMs from every Discord user.
     dm_blacklist: []
 ```
+
+Agent secrets are currently supported only by hosted `codex` targets. The
+actual value comes from the local environment; YAML contains only its local
+environment-variable name, the name exposed to the worker, and exact HTTPS
+hosts allowed to receive it. Octagon creates a provider vault and attaches it
+to the durable session. The hosted environment sees a placeholder in
+`GH_TOKEN`; OpenAI's egress proxy substitutes the write-only value only for the
+listed hosts. The token is never placed in YAML, SQLite, an agent prompt, or an
+Octagon log. Changing a credential's exposure or host boundary requires a new
+secret alias; changing the local token value is picked up on restart.
 
 Every agent must define `dm_whitelist`, `dm_blacklist`, or both. A whitelist
 permits only listed Discord user IDs. A blacklist permits everyone except

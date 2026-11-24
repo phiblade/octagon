@@ -8,17 +8,20 @@ import {
 } from './openai-client';
 import { ConversationStore } from './store';
 
+export interface OpenAIIdentityOptions extends OpenAIClientOptions {
+  /** Already-resolved values; never persist or log this object. */
+  secretValues?: Record<string, Record<string, string>>;
+}
+
 /** Audit configured IDs first, then provision only genuinely new OpenAI agents. */
 export async function initializeOpenAIIdentities(
   config: OctagonConfig,
   apiKeys: Record<string, string>,
   store: ConversationStore,
-  options: OpenAIClientOptions = {},
+  options: OpenAIIdentityOptions = {},
 ): Promise<void> {
   const audited: {
     id: string;
-    creationKey: string;
-    remoteId: string | null;
   }[] = [];
   for (const [id, agent] of Object.entries(config.agents)) {
     if (agent.agent.type === 'kindroid') continue;
@@ -26,24 +29,43 @@ export async function initializeOpenAIIdentities(
       agent.agent.type === 'gpt'
         ? agent.agent.conversation_id
         : agent.agent.session_id;
-    const state = store.auditProviderState(
+    store.auditProviderState(
       id,
       agent.agent.type,
       agent.agent.id,
       configuredId,
     );
-    audited.push({
-      id,
-      creationKey: state.creation_key,
-      remoteId: state.remote_id,
-    });
+    if (agent.agent.type === 'codex')
+      store.auditProviderSecrets(
+        id,
+        Object.fromEntries(
+          agent.secrets.map((alias) => [
+            alias,
+            {
+              expose_as: config.secrets[alias].expose_as,
+              allowed_hosts: config.secrets[alias].allowed_hosts,
+            },
+          ]),
+        ),
+      );
+    audited.push({ id });
   }
 
-  for (const { id, creationKey, remoteId: existingId } of audited) {
+  for (const { id } of audited) {
     const agent = config.agents[id];
+    let state = store.providerState(id)!;
+    const existingId = state.remote_id;
+    const configuredSecrets = agent.secrets;
+    const shouldDetachVault =
+      agent.agent.type === 'codex' &&
+      !configuredSecrets.length &&
+      state.vault?.attached === true;
     if (
       existingId !== null &&
-      (agent.agent.type !== 'codex' || agent.agent.effort === undefined)
+      (agent.agent.type !== 'codex' ||
+        (agent.agent.effort === undefined &&
+          !configuredSecrets.length &&
+          !shouldDetachVault))
     )
       continue;
     const account = config.accounts[agent.account];
@@ -52,6 +74,86 @@ export async function initializeOpenAIIdentities(
     const client = createOpenAIClient(account, apiKey, options);
     const signal = openAIRequestSignal(options);
     let remoteId = existingId;
+    let vaultId: string | undefined;
+
+    if (agent.agent.type === 'codex' && configuredSecrets.length) {
+      if (!state.vault)
+        throw new Error(`Provider vault state is missing for agent ${id}`);
+      if (state.vault.id === null) {
+        try {
+          const vault = await client.beta.agents.vaults.create(
+            {
+              name: `Octagon: ${id}`,
+              metadata: { octagon_agent: id },
+            },
+            {
+              signal,
+              idempotencyKey: `octagon:vault:${state.vault.creation_key}`,
+            },
+          );
+          state = store.saveProviderVault(id, vault.id);
+        } catch (error) {
+          throw externalFailure(
+            `Cannot create credential vault for agent ${id}`,
+            error,
+          );
+        }
+      }
+      const persistedVault = state.vault;
+      if (!persistedVault?.id)
+        throw new Error(`Provider vault state is missing for agent ${id}`);
+      vaultId = persistedVault.id;
+      for (const alias of configuredSecrets) {
+        const definition = config.secrets[alias];
+        const value = options.secretValues?.[id]?.[alias];
+        if (!value)
+          throw new Error(`Missing resolved secret ${alias} for agent ${id}`);
+        const credential = store.providerState(id)!.vault!.credentials[alias];
+        try {
+          if (credential.id === null) {
+            const created = await client.beta.agents.vaults.credentials.create(
+              vaultId,
+              {
+                name: `${id}: ${alias}`,
+                metadata: { octagon_agent: id, octagon_secret: alias },
+                auth: {
+                  type: 'environment_variable',
+                  secret_name: definition.expose_as,
+                  secret_value: value,
+                  networking: {
+                    type: 'limited',
+                    allowed_hosts: definition.allowed_hosts,
+                  },
+                },
+              },
+              {
+                signal,
+                idempotencyKey: `octagon:credential:${credential.creation_key}`,
+              },
+            );
+            state = store.saveProviderCredential(id, alias, created.id);
+          } else {
+            await client.beta.agents.vaults.credentials.update(
+              credential.id,
+              {
+                vault_id: vaultId,
+                auth: {
+                  type: 'environment_variable',
+                  secret_value: value,
+                },
+              },
+              { signal },
+            );
+          }
+        } catch (error) {
+          throw externalFailure(
+            `Cannot configure secret ${alias} for agent ${id}`,
+            error,
+          );
+        }
+      }
+    }
+
     const action =
       remoteId !== null
         ? `Cannot configure Codex session for agent ${id}`
@@ -60,17 +162,25 @@ export async function initializeOpenAIIdentities(
           : `Cannot create Codex session for agent ${id}`;
     try {
       if (remoteId !== null) {
-        await client.beta.agents.sessions.update(
-          remoteId,
-          { agent: { reasoning: { effort: agent.agent.effort } } },
-          { signal },
-        );
+        const update: NonNullable<
+          Parameters<typeof client.beta.agents.sessions.update>[1]
+        > & { vault_ids?: string[] } = {
+          ...(agent.agent.effort
+            ? { agent: { reasoning: { effort: agent.agent.effort } } }
+            : {}),
+          ...(vaultId !== undefined
+            ? { vault_ids: [vaultId] }
+            : shouldDetachVault
+              ? { vault_ids: [] }
+              : {}),
+        };
+        await client.beta.agents.sessions.update(remoteId, update, { signal });
       } else if (agent.agent.type === 'gpt') {
         const conversation = await client.conversations.create(
           { metadata: { octagon_agent: id } },
           {
             signal,
-            idempotencyKey: `octagon:${creationKey}`,
+            idempotencyKey: `octagon:${state.creation_key}`,
           },
         );
         remoteId = conversation.id;
@@ -92,10 +202,11 @@ export async function initializeOpenAIIdentities(
               network: { access: 'enabled' },
             },
             metadata: { octagon_agent: id },
+            ...(vaultId ? { vault_ids: [vaultId] } : {}),
           },
           {
             signal,
-            idempotencyKey: `octagon:${creationKey}`,
+            idempotencyKey: `octagon:${state.creation_key}`,
           },
         );
         remoteId = session.id;
@@ -104,5 +215,7 @@ export async function initializeOpenAIIdentities(
       throw externalFailure(action, error);
     }
     if (existingId === null) store.saveProviderState(id, remoteId);
+    if (state.vault && (vaultId !== undefined || shouldDetachVault))
+      store.saveProviderVaultAttachment(id, vaultId !== undefined);
   }
 }

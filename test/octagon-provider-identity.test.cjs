@@ -30,6 +30,12 @@ function openaiAgents() {
     effort: 'high',
     instructions: 'Work carefully.',
   };
+  c.secrets.github = {
+    value_env: 'GH_TOKEN',
+    expose_as: 'GH_TOKEN',
+    allowed_hosts: ['github.com', 'api.github.com'],
+  };
+  c.agents.guest.secrets = ['github'];
   return validateConfig(c);
 }
 
@@ -58,6 +64,12 @@ test('new GPT and Codex identities are created once and reused durably', async (
         created_at: 1,
         metadata: {},
       });
+    if (url.endsWith('/vaults'))
+      return Response.json({ id: 'vault_created', status: 'active' });
+    if (url.endsWith('/vaults/vault_created/credentials'))
+      return Response.json({ id: 'cred_created', status: 'active' });
+    if (url.endsWith('/vaults/vault_created/credentials/cred_created'))
+      return Response.json({ id: 'cred_created', status: 'active' });
     if (url.endsWith('/agents/sessions'))
       return Response.json({ id: 'sess_created', status: 'idle' });
     if (url.endsWith('/agents/sessions/sess_created'))
@@ -69,11 +81,11 @@ test('new GPT and Codex identities are created once and reused durably', async (
       c,
       { host: 'sk-test', guest: 'sk-test' },
       store,
-      { fetch },
+      { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
     );
     assert.equal(store.providerState('host').remote_id, 'conv_created');
     assert.equal(store.providerState('guest').remote_id, 'sess_created');
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 4);
     const codex = requests.find((request) =>
       request.url.endsWith('/agents/sessions'),
     );
@@ -84,6 +96,19 @@ test('new GPT and Codex identities are created once and reused durably', async (
     assert.equal(codex.body.agent.model, 'gpt-6.2-astra');
     assert.deepEqual(codex.body.agent.reasoning, { effort: 'high' });
     assert.match(codex.body.agent.instructions, /action: reply/);
+    assert.deepEqual(codex.body.vault_ids, ['vault_created']);
+    const credential = requests.find((request) =>
+      request.url.endsWith('/vaults/vault_created/credentials'),
+    );
+    assert.equal(credential.body.auth.secret_value, 'gh-test-secret');
+    assert.deepEqual(credential.body.auth.networking, {
+      type: 'limited',
+      allowed_hosts: ['github.com', 'api.github.com'],
+    });
+    assert.doesNotMatch(
+      JSON.stringify(store.providerState('guest')),
+      /gh-test-secret/,
+    );
 
     store.close();
     store = ledger(c, path);
@@ -91,13 +116,25 @@ test('new GPT and Codex identities are created once and reused durably', async (
       c,
       { host: 'sk-test', guest: 'sk-test' },
       store,
-      { fetch },
+      { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
     );
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 6);
     const update = requests.find((request) =>
       request.url.endsWith('/agents/sessions/sess_created'),
     );
     assert.deepEqual(update.body.agent.reasoning, { effort: 'high' });
+    assert.deepEqual(update.body.vault_ids, ['vault_created']);
+
+    const detached = structuredClone(c);
+    detached.agents.guest.secrets = [];
+    await initializeOpenAIIdentities(
+      detached,
+      { host: 'sk-test', guest: 'sk-test' },
+      store,
+      { fetch },
+    );
+    assert.deepEqual(requests.at(-1).body.vault_ids, []);
+    assert.equal(store.providerState('guest').vault.attached, false);
 
     const changed = structuredClone(c);
     changed.agents.host.agent.conversation_id = 'conv_different';
@@ -106,7 +143,7 @@ test('new GPT and Codex identities are created once and reused durably', async (
         changed,
         { host: 'sk-test', guest: 'sk-test' },
         store,
-        { fetch },
+        { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
       ),
       /differs from durable state/,
     );
@@ -122,6 +159,7 @@ test('a configured identity fills an empty durable provider row without API work
   c.agents.host.agent.conversation_id = 'conv_seeded';
   c.agents.guest.agent.session_id = 'sess_seeded';
   delete c.agents.guest.agent.effort;
+  c.agents.guest.secrets = [];
   try {
     await initializeOpenAIIdentities(
       c,
@@ -163,7 +201,7 @@ test('OpenAI initialization errors identify the operation without leaking respon
         c,
         { host: 'sk-test', guest: 'sk-test' },
         store,
-        { fetch },
+        { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
       ),
       (error) => {
         assert.match(
