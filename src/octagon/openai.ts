@@ -7,7 +7,7 @@ import {
   RejectedRequest,
 } from '../native/types';
 import { dmResponseInstructions } from './dm-protocol';
-import { RoomStore } from './store';
+import { ConversationStore } from './store';
 
 export interface OpenAIOptions {
   fetch?: typeof fetch;
@@ -57,7 +57,7 @@ export class OctagonOpenAI implements AgentTransport {
   private readonly baseUrl: string;
 
   constructor(
-    private readonly store: RoomStore,
+    private readonly store: ConversationStore,
     private readonly id: string,
     private readonly apiKey: string,
     private readonly options: OpenAIOptions = {},

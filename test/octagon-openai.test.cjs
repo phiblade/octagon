@@ -5,16 +5,17 @@ const {
   parseOpenAIResponse,
 } = require('../dist/octagon/openai');
 const { PermanentFailure, RejectedRequest } = require('../dist/native/types');
-const { RoomStore } = require('../dist/octagon/store');
+const { ConversationStore } = require('../dist/octagon/store');
 const { config, fixture } = require('./helpers/octagon.cjs');
 
 function openaiConfig() {
   const c = config(1);
-  c.accounts.primary = {
+  c.accounts.openai = {
     provider: 'openai',
     api_key_env: 'OPENAI_API_KEY',
     base_url: 'https://openai.example/v1',
   };
+  c.agents.host.account = 'openai';
   c.agents.host.agent = {
     id: 'gpt-5.1',
     instructions: 'Speak as the host.',
@@ -49,26 +50,28 @@ test('OpenAI provider sends Octagon payloads through the Responses API', async (
   });
   assert.equal(request.url, 'https://openai.example/v1/responses');
   assert.equal(request.init.headers.Authorization, 'Bearer sk-private');
-  assert.deepEqual(JSON.parse(request.init.body), {
-    model: 'gpt-5.1',
-    input: batch.payload,
-    store: true,
-    instructions: 'Speak as the host.',
-    conversation: 'conv_octagon_host',
-  });
+  const body = JSON.parse(request.init.body);
+  assert.deepEqual(
+    { ...body, instructions: undefined },
+    {
+      model: 'gpt-5.1',
+      input: batch.payload,
+      store: true,
+      instructions: undefined,
+      conversation: 'conv_octagon_host',
+    },
+  );
+  assert.match(body.instructions, /^Speak as the host\.\n\n/);
+  assert.match(body.instructions, /action: ignore/);
   assert.ok(request.init.signal);
 });
 
 test('OpenAI DM requests include the structured private-response contract', async () => {
   const c = openaiConfig();
-  const store = new RoomStore(
-    ':memory:',
-    c,
-    () => 0,
-    () => 0.5,
-    undefined,
-    { kind: 'dm', userId: '200' },
-  );
+  const store = new ConversationStore(':memory:', c, () => 0, undefined, {
+    kind: 'dm',
+    userId: '200',
+  });
   try {
     let body;
     const api = new OctagonOpenAI(store, 'host', 'sk-private', {

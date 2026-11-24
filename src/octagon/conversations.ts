@@ -4,24 +4,23 @@ import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import { connectOctagonDiscord, createDiscordClient } from './discord';
 import { createAgentBinding } from './provider';
-import { Log, OctagonRoom } from './runtime';
-import { RoomStore } from './store';
+import { Log, ConversationRuntime } from './runtime';
+import { ConversationStore } from './store';
 
 interface Scope {
   key: string;
-  store: RoomStore;
+  store: ConversationStore;
   discord: ReturnType<typeof connectOctagonDiscord>;
-  room: OctagonRoom;
+  runtime: ConversationRuntime;
 }
 
-/** Preserve independent chat histories while serializing an agent's provider conversation. */
+/** Preserve independent DM histories while serializing each agent's provider conversation. */
 export function createConversationBridge(
   input: OctagonConfig,
   env: Record<string, string | undefined>,
   options: {
     clients?: Record<string, Client>;
     clock?: Clock;
-    random?: () => number;
     fetch?: typeof fetch;
     log?: Log;
     onStopping?: () => void;
@@ -49,55 +48,26 @@ export function createConversationBridge(
     rejectClosed = reject;
   });
   void closed.catch(() => {});
-  const channels = (id: string) => config.agents[id].channels ?? [];
-  const publicIds = [...new Set(ids.flatMap(channels))];
-  const members = (channel: string) =>
-    ids.filter((id) => channels(id).includes(channel));
-  const scopedConfig = (
-    channel: string,
-    selected: string[],
-    dm = false,
-  ): OctagonConfig => {
+  const scopedConfig = (selected: string[]): OctagonConfig => {
     const result = structuredClone(config);
     result.agents = Object.fromEntries(
-      selected.map((id) => {
-        const agent = structuredClone(config.agents[id]);
-        if (dm) {
-          agent.role = 'participant';
-          agent.proactive.enabled = false;
-        }
-        return [id, agent];
-      }),
+      selected.map((id) => [id, structuredClone(config.agents[id])]),
     );
-    result.response.queue.initial_order = dm
-      ? selected
-      : config.response.queue.initial_order.filter((id) =>
-          selected.includes(id),
-        );
-    if (dm)
-      result.response.curves.initial = {
-        base_seconds: config.dm_delay_seconds ?? 2,
-        max_discount_seconds: 0,
-        shape: 1,
-        fuzz_seconds: 0,
-      };
     return result;
   };
   const ledgerConfig = structuredClone(config);
   ledgerConfig.agents = {};
-  ledgerConfig.response.queue.initial_order = [];
   // One connection owns all conversation scopes and the account-wide rate ledger.
-  const root = new RoomStore(
+  const root = new ConversationStore(
     config.database_path,
     ledgerConfig,
     () => clock.now(),
-    options.random,
     undefined,
     undefined,
     { channelId: 'ledger', scope: 'ledger' },
   );
   const wake = () => {
-    if (running && !stopped) scopes.forEach((s) => s.room.wake());
+    if (running && !stopped) scopes.forEach((s) => s.runtime.wake());
   };
   const fatal = () => {
     failed = true;
@@ -109,7 +79,7 @@ export function createConversationBridge(
       log(event, { ...detail, conversation: key });
       if (event === 'fatal') fatal();
     };
-  const canGenerate = (agent: string, own: RoomStore) => {
+  const canGenerate = (agent: string, own: ConversationStore) => {
     if (
       scopes.some((scope) => {
         if (scope.store === own || !scope.store.config.agents[agent])
@@ -126,15 +96,14 @@ export function createConversationBridge(
       })
     )
       return false;
-    // Oldest due conversation goes first; busy public catch-up cannot continually
-    // jump ahead of an already waiting DM. Unknown outcomes retain ownership above.
+    // Oldest due DM goes first. Unknown provider outcomes retain ownership above.
     if (own.active(agent)) return true;
     const due = scopes
       .filter((scope) => {
         if (
           !scope.store.config.agents[agent] ||
           !scope.discord.available(agent) ||
-          scope.store.room().recovering
+          scope.store.state().recovering
         )
           return false;
         const batch = scope.store.active(agent);
@@ -145,18 +114,15 @@ export function createConversationBridge(
       .sort((a, b) => a.store.nextDue(agent)! - b.store.nextDue(agent)!);
     return !due.length || due[0].store === own;
   };
-  const add = (channel: string, selected: string[], userId?: string) => {
-    const key = userId
-      ? `dm:${selected[0]}:${userId}:${channel}`
-      : `room:${channel}`;
-    const c = scopedConfig(channel, selected, !!userId);
-    const store = new RoomStore(
+  const add = (channel: string, selected: string[], userId: string) => {
+    const key = `dm:${selected[0]}:${userId}:${channel}`;
+    const c = scopedConfig(selected);
+    const store = new ConversationStore(
       config.database_path,
       c,
       () => clock.now(),
-      options.random,
       undefined,
-      userId ? { kind: 'dm', userId } : undefined,
+      { kind: 'dm', userId },
       { channelId: channel, scope: key, shared: root },
     );
     let discord: ReturnType<typeof connectOctagonDiscord>;
@@ -168,7 +134,7 @@ export function createConversationBridge(
         onFatal: fatal,
         sharedClients: true,
       });
-      const room = new OctagonRoom(
+      const runtime = new ConversationRuntime(
         store,
         Object.fromEntries(
           selected.map((id) => [
@@ -196,13 +162,13 @@ export function createConversationBridge(
         scopeLog(key),
         wake,
       );
-      scopes.push({ key, store, discord, room });
+      scopes.push({ key, store, discord, runtime });
     } catch (e) {
       store.close();
       throw e;
     }
   };
-  // Buffer events during DM-channel discovery so fresh-DM boundaries aren't lost.
+  // Buffer events during channel discovery so fresh-DM boundaries aren't lost.
   const buffered: {
     client: Client;
     message: ClientEvents[Events.MessageCreate][0];
@@ -263,7 +229,7 @@ export function createConversationBridge(
     removeBuffers.forEach((remove) => remove());
     stopping = (async () => {
       const results = [
-        ...(await Promise.allSettled(scopes.map((s) => s.room.stop()))),
+        ...(await Promise.allSettled(scopes.map((s) => s.runtime.stop()))),
         ...(await Promise.allSettled(scopes.map((s) => s.discord.stop()))),
         ...(await Promise.allSettled(ids.map((id) => clients[id].destroy()))),
       ];
@@ -305,7 +271,6 @@ export function createConversationBridge(
         try {
           await Promise.race([
             (async () => {
-              for (const channel of publicIds) add(channel, members(channel));
               await Promise.all(
                 ids.map(async (id) => {
                   try {
@@ -346,7 +311,7 @@ export function createConversationBridge(
               await Promise.all(scopes.map((s) => s.discord.whenReady));
               if (stopped) return;
               running = true;
-              scopes.forEach((s) => s.room.start());
+              scopes.forEach((s) => s.runtime.start());
               log('ready', {
                 agents: ids.length,
                 conversations: scopes.length,

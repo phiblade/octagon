@@ -1,7 +1,7 @@
 import { AgentTransport } from '../native/types';
 import { OctagonKindroid } from './kindroid';
 import { OctagonOpenAI } from './openai';
-import { RoomStore } from './store';
+import { ConversationStore } from './store';
 
 export interface AgentBinding {
   provider: 'kindroid' | 'openai';
@@ -11,7 +11,7 @@ export interface AgentBinding {
 }
 
 export function createAgentBinding(
-  store: RoomStore,
+  store: ConversationStore,
   id: string,
   apiKey: string,
   options: {
@@ -20,7 +20,10 @@ export function createAgentBinding(
     timeoutMs: number;
     signal: AbortSignal;
   },
-  rateStore: Pick<RoomStore, 'reserve' | 'cooldown' | 'cooldownUntil'> = store,
+  rateStore: Pick<
+    ConversationStore,
+    'reserve' | 'cooldown' | 'cooldownUntil'
+  > = store,
 ): AgentBinding {
   const agent = store.config.agents[id];
   if (!agent) throw new Error('Unknown agent');

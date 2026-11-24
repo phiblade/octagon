@@ -2,168 +2,113 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { parse } = require('yaml');
 const { PermanentFailure } = require('../dist/native/types');
-const { RoomStore } = require('../dist/octagon/store');
-const { config, message } = require('./helpers/octagon.cjs');
+const { ConversationStore } = require('../dist/octagon/store');
+const { config, fixture, message, ready } = require('./helpers/octagon.cjs');
 
-test('DM store rejects other authors and conversation types, freezes source-labelled payload, and has no quiet follow-ups', () => {
-  const c = config(1);
-  let now = 10000;
-  const store = new RoomStore(
-    ':memory:',
-    c,
-    () => now,
-    () => 0.5,
-    undefined,
-    { kind: 'dm', userId: '200' },
+test('DM store accepts only its allowlisted conversation and freezes prepared input', (t) => {
+  const f = fixture(t);
+  assert.equal(
+    f.store.observe(message('100', 'public', { isDM: false })),
+    'ignored',
   );
-  try {
-    assert.equal(store.observe(message('100', 'room message')), 'ignored');
-    assert.equal(
-      store.observe(
-        message('101', 'stranger', { isDM: true, authorId: '201' }),
-      ),
-      'ignored',
-    );
-    assert.equal(
-      store.observe(message('102', 'private message', { isDM: true })),
-      'created',
-    );
-    now = store.cycle('host').due;
-    store.setRoomLabel('alice');
-    const batch = store.prepare('host');
-    assert.deepEqual(parse(batch.payload), {
-      batch: batch.id,
-      source: { type: 'dm', id: '800', name: 'alice' },
-      messages: [
-        {
-          at: '1970-01-01 00:00Z',
-          from: 'Human',
-          text: 'private message',
-        },
-      ],
-    });
-    store.begin('batches', batch.id);
-    store.observe(
-      message('102', 'edited private message', { isDM: true, version: 1 }),
-    );
-    assert.equal(store.prepare('host').payload, batch.payload);
-    store.confirmNative(batch.id, { text: 'next.' });
-    assert.equal(store.cycle('host').due, null);
-  } finally {
-    store.close();
-  }
+  assert.equal(
+    f.store.observe(message('101', 'stranger', { authorId: '201' })),
+    'ignored',
+  );
+  assert.equal(f.store.observe(message('102', 'private')), 'created');
+  f.store.setConversationLabel('alice');
+  const batch = ready(f);
+  assert.deepEqual(parse(batch.payload), {
+    batch: batch.id,
+    source: { type: 'dm', id: '800', name: 'alice' },
+    messages: [
+      {
+        at: '1970-01-01 00:00Z',
+        from: 'Human',
+        text: 'private',
+      },
+    ],
+  });
+  f.store.begin('batches', batch.id);
+  f.store.observe(message('102', 'edited', { version: 1 }));
+  assert.equal(f.store.prepare('host').payload, batch.payload);
 });
 
-test('DM reply actions publish text while notes and ignores complete privately', () => {
-  const run = (response) => {
-    const c = config(1);
-    let now = 10000;
-    const store = new RoomStore(
-      ':memory:',
-      c,
-      () => now,
-      () => 0.5,
-      undefined,
-      { kind: 'dm', userId: '200' },
-    );
-    store.observe(message('102', 'private message', { isDM: true }));
-    now = store.cycle('host').due;
-    store.setRoomLabel('alice');
-    const batch = store.prepare('host');
-    store.begin('batches', batch.id);
-    store.confirmNative(batch.id, { text: response });
-    return { store, batch };
+test('reply publishes while note and ignore complete without Discord output', (t) => {
+  const run = (id, response) => {
+    const f = fixture(t);
+    f.store.observe(message(id, 'private'));
+    const batch = ready(f);
+    f.store.begin('batches', batch.id);
+    f.store.confirmNative(batch.id, { text: response });
+    return { f, batch };
   };
 
-  const reply = run('action: reply\ntext: |-\n  Hello privately.\n');
-  try {
-    assert.equal(reply.store.exchange(reply.batch.id).response_action, 'reply');
-    assert.equal(
-      reply.store.nextChunk(reply.batch.id).content,
-      'Hello privately.',
-    );
-    assert.deepEqual(reply.store.privateNotes('host'), []);
-  } finally {
-    reply.store.close();
-  }
+  const reply = run('100', 'action: reply\ntext: Hello privately.\n');
+  assert.equal(
+    reply.f.store.nextChunk(reply.batch.id).content,
+    'Hello privately.',
+  );
 
-  const note = run('action: note\ntext: |-\n  Ask about the lantern.\n');
-  try {
-    assert.equal(note.store.exchange(note.batch.id).complete, true);
-    assert.equal(note.store.nextChunk(note.batch.id), undefined);
-    assert.deepEqual(note.store.privateNotes('host'), [
-      {
-        id: note.batch.id,
-        agent: 'host',
-        text: 'Ask about the lantern.',
-        created_at: 15000,
-      },
-    ]);
-  } finally {
-    note.store.close();
-  }
+  const note = run('101', 'action: note\ntext: Remember the lantern.\n');
+  assert.equal(note.f.store.nextChunk(note.batch.id), undefined);
+  assert.equal(
+    note.f.store.privateNotes('host')[0].text,
+    'Remember the lantern.',
+  );
 
-  const ignore = run('action: ignore\n');
-  try {
-    assert.equal(ignore.store.exchange(ignore.batch.id).complete, true);
-    assert.equal(ignore.store.nextChunk(ignore.batch.id), undefined);
-    assert.deepEqual(ignore.store.privateNotes('host'), []);
-  } finally {
-    ignore.store.close();
-  }
+  const ignore = run('102', 'action: ignore\n');
+  assert.equal(ignore.f.store.nextChunk(ignore.batch.id), undefined);
+  assert.equal(ignore.f.store.exchange(ignore.batch.id).complete, true);
 });
 
-test('OpenAI DMs fail closed on malformed responses while Kindroid remains compatible', () => {
-  const c = config(1);
-  c.accounts.primary.provider = 'openai';
-  let now = 10000;
-  const store = new RoomStore(
-    ':memory:',
-    c,
-    () => now,
-    () => 0.5,
-    undefined,
-    { kind: 'dm', userId: '200' },
-  );
+test('OpenAI fails closed on malformed actions while Kindroid keeps raw-reply compatibility', () => {
+  const c = config();
+  c.accounts.openai = {
+    provider: 'openai',
+    api_key_env: 'OPENAI_API_KEY',
+  };
+  c.agents.host.account = 'openai';
+  let now = 2000;
+  const store = new ConversationStore(':memory:', c, () => now, undefined, {
+    kind: 'dm',
+    userId: '200',
+  });
   try {
-    store.observe(message('102', 'private message', { isDM: true }));
-    now = store.cycle('host').due;
+    store.observe(message());
+    now = store.schedule('host').due;
     const batch = store.prepare('host');
     store.begin('batches', batch.id);
     assert.throws(
       () => store.confirmNative(batch.id, { text: 'raw reply' }),
       (error) => error instanceof PermanentFailure,
     );
-    assert.equal(store.exchange(batch.id).state, 'in_flight');
   } finally {
     store.close();
   }
 });
 
-test('structured DM actions automatically drain input that exceeded one batch', () => {
-  const c = config(1);
+test('durable DM progress resumes after restart without replaying completed input', (t) => {
+  const f = fixture(t);
+  f.store.observe(message());
+  const batch = ready(f);
+  f.store.begin('batches', batch.id);
+  f.store.confirmNative(batch.id, { text: 'action: ignore\n' });
+  assert.equal(f.store.counts('host').pending, 0);
+  f.reopen();
+  assert.equal(f.store.counts('host').pending, 0);
+  assert.equal(f.store.nextDue('host'), null);
+});
+
+test('oversized input drains through consecutive structured actions', (t) => {
+  const c = config();
   c.delivery.max_chars = 300;
-  let now = 10000;
-  const store = new RoomStore(
-    ':memory:',
-    c,
-    () => now,
-    () => 0.5,
-    undefined,
-    { kind: 'dm', userId: '200' },
-  );
-  try {
-    store.observe(message('102', 'x'.repeat(500), { isDM: true }));
-    now = store.cycle('host').due;
-    const first = store.prepare('host');
-    assert.equal(parse(first.payload).messages_remaining, 1);
-    store.begin('batches', first.id);
-    store.confirmNative(first.id, { text: 'action: ignore\n' });
-    assert.equal(store.cycle('host').due, now);
-    const second = store.prepare('host');
-    assert.ok(second);
-    assert.ok(parse(second.payload).messages[0].fragment.offset > 0);
-  } finally {
-    store.close();
-  }
+  const f = fixture(t, c);
+  f.store.observe(message('100', 'x'.repeat(500)));
+  const first = ready(f);
+  assert.equal(parse(first.payload).messages_remaining, 1);
+  f.store.begin('batches', first.id);
+  f.store.confirmNative(first.id, { text: 'action: ignore\n' });
+  const second = f.store.prepare('host');
+  assert.ok(parse(second.payload).messages[0].fragment.offset > 0);
 });

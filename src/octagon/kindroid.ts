@@ -6,18 +6,18 @@ import {
   PermanentFailure,
   Reconciliation,
 } from '../native/types';
-import { RoomStore } from './store';
+import { ConversationStore } from './store';
 
-/** Used by OctagonRoom, which reserves the first HTTP request of each operation. */
+/** Used by ConversationRuntime, which reserves the first HTTP request of each operation. */
 export class OctagonKindroid implements AgentTransport {
   private readonly native: NativeKindroid;
 
   constructor(
-    private readonly store: RoomStore,
+    private readonly store: ConversationStore,
     private readonly id: string,
     apiKey: string,
     options: Omit<KindroidOptions, 'firstRequestReserved'> = {},
-    rateStore: Pick<RoomStore, 'reserve' | 'cooldown'> = store,
+    rateStore: Pick<ConversationStore, 'reserve' | 'cooldown'> = store,
   ) {
     const agent = store.config.agents[id];
     if (!agent) throw new Error('Unknown agent');

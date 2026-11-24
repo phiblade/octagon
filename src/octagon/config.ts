@@ -1,16 +1,4 @@
 import { parseDocument } from 'yaml';
-import { Presentation, defaultPresentation } from '../native/presentation';
-
-export const phases = ['initial', 'settlement', 'reflection'] as const;
-
-export type Phase = (typeof phases)[number];
-
-export interface Curve {
-  base_seconds: number;
-  max_discount_seconds: number;
-  shape: number;
-  fuzz_seconds: number;
-}
 
 export type ProviderType = 'kindroid' | 'openai';
 
@@ -31,31 +19,19 @@ export interface AgentTargetConfig {
 }
 
 export interface AgentConfig {
-  channels?: string[];
-  dm_users?: string[];
-  role: 'host' | 'narrator' | 'participant';
+  dm_users: string[];
   agent: AgentTargetConfig;
   account: string;
   discord_bot_id: string;
   discord_bot_token_env: string;
-  proactive: {
-    enabled: boolean;
-    period_seconds: [number, number];
-    event_pushback_seconds: number;
-  };
 }
 
 export interface OctagonConfig {
-  dm_delay_seconds?: number;
-  version: 1;
+  version: 2;
   database_path: string;
+  dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
-  response: {
-    queue: { initial_order: string[] };
-    curves: Record<Phase, Curve>;
-  };
   agents: Record<string, AgentConfig>;
-  presentation: Presentation;
   runtime: {
     provider_timeout_ms: number;
     discord_ready_timeout_ms: number;
@@ -75,8 +51,10 @@ function object(value: unknown, path: string, keys?: string[]): MapValue {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error(`${path} must be a mapping`);
   const result = value as MapValue;
-  if (keys && Object.keys(result).some((key) => !keys.includes(key)))
-    throw new Error(`${path} contains an unknown setting`);
+  if (keys) {
+    const unknown = Object.keys(result).find((key) => !keys.includes(key));
+    if (unknown) throw new Error(`${path}.${unknown} is not supported`);
+  }
   return result;
 }
 
@@ -107,12 +85,6 @@ function integer(
   if (!Number.isSafeInteger(result))
     throw new Error(`${path} must be an integer`);
   return result;
-}
-
-function boolean(value: unknown, path: string): boolean {
-  if (typeof value !== 'boolean')
-    throw new Error(`${path} must be true or false`);
-  return value;
 }
 
 function id(value: unknown, path: string): string {
@@ -176,34 +148,32 @@ export function validateConfig(value: unknown): OctagonConfig {
   const root = object(value, 'config', [
     'version',
     'database_path',
+    'dm_delay_seconds',
     'accounts',
-    'response',
     'agents',
-    'presentation',
     'delivery',
     'runtime',
-    'dm_delay_seconds',
   ]);
-  if (root.version !== 1)
+  if (root.version !== 2)
     throw new Error('Unsupported Octagon configuration version');
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
       alias(key);
-      const row = object(value, 'account', [
+      const row = object(value, `accounts.${key}`, [
         'provider',
         'api_key_env',
         'base_url',
       ]);
       const provider = row.provider ?? 'kindroid';
       if (provider !== 'kindroid' && provider !== 'openai')
-        throw new Error('Unknown agent provider');
+        throw new Error(`accounts.${key}.provider is unknown`);
       if (provider === 'kindroid' && row.base_url !== undefined)
         throw new Error('base_url is only supported by OpenAI providers');
       return [
         key,
         {
           provider,
-          api_key_env: envName(row.api_key_env, 'api_key_env'),
+          api_key_env: envName(row.api_key_env, `accounts.${key}.api_key_env`),
           ...(row.base_url === undefined
             ? {}
             : { base_url: providerBaseUrl(row.base_url) }),
@@ -214,41 +184,24 @@ export function validateConfig(value: unknown): OctagonConfig {
   const agents: Record<string, AgentConfig> = Object.fromEntries(
     Object.entries(object(root.agents, 'agents')).map(([key, value]) => {
       alias(key);
-      const row = object(value, 'agent registration', [
-        'role',
+      const row = object(value, `agents.${key}`, [
         'agent',
-        'kindroid_id',
         'account',
         'discord_bot_id',
         'discord_bot_token_env',
-        'proactive',
-        'channels',
         'dm_users',
       ]);
-      if (
-        typeof row.role !== 'string' ||
-        !['host', 'narrator', 'participant'].includes(row.role)
-      )
-        throw new Error('Unknown agent role');
-      const account = string(row.account, 'account');
+      const account = string(row.account, `agents.${key}.account`);
       if (!Object.prototype.hasOwnProperty.call(accounts, account))
-        throw new Error('Unknown agent account');
-      const legacyId = row.kindroid_id;
-      if (row.agent !== undefined && legacyId !== undefined)
-        throw new Error('Configure agent or legacy kindroid_id, not both');
-      if (legacyId !== undefined && accounts[account].provider !== 'kindroid')
-        throw new Error('kindroid_id requires a Kindroid provider account');
-      const target =
-        row.agent === undefined
-          ? { id: string(legacyId, 'kindroid_id') }
-          : object(row.agent, 'agent', [
-              'id',
-              'instructions',
-              'conversation_id',
-            ]);
+        throw new Error(`agents.${key}.account is unknown`);
+      const target = object(row.agent, `agents.${key}.agent`, [
+        'id',
+        'instructions',
+        'conversation_id',
+      ]);
       const instructions = target.instructions;
       if (instructions !== undefined && typeof instructions !== 'string')
-        throw new Error('agent.instructions must be a string');
+        throw new Error(`agents.${key}.agent.instructions must be a string`);
       const conversationId = target.conversation_id;
       if (
         conversationId !== undefined &&
@@ -257,54 +210,36 @@ export function validateConfig(value: unknown): OctagonConfig {
           !/^conv_[A-Za-z0-9_-]+$/.test(conversationId))
       )
         throw new Error(
-          'agent.conversation_id must be an OpenAI conversation ID',
+          `agents.${key}.agent.conversation_id must be an OpenAI conversation ID`,
         );
-      const pro = object(row.proactive ?? {}, 'proactive', [
-        'enabled',
-        'period_seconds',
-        'event_pushback_seconds',
-      ]);
-      const range = pro.period_seconds ?? [1800, 1800];
-      if (!Array.isArray(range) || range.length !== 2)
-        throw new Error('period_seconds must have two bounds');
-      const low = number(range[0], 'period_seconds minimum', 0.001, 31536000);
-      const high = number(range[1], 'period_seconds maximum', low, 31536000);
-      const whitelist = (field: 'channels' | 'dm_users') => {
-        if (row[field] === undefined) return {};
-        if (!Array.isArray(row[field]))
-          throw new Error(`${field} must be a list of numeric IDs`);
-        const entries = (row[field] as unknown[]).map((v) => id(v, field));
-        if (new Set(entries).size !== entries.length)
-          throw new Error(`${field} contains duplicate IDs`);
-        return { [field]: entries };
-      };
+      const rawUsers = row.dm_users ?? [];
+      if (!Array.isArray(rawUsers))
+        throw new Error(`agents.${key}.dm_users must be a list`);
+      const dmUsers = rawUsers.map((value) =>
+        id(value, `agents.${key}.dm_users`),
+      );
+      if (new Set(dmUsers).size !== dmUsers.length)
+        throw new Error(`agents.${key}.dm_users contains duplicate IDs`);
       return [
         key,
         {
-          ...whitelist('channels'),
-          ...whitelist('dm_users'),
-          role: row.role as AgentConfig['role'],
+          dm_users: dmUsers,
           agent: {
-            id: string(target.id, 'agent.id'),
+            id: string(target.id, `agents.${key}.agent.id`),
             ...(instructions === undefined ? {} : { instructions }),
             ...(conversationId === undefined
               ? {}
               : { conversation_id: conversationId }),
           },
           account,
-          discord_bot_id: id(row.discord_bot_id, 'discord_bot_id'),
+          discord_bot_id: id(
+            row.discord_bot_id,
+            `agents.${key}.discord_bot_id`,
+          ),
           discord_bot_token_env: envName(
             row.discord_bot_token_env,
-            'discord_bot_token_env',
+            `agents.${key}.discord_bot_token_env`,
           ),
-          proactive: {
-            enabled: boolean(pro.enabled ?? false, 'proactive.enabled'),
-            period_seconds: [low, high] as [number, number],
-            event_pushback_seconds: number(
-              pro.event_pushback_seconds ?? 30,
-              'event_pushback_seconds',
-            ),
-          },
         },
       ];
     }),
@@ -323,114 +258,72 @@ export function validateConfig(value: unknown): OctagonConfig {
     throw new Error('Duplicate Kindroid agent ID');
   const conversations = Object.values(agents)
     .map((agent) => agent.agent.conversation_id)
-    .filter((value): value is string => value !== undefined);
+    .filter((entry): entry is string => entry !== undefined);
   if (new Set(conversations).size !== conversations.length)
     throw new Error('Duplicate OpenAI conversation ID');
-  const response = object(root.response, 'response', ['queue', 'curves']);
-  const queue = object(response.queue, 'queue', ['initial_order']);
-  const order = queue.initial_order;
-  if (
-    !Array.isArray(order) ||
-    new Set(order).size !== order.length ||
-    order.some((key) => !keys.includes(key)) ||
-    keys.some((key) => agents[key].role !== 'narrator' && !order.includes(key))
-  )
-    throw new Error(
-      'initial_order must list every participating agent exactly once',
-    );
-  const rawCurves = object(response.curves, 'curves', [...phases]);
-  const curves = Object.fromEntries(
-    phases.map((phase) => {
-      const row = object(rawCurves[phase], phase, [
-        'base_seconds',
-        'max_discount_seconds',
-        'shape',
-        'fuzz_seconds',
-      ]);
-      return [
-        phase,
-        {
-          base_seconds: number(row.base_seconds, 'base_seconds'),
-          max_discount_seconds: number(
-            row.max_discount_seconds,
-            'max_discount_seconds',
-          ),
-          shape: number(row.shape, 'shape', 0.001, 1000),
-          fuzz_seconds: number(row.fuzz_seconds, 'fuzz_seconds'),
-        },
-      ];
-    }),
-  ) as Record<Phase, Curve>;
-  const rawPresentation = object(
-    root.presentation ?? {},
-    'presentation',
-    Object.keys(defaultPresentation),
-  );
-  const presentation = { ...defaultPresentation };
-  for (const key of Object.keys(rawPresentation) as (keyof Presentation)[])
-    presentation[key] = boolean(rawPresentation[key], `presentation.${key}`);
-  const d = object(root.delivery ?? {}, 'delivery', [
+  const delivery = object(root.delivery ?? {}, 'delivery', [
     'max_chars',
     'retry_base_ms',
     'retry_max_ms',
     'max_reconcile_checks',
   ]);
-  const base = integer(d.retry_base_ms ?? 2000, 'retry_base_ms', 1, 86400000);
+  const retryBase = integer(
+    delivery.retry_base_ms ?? 2000,
+    'delivery.retry_base_ms',
+    1,
+    86400000,
+  );
   const runtime = object(root.runtime ?? {}, 'runtime', [
     'provider_timeout_ms',
-    'kindroid_timeout_ms',
     'discord_ready_timeout_ms',
     'shutdown_timeout_ms',
   ]);
   return {
-    dm_delay_seconds: number(root.dm_delay_seconds ?? 2, 'dm_delay_seconds'),
-    version: 1,
+    version: 2,
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',
     ),
+    dm_delay_seconds: number(root.dm_delay_seconds ?? 2, 'dm_delay_seconds'),
     accounts,
     agents,
-    response: {
-      // Accept older seeds containing narrators, but exclude them from ranking.
-      queue: {
-        initial_order: order.filter((key) => agents[key].role !== 'narrator'),
-      },
-      curves,
-    },
-    presentation,
     runtime: {
       provider_timeout_ms: integer(
-        runtime.provider_timeout_ms ?? runtime.kindroid_timeout_ms ?? 180000,
-        'provider_timeout_ms',
+        runtime.provider_timeout_ms ?? 180000,
+        'runtime.provider_timeout_ms',
         1000,
         900000,
       ),
       discord_ready_timeout_ms: integer(
         runtime.discord_ready_timeout_ms ?? 60000,
-        'discord_ready_timeout_ms',
+        'runtime.discord_ready_timeout_ms',
         1000,
         900000,
       ),
       shutdown_timeout_ms: integer(
         runtime.shutdown_timeout_ms ?? 30000,
-        'shutdown_timeout_ms',
+        'runtime.shutdown_timeout_ms',
         1000,
         120000,
       ),
     },
     delivery: {
-      max_chars: integer(d.max_chars ?? 4000, 'max_chars', 256, 100000),
-      retry_base_ms: base,
+      max_chars: integer(
+        delivery.max_chars ?? 4000,
+        'delivery.max_chars',
+        256,
+        100000,
+      ),
+      retry_base_ms: retryBase,
       retry_max_ms: integer(
-        d.retry_max_ms ?? 60000,
-        'retry_max_ms',
-        base,
+        delivery.retry_max_ms ?? 60000,
+        'delivery.retry_max_ms',
+        retryBase,
         86400000,
       ),
       max_reconcile_checks: integer(
-        d.max_reconcile_checks ?? 5,
-        'max_reconcile_checks',
+        delivery.max_reconcile_checks ?? 5,
+        'delivery.max_reconcile_checks',
         1,
         100,
       ),
@@ -459,12 +352,12 @@ export function resolveCredentials(
       },
     ]),
   );
-  const accountKeys = new Map<string, string>(),
-    botTokens = new Set<string>();
+  const accountKeys = new Map<string, string>();
+  const botTokens = new Set<string>();
   for (const [id, credentials] of Object.entries(resolved)) {
-    const account = config.agents[id].account,
-      key = `${credentials.provider}\0${credentials.providerApiKey}`,
-      previous = accountKeys.get(key);
+    const account = config.agents[id].account;
+    const key = `${credentials.provider}\0${credentials.providerApiKey}`;
+    const previous = accountKeys.get(key);
     if (previous !== undefined && previous !== account)
       throw new Error(
         'Agents sharing a provider API key must use the same account alias',

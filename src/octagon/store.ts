@@ -1,8 +1,8 @@
-import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { assembleBatch, splitReply } from '../native/batching';
+import { DatabaseSync } from 'node:sqlite';
+import { splitReply } from '../native/batching';
 import {
   Batch,
   BatchMember,
@@ -12,19 +12,19 @@ import {
   PermanentFailure,
   StoredMessage,
 } from '../native/types';
-import { OctagonConfig, phases } from './config';
+import { OctagonConfig } from './config';
 import { assembleDMBatch, DMResponse, parseDMResponse } from './dm-protocol';
-import { proactivePeriod, Random, responseDelay } from './timing';
 
 interface Message extends IncomingMessage {
+  version: number;
   versions: Record<string, { content: string; speaker: string }>;
   deleted: boolean;
   activated: boolean;
-  activityAt: number;
+  observedAt: number;
   knownTo: string | null;
   authorActivation?: {
     revision: number;
-    previous: Pick<Cycle, 'revision' | 'stage' | 'due'>;
+    previous: Pick<Schedule, 'revision' | 'due'>;
   };
 }
 
@@ -41,29 +41,21 @@ export interface AgentState {
   id: string;
   /** Inclusive first message; fixed once the agent observes eligible new context. */
   start_message_id: string | null;
-  /** Exclusive stored-history cutoff captured when joining the room. */
+  /** Exclusive stored-history cutoff captured when joining the conversation. */
   start_after_message_id: string | null;
 }
 
-export interface Cycle {
+export interface Schedule {
   id: string;
   revision: number;
-  stage: number;
   due: number | null;
-  proactiveDue: number | null;
-  pushbacks: number;
-  proactiveOnly?: boolean;
 }
 
 export interface Exchange extends Batch {
   revision: number;
-  stage: number;
   members: BatchMember[];
-  proactive: boolean;
-  pushbacks: number;
   complete: boolean;
-  rotated: boolean;
-  response_action?: 'reply' | 'note' | 'ignore' | 'next' | 'done';
+  response_action?: 'reply' | 'note' | 'ignore';
   native_recovery?: { cursor: number | null; matched_id: string | null };
 }
 
@@ -74,14 +66,12 @@ export interface PrivateNote {
   created_at: number;
 }
 
-interface Room {
-  queue: string[];
+export interface ConversationState {
   boundary: string | null;
   cursor: string | null;
   recovering: boolean;
   identity: string;
-  roomLabel?: string;
-  roomTopic?: string;
+  label?: string;
 }
 
 type Table =
@@ -89,7 +79,7 @@ type Table =
   | 'agents'
   | 'messages'
   | 'receipts'
-  | 'cycles'
+  | 'schedules'
   | 'batches'
   | 'chunks'
   | 'notes'
@@ -106,14 +96,14 @@ interface SharedDatabase {
   references: number;
 }
 
-export interface RoomStoreOptions {
+export interface ConversationStoreOptions {
   channelId?: string;
   scope?: string;
-  shared?: RoomStore;
+  shared?: ConversationStore;
 }
 
-/** Conversation records are scoped inside one exclusively owned SQLite database. */
-export class RoomStore {
+/** Durable state for one DM scope inside a shared Octagon database. */
+export class ConversationStore {
   private db: DatabaseSync;
   private path: string;
   private database: SharedDatabase;
@@ -126,22 +116,16 @@ export class RoomStore {
     path: string,
     readonly config: OctagonConfig,
     private readonly now: () => number,
-    private readonly random: Random = Math.random,
     private readonly fault?: Fault,
     readonly conversation?: { kind: 'dm'; userId: string },
-    options: RoomStoreOptions = {},
+    options: ConversationStoreOptions = {},
   ) {
-    const configuredChannel = Object.values(config.agents).flatMap(
-      (agent) => agent.channels ?? [],
-    )[0];
-    this.channelId = options.channelId ?? configuredChannel;
-    if (!this.channelId)
-      throw new Error('A conversation channel ID is required');
+    this.channelId = options.channelId ?? (conversation ? '800' : 'ledger');
     this.scope =
       options.scope ??
       (conversation
         ? `dm:${Object.keys(config.agents)[0]}:${conversation.userId}:${this.channelId}`
-        : `room:${this.channelId}`);
+        : 'ledger');
     if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
     if (options.shared) {
       if (options.shared.closed)
@@ -192,151 +176,108 @@ export class RoomStore {
       const version = (
         this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       ).user_version;
-      if (application && version !== 4)
+      if (application && version !== 5)
         throw new Error(
-          'Legacy Octagon databases require explicit migration to the shared conversation schema',
+          'Legacy Octagon databases are not compatible with the work-coordination schema',
         );
       if (!options.shared)
         this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
       const roster = Object.entries(config.agents)
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([id, k]) => {
-          const provider = config.accounts[k.account]?.provider ?? 'kindroid';
-          // Kindroid targets retain their historical compact identity. Other
-          // providers include their type so a provider switch cannot redirect
-          // unfinished durable work to a coincidentally equal target string.
+        .map(([id, agent]) => {
+          const provider = config.accounts[agent.account]?.provider;
           const target =
             provider === 'kindroid'
-              ? k.agent.id
-              : `${provider}:${k.agent.id}:${k.agent.conversation_id ?? ''}`;
-          return [id, target, k.discord_bot_id, k.account];
+              ? agent.agent.id
+              : `${provider}:${agent.agent.id}:${agent.agent.conversation_id ?? ''}`;
+          return [id, target, agent.discord_bot_id, agent.account];
         });
       const identity = JSON.stringify({
         channel: this.channelId,
+        conversation: conversation ?? null,
         agents: roster,
       });
       this.tx(() => {
         this.db.exec(`
-        CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS cycles (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
-        CREATE INDEX IF NOT EXISTS receipt_agent ON receipts(substr(id,1,instr(id,'|')-1),json_extract(data,'$.agent'));
-        CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(substr(id,1,instr(id,'|')-1),json_extract(data,'$.bridge_id'))
-          WHERE json_extract(data,'$.complete')=0;
-      `);
-        const existing = this.get<Room>('meta', 'room');
-        const scope = this.get<unknown>('meta', 'conversation');
-        if (
-          existing &&
-          JSON.stringify(scope ?? null) !== JSON.stringify(conversation ?? null)
-        )
-          throw new Error(
-            'Conversation identity changed; explicit migration required',
-          );
-        this.put('meta', 'conversation', conversation ?? null);
-        const previous: { channel: string; agents: string[][] } | null =
-          existing ? JSON.parse(existing.identity) : null;
-        // Additions are safe; removing/reassigning an existing identity still
-        // requires an explicit policy for its receipts and unfinished exchanges.
+          CREATE TABLE IF NOT EXISTS meta (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
+          CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
+          CREATE INDEX IF NOT EXISTS receipt_agent ON receipts(substr(id,1,instr(id,'|')-1),json_extract(data,'$.agent'));
+          CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(substr(id,1,instr(id,'|')-1),json_extract(data,'$.bridge_id'))
+            WHERE json_extract(data,'$.complete')=0;
+        `);
+        const existing = this.get<ConversationState>('meta', 'state');
+        const previous: {
+          channel: string;
+          conversation: { kind: 'dm'; userId: string } | null;
+          agents: string[][];
+        } | null = existing ? JSON.parse(existing.identity) : null;
         if (
           previous &&
           (previous.channel !== this.channelId ||
+            JSON.stringify(previous.conversation) !==
+              JSON.stringify(conversation ?? null) ||
             previous.agents.some(
               (old) =>
                 !roster.some(
                   (current) =>
                     current[0] === old[0] &&
-                    current.every((value, index) => value === old[index]),
+                    current.every((entry, index) => entry === old[index]),
                 ),
             ))
         )
           throw new Error(
-            'Room/roster identity changed; explicit migration required',
+            'Conversation/agent identity changed; explicit migration required',
           );
         const known = new Set(previous?.agents.map(([id]) => id));
         const joiningAfter =
           existing && Object.keys(config.agents).some((id) => !known.has(id))
             ? this.latestMessageId()
             : null;
-        if (!existing) {
-          this.put('meta', 'room', {
+        if (!existing)
+          this.put('meta', 'state', {
             identity,
-            queue: config.response.queue.initial_order.filter(
-              (id) => config.agents[id].role !== 'narrator',
-            ),
             boundary: null,
             cursor: null,
             recovering: false,
-          });
-        } else {
-          // Role changes preserve the relative order of remaining participants.
-          const participating = config.response.queue.initial_order.filter(
-            (id) => config.agents[id].role !== 'narrator',
-          );
-          existing.queue = existing.queue.filter((id) =>
-            participating.includes(id),
-          );
-          existing.queue.push(
-            ...participating.filter((id) => !existing.queue.includes(id)),
-          );
+          } satisfies ConversationState);
+        else {
           existing.identity = identity;
-          this.put('meta', 'room', existing);
+          this.put('meta', 'state', existing);
         }
-        for (const [id, k] of Object.entries(config.agents)) {
-          if (!known.has(id)) {
-            this.put('agents', id, {
-              id,
-              start_message_id: null,
-              start_after_message_id: joiningAfter,
-            });
-            this.put('cycles', id, {
-              id,
-              revision: 0,
-              stage: k.role === 'narrator' ? 2 : 0,
-              due: null,
-              proactiveOnly: k.role === 'narrator',
-              pushbacks: 0,
-              proactiveDue: k.proactive.enabled
-                ? now() + proactivePeriod(k.proactive.period_seconds, random)
-                : null,
-            });
-          } else {
-            this.agent(id); // Missing persisted state must not reset a boundary.
-            const c = this.cycle(id);
-            const proactiveOnly = k.role === 'narrator';
-            if (Boolean(c.proactiveOnly) !== proactiveOnly) {
-              c.revision++;
-              c.stage = proactiveOnly ? 2 : 0;
-              c.due = null;
-              // Never discard attempted work; it still needs acknowledgement/recovery.
-              const op = this.active(id);
-              if (op?.state === 'prepared' && op.attempts === 0)
-                this.remove('batches', op.id);
-            }
-            c.proactiveOnly = proactiveOnly;
-            if (!k.proactive.enabled) c.proactiveDue = null;
-            else if (c.proactiveDue === null)
-              c.proactiveDue =
-                now() + proactivePeriod(k.proactive.period_seconds, random);
-            this.put('cycles', id, c);
+        for (const id of Object.keys(config.agents)) {
+          if (known.has(id)) {
+            this.agent(id);
+            this.schedule(id);
+            continue;
           }
+          this.put('agents', id, {
+            id,
+            start_message_id: null,
+            start_after_message_id: joiningAfter,
+          } satisfies AgentState);
+          this.put('schedules', id, {
+            id,
+            revision: 0,
+            due: null,
+          } satisfies Schedule);
         }
         for (const table of ['batches', 'chunks'] as const)
-          for (const op of this.all<Exchange | Chunk>(table))
-            if (op.state === 'in_flight') {
-              op.state = 'uncertain';
-              this.put(table, op.id, op);
+          for (const operation of this.all<Exchange | Chunk>(table))
+            if (operation.state === 'in_flight') {
+              operation.state = 'uncertain';
+              this.put(table, operation.id, operation);
             }
         this.db.exec(
-          'PRAGMA application_id=1329812551; PRAGMA user_version=4;',
+          'PRAGMA application_id=1329812551; PRAGMA user_version=5;',
         );
       });
     } catch (error) {
@@ -374,7 +315,7 @@ export class RoomStore {
   }
 
   private storageId(id: string): string {
-    return this.scope + '|' + id;
+    return `${this.scope}|${id}`;
   }
 
   private put(table: Table, id: string, data: unknown): void {
@@ -405,8 +346,8 @@ export class RoomStore {
     }
   }
 
-  room(): Room {
-    return this.get<Room>('meta', 'room')!;
+  state(): ConversationState {
+    return this.get<ConversationState>('meta', 'state')!;
   }
 
   registerConversations(routes: string[]): void {
@@ -414,7 +355,7 @@ export class RoomStore {
       const previous = this.get<string[]>('meta', 'conversations') ?? [];
       if (previous.some((route) => !routes.includes(route)))
         throw new Error(
-          'Conversation removal requires explicit migration; retain its whitelist until pending work is resolved',
+          'Conversation removal requires explicit migration; retain its allowlist until pending work is resolved',
         );
       this.put('meta', 'conversations', routes);
     });
@@ -426,25 +367,20 @@ export class RoomStore {
     return value;
   }
 
-  /** Include pruned/deleted IDs and the recovery cursor when joining a room. */
-  private latestMessageId(): string | null {
-    const room = this.room();
-    let latest: string | null = null;
-    const ids = [...this.ids('messages'), ...this.ids('tombstones')];
-    for (const id of [room.boundary, room.cursor, ...ids])
-      if (id !== null && (latest === null || BigInt(id) > BigInt(latest)))
-        latest = id;
-    return latest;
-  }
-
-  cycle(agent: string): Cycle {
-    const value = this.get<Cycle>('cycles', agent);
+  schedule(agent: string): Schedule {
+    const value = this.get<Schedule>('schedules', agent);
     if (!value) throw new Error('Unknown agent');
     return value;
   }
 
-  queue(): string[] {
-    return this.room().queue;
+  private latestMessageId(): string | null {
+    const state = this.state();
+    let latest: string | null = null;
+    const ids = [...this.ids('messages'), ...this.ids('tombstones')];
+    for (const id of [state.boundary, state.cursor, ...ids])
+      if (id !== null && (latest === null || BigInt(id) > BigInt(latest)))
+        latest = id;
+    return latest;
   }
 
   privateNotes(agent: string): PrivateNote[] {
@@ -454,18 +390,8 @@ export class RoomStore {
       .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
-  private delay(agent: string, stage: number): number {
-    const q = this.queue();
-    return responseDelay(
-      this.config.response.curves[phases[stage]],
-      q.indexOf(agent) + 1,
-      q.length,
-      this.random,
-    );
-  }
-
   claim(): () => void {
-    if (this.claimed) throw new Error('Room already has a runtime');
+    if (this.claimed) throw new Error('Conversation already has a runtime');
     this.claimed = true;
     return () => {
       this.claimed = false;
@@ -484,30 +410,25 @@ export class RoomStore {
     }
   }
 
-  setRoomLabel(label: string, topic?: string | null): void {
+  setConversationLabel(label: string): void {
     this.tx(() => {
-      const room = this.room();
-      room.roomLabel = label;
-      room.roomTopic = topic ?? undefined;
-      this.put('meta', 'room', room);
+      const state = this.state();
+      state.label = label;
+      this.put('meta', 'state', state);
     });
   }
 
   private receiptId(agent: string, message: string): string {
-    return agent + ':' + message;
+    return `${agent}:${message}`;
   }
 
   private eligible(event: IncomingMessage): boolean {
-    if (
-      Boolean(event.isDM) !== Boolean(this.conversation) ||
-      event.channelId !== this.channelId
-    )
+    if (!this.conversation || !event.isDM || event.channelId !== this.channelId)
       return false;
     if (
-      this.conversation &&
       event.authorId !== this.conversation.userId &&
       !Object.values(this.config.agents).some(
-        (k) => k.discord_bot_id === event.authorId,
+        (agent) => agent.discord_bot_id === event.authorId,
       )
     )
       return false;
@@ -536,26 +457,25 @@ export class RoomStore {
   private observeInside(
     event: IncomingMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
-    const ownKin = Object.entries(this.config.agents).find(
-      ([, k]) => k.discord_bot_id === event.authorId,
+    const ownAgent = Object.entries(this.config.agents).find(
+      ([, agent]) => agent.discord_bot_id === event.authorId,
     )?.[0];
     let knownTo: string | null = null;
-    // Gateway acknowledgement can arrive before post() resolves.
-    if (ownKin && event.nonce) {
+    if (ownAgent && event.nonce) {
       const chunk = this.all<Chunk>('chunks').find(
-        (c) => c.nonce === event.nonce,
+        (entry) => entry.nonce === event.nonce,
       );
       if (
         chunk &&
-        this.exchange(chunk.batch_id).bridge_id === ownKin &&
+        this.exchange(chunk.batch_id).bridge_id === ownAgent &&
         chunk.attempts > 0 &&
         chunk.content === event.content
       ) {
         this.confirmChunkInside(chunk.id, event.id);
-        knownTo = ownKin;
+        knownTo = ownAgent;
       }
     }
-    const room = this.room();
+    const state = this.state();
     if (this.get('tombstones', event.id)) return 'duplicate';
     const existing = this.get<Message>('messages', event.id);
     if (existing) {
@@ -570,20 +490,22 @@ export class RoomStore {
       };
       this.put('messages', event.id, existing);
       for (const agent of Object.keys(this.config.agents)) {
-        const key = this.receiptId(agent, event.id),
-          r = this.get<Receipt>('receipts', key);
-        if (r && !r.attempted && !r.delivered) {
-          r.version = existing.version;
-          this.put('receipts', key, r);
+        const receipt = this.get<Receipt>(
+          'receipts',
+          this.receiptId(agent, event.id),
+        );
+        if (receipt && !receipt.attempted && !receipt.delivered) {
+          receipt.version = existing.version;
+          this.put('receipts', this.receiptId(agent, event.id), receipt);
         }
       }
       return 'edited';
     }
-    if (room.boundary && BigInt(event.id) < BigInt(room.boundary))
+    if (state.boundary && BigInt(event.id) < BigInt(state.boundary))
       return 'ignored';
-    if (!room.boundary) {
-      room.boundary = event.id;
-      this.put('meta', 'room', room);
+    if (!state.boundary) {
+      state.boundary = event.id;
+      this.put('meta', 'state', state);
     }
     const message: Message = {
       ...event,
@@ -596,12 +518,12 @@ export class RoomStore {
       },
       deleted: false,
       activated: false,
-      activityAt: room.recovering ? event.timestamp : this.now(),
+      observedAt: state.recovering ? event.timestamp : this.now(),
       knownTo,
     };
     this.put('messages', event.id, message);
-    this.ensureReceipts(message, room.recovering);
-    if (!room.recovering) this.activate(message);
+    this.ensureReceipts(message, state.recovering);
+    if (!state.recovering) this.activate(message);
     return 'created';
   }
 
@@ -613,8 +535,6 @@ export class RoomStore {
       if (state.start_message_id !== null) {
         if (BigInt(message.id) < BigInt(state.start_message_id)) continue;
       } else {
-        // Discord pages arrive newest-first. Stage sources durably, then choose
-        // a newcomer's first message oldest-first when recovery completes.
         if (recovering) continue;
         if (
           state.start_after_message_id !== null &&
@@ -631,34 +551,25 @@ export class RoomStore {
         offset: agent === message.knownTo ? message.content.length : 0,
         attempted: agent === message.knownTo,
         delivered: agent === message.knownTo,
-      });
+      } satisfies Receipt);
     }
   }
 
   private activate(message: Message): void {
     if (message.activated) return;
-    for (const [agent, k] of Object.entries(this.config.agents)) {
+    for (const agent of Object.keys(this.config.agents)) {
       if (!this.get<Receipt>('receipts', this.receiptId(agent, message.id)))
         continue;
-      const c = this.cycle(agent);
-      if (k.role !== 'narrator' && message.knownTo !== agent) {
-        if (message.authorId === k.discord_bot_id)
-          message.authorActivation = {
-            revision: c.revision + 1,
-            previous: { revision: c.revision, stage: c.stage, due: c.due },
-          };
-        c.revision++;
-        c.stage = 0;
-        c.due = message.activityAt + this.delay(agent, 0);
-      }
-      if (c.proactiveDue !== null) {
-        const pushed =
-          Math.max(c.proactiveDue, message.activityAt) +
-          k.proactive.event_pushback_seconds * 1000;
-        c.pushbacks += k.proactive.event_pushback_seconds * 1000;
-        c.proactiveDue = pushed;
-      }
-      this.put('cycles', agent, c);
+      if (message.knownTo === agent) continue;
+      const schedule = this.schedule(agent);
+      if (message.authorId === this.config.agents[agent].discord_bot_id)
+        message.authorActivation = {
+          revision: schedule.revision + 1,
+          previous: { revision: schedule.revision, due: schedule.due },
+        };
+      schedule.revision++;
+      schedule.due = message.observedAt + this.config.dm_delay_seconds * 1000;
+      this.put('schedules', agent, schedule);
     }
     message.activated = true;
     this.put('messages', message.id, message);
@@ -666,29 +577,29 @@ export class RoomStore {
 
   deleteMessage(id: string): void {
     this.tx(() => {
-      const m = this.get<Message>('messages', id);
-      if (m) {
-        m.deleted = true;
-        this.put('messages', id, m);
+      const message = this.get<Message>('messages', id);
+      if (message) {
+        message.deleted = true;
+        this.put('messages', id, message);
       } else this.put('tombstones', id, true);
     });
   }
 
   beginRecovery(): void {
     this.tx(() => {
-      const room = this.room();
-      room.recovering = true;
-      this.put('meta', 'room', room);
+      const state = this.state();
+      state.recovering = true;
+      this.put('meta', 'state', state);
     });
   }
 
-  /** Caller stages oldest-first when establishing a brand-new boundary. Cursor commits only after all pages. */
+  /** Caller stages oldest-first when establishing a brand-new boundary. */
   completeRecovery(cursor: string | null): void {
     this.tx(() => {
-      const room = this.room();
-      room.recovering = false;
-      room.cursor = cursor;
-      this.put('meta', 'room', room);
+      const state = this.state();
+      state.recovering = false;
+      state.cursor = cursor;
+      this.put('meta', 'state', state);
       for (const message of this.all<Message>('messages').sort(byId)) {
         this.ensureReceipts(message, false);
         this.activate(message);
@@ -698,21 +609,21 @@ export class RoomStore {
 
   pending(agent: string): StoredMessage[] {
     const result: StoredMessage[] = [];
-    for (const r of this.all<Receipt>('receipts')) {
-      if (r.agent !== agent || r.delivered) continue;
-      const m = this.get<Message>('messages', r.message)!;
-      if (m.deleted && !r.attempted) continue;
-      const v = m.versions[String(r.version)];
+    for (const receipt of this.all<Receipt>('receipts')) {
+      if (receipt.agent !== agent || receipt.delivered) continue;
+      const message = this.get<Message>('messages', receipt.message)!;
+      if (message.deleted && !receipt.attempted) continue;
+      const version = message.versions[String(receipt.version)];
       result.push({
         bridge_id: agent,
-        id: m.id,
-        author_id: m.authorId,
-        speaker: v.speaker,
-        content: v.content,
-        timestamp: m.timestamp,
-        version: r.version,
-        observed_version: m.version ?? 0,
-        offset: r.offset,
+        id: message.id,
+        author_id: message.authorId,
+        speaker: version.speaker,
+        content: version.content,
+        timestamp: message.timestamp,
+        version: receipt.version,
+        observed_version: message.version ?? 0,
+        offset: receipt.offset,
         state: 'pending',
       });
     }
@@ -728,7 +639,7 @@ export class RoomStore {
 
   active(agent: string): Exchange | undefined {
     return this.all<Exchange>('batches').find(
-      (b) => b.bridge_id === agent && !b.complete,
+      (batch) => batch.bridge_id === agent && !batch.complete,
     );
   }
 
@@ -740,9 +651,9 @@ export class RoomStore {
     cursor: number | null;
     matched_id: string | null;
   } {
-    const op = this.exchange(id);
-    if (!op) throw new Error('Unknown exchange');
-    return op.native_recovery ?? { cursor: null, matched_id: null };
+    const operation = this.exchange(id);
+    if (!operation) throw new Error('Unknown exchange');
+    return operation.native_recovery ?? { cursor: null, matched_id: null };
   }
 
   saveNativeRecovery(
@@ -751,10 +662,10 @@ export class RoomStore {
     matchedId: string | null,
   ): void {
     this.tx(() => {
-      const op = this.exchange(id);
-      if (!op) throw new Error('Unknown exchange');
-      op.native_recovery = { cursor, matched_id: matchedId };
-      this.put('batches', id, op);
+      const operation = this.exchange(id);
+      if (!operation) throw new Error('Unknown exchange');
+      operation.native_recovery = { cursor, matched_id: matchedId };
+      this.put('batches', id, operation);
     });
   }
 
@@ -765,113 +676,57 @@ export class RoomStore {
   discordReceipt(nonce: string): string | undefined {
     return (
       this.all<Chunk>('chunks').find(
-        (c) => c.nonce === nonce && c.state === 'confirmed',
+        (chunk) => chunk.nonce === nonce && chunk.state === 'confirmed',
       )?.discord_id ?? undefined
     );
   }
 
   nextChunk(batch: string): Chunk | undefined {
     return this.all<Chunk>('chunks')
-      .filter((c) => c.batch_id === batch && c.state !== 'confirmed')
+      .filter(
+        (chunk) => chunk.batch_id === batch && chunk.state !== 'confirmed',
+      )
       .sort((a, b) => a.position - b.position)[0];
   }
 
   nextDue(agent: string): number | null {
     const active = this.active(agent);
     if (active) {
-      const op =
+      const operation =
         active.state === 'confirmed' ? this.nextChunk(active.id) : active;
-      return !op || op.state === 'blocked' ? null : op.retry_at;
+      return !operation || operation.state === 'blocked'
+        ? null
+        : operation.retry_at;
     }
-    if (this.room().recovering) return null;
-    const c = this.cycle(agent);
-    // A proactive deadline cannot bypass a reactive debounce.
-    return c.due ?? c.proactiveDue;
+    if (this.state().recovering) return null;
+    return this.schedule(agent).due;
   }
 
   prepare(agent: string): Exchange | undefined {
     const active = this.active(agent);
     if (active) return active;
-    if (this.room().recovering) return;
+    if (this.state().recovering) return;
     const due = this.nextDue(agent);
     if (due === null || due > this.now()) return;
     return this.tx(() => {
-      const c = this.cycle(agent);
-      if (c.due === null) {
-        c.revision++;
-        c.stage = this.config.agents[agent].role === 'narrator' ? 2 : 0;
-        c.due = this.now();
-        this.put('cycles', agent, c);
-      }
-      const id = randomUUID(),
-        pending = this.pending(agent),
-        remaining = this.conversation ? 0 : 2 - c.stage;
-      if (this.conversation) {
-        if (!pending.length)
-          throw new Error('Cannot prepare a DM exchange without messages');
-        const room = this.room();
-        const assembled = assembleDMBatch(
-          id,
-          this.channelId,
-          room.roomLabel ?? this.conversation.userId,
-          pending,
-          this.config.delivery.max_chars,
-          this.config.presentation.messageId,
-        );
-        const op: Exchange = {
-          id,
-          bridge_id: agent,
-          payload: assembled.payload,
-          members: assembled.members,
-          state: 'prepared',
-          attempts: 0,
-          checks: 0,
-          retry_at: 0,
-          error: null,
-          reply: null,
-          native_id: null,
-          created_at: this.now(),
-          revision: c.revision,
-          stage: c.stage,
-          proactive: false,
-          pushbacks: c.pushbacks,
-          complete: false,
-          rotated: false,
-        };
-        this.put('batches', id, op);
-        return op;
-      }
-      const suffix = ' | ' + remaining;
-      const room = this.room();
-      const label = (room.roomLabel ?? 'unknown').replace(/[\r\n]+/g, ' ');
-      const topic = room.roomTopic?.trim();
-      const quotedTopic = topic
-        ? ' ' + JSON.stringify(topic.replace(/[\r\n]+/g, ' '))
-        : '';
-      const source = `${this.channelId} #${label}${quotedTopic}\n`;
-      const p = {
-        ...this.config.presentation,
-        roomLabel: false,
-        roomId: false,
-      };
-      const assembled = pending.length
-        ? assembleBatch(
-            id,
-            this.channelId,
-            pending,
-            this.config.delivery.max_chars - suffix.length - source.length,
-            p,
-            room.roomLabel,
-          )
-        : {
-            payload: id + '\n\n0',
-            members: [],
-          };
-      const op: Exchange = {
+      const pending = this.pending(agent);
+      if (!pending.length)
+        throw new Error('Cannot prepare a DM exchange without messages');
+      const schedule = this.schedule(agent);
+      const id = randomUUID();
+      const state = this.state();
+      const assembled = assembleDMBatch(
+        id,
+        this.channelId,
+        state.label ?? this.conversation!.userId,
+        pending,
+        this.config.delivery.max_chars,
+        false,
+      );
+      const operation: Exchange = {
         id,
         bridge_id: agent,
-        payload:
-          assembled.payload.replace(id + '\n', id + '\n' + source) + suffix,
+        payload: assembled.payload,
         members: assembled.members,
         state: 'prepared',
         attempts: 0,
@@ -881,36 +736,32 @@ export class RoomStore {
         reply: null,
         native_id: null,
         created_at: this.now(),
-        revision: c.revision,
-        stage: c.stage,
-        proactive: c.proactiveDue !== null && c.proactiveDue <= this.now(),
-        pushbacks: c.pushbacks,
+        revision: schedule.revision,
         complete: false,
-        rotated: false,
       };
-      if (op.payload.length > this.config.delivery.max_chars)
-        throw new Error('Batch budget exceeded');
-      this.put('batches', id, op);
-      return op;
+      this.put('batches', id, operation);
+      return operation;
     });
   }
 
   begin(kind: 'batches' | 'chunks', id: string): void {
     this.tx(() => {
-      const op = this.get<Exchange | Chunk>(kind, id)!;
-      if (op.state !== 'prepared')
+      const operation = this.get<Exchange | Chunk>(kind, id)!;
+      if (operation.state !== 'prepared')
         throw new Error('Operation is not ready to send');
-      op.state = 'in_flight';
-      op.attempts++;
-      this.put(kind, id, op);
+      operation.state = 'in_flight';
+      operation.attempts++;
+      this.put(kind, id, operation);
       if (kind === 'batches')
-        for (const m of (op as Exchange).members) {
-          const key = this.receiptId((op as Exchange).bridge_id, m.messageId);
-          const r = this.get<Receipt>('receipts', key)!;
-          // A prepared payload is immutable even if an edit arrived before its first attempt.
-          r.version = m.version;
-          r.attempted = true;
-          this.put('receipts', key, r);
+        for (const member of (operation as Exchange).members) {
+          const key = this.receiptId(
+            (operation as Exchange).bridge_id,
+            member.messageId,
+          );
+          const receipt = this.get<Receipt>('receipts', key)!;
+          receipt.version = member.version;
+          receipt.attempted = true;
+          this.put('receipts', key, receipt);
         }
     });
   }
@@ -924,23 +775,23 @@ export class RoomStore {
     check = false,
   ): void {
     this.tx(() => {
-      const op = this.get<Exchange | Chunk>(kind, id)!;
-      if (op.state === 'confirmed') return;
-      op.state = state;
-      op.retry_at = at;
-      op.error = error;
-      if (check) op.checks++;
-      this.put(kind, id, op);
+      const operation = this.get<Exchange | Chunk>(kind, id)!;
+      if (operation.state === 'confirmed') return;
+      operation.state = state;
+      operation.retry_at = at;
+      operation.error = error;
+      if (check) operation.checks++;
+      this.put(kind, id, operation);
     });
   }
 
-  private dmResponse(op: Exchange, text: string): DMResponse | undefined {
-    if (!this.conversation) return;
+  private parseResponse(operation: Exchange, text: string): DMResponse {
     try {
       return parseDMResponse(text);
     } catch {
-      const agent = this.config.agents[op.bridge_id];
-      if (this.config.accounts[agent.account].provider === 'kindroid') return;
+      const agent = this.config.agents[operation.bridge_id];
+      if (this.config.accounts[agent.account].provider === 'kindroid')
+        return { action: 'reply', text };
       throw new PermanentFailure('Invalid DM response protocol');
     }
   }
@@ -948,61 +799,40 @@ export class RoomStore {
   confirmNative(id: string, reply: NativeReply): void {
     const current = this.exchange(id);
     if (current.state === 'confirmed') return;
-    const dm = this.dmResponse(current, reply.text);
+    const response = this.parseResponse(current, reply.text);
     this.tx(() => {
-      const op = this.exchange(id);
-      if (op.state === 'confirmed') return;
-      op.state = 'confirmed';
-      op.reply = reply.text;
-      op.native_id = reply.nativeId ?? null;
-      op.error = null;
-      for (const m of op.members) {
-        const key = this.receiptId(op.bridge_id, m.messageId),
-          r = this.get<Receipt>('receipts', key)!;
-        const source = this.get<Message>('messages', m.messageId)!.versions[
-          String(m.version)
-        ].content;
-        r.version = m.version;
-        r.offset = m.end;
-        r.delivered = m.end === source.length;
-        this.put('receipts', key, r);
+      const operation = this.exchange(id);
+      if (operation.state === 'confirmed') return;
+      operation.state = 'confirmed';
+      operation.reply = reply.text;
+      operation.native_id = reply.nativeId ?? null;
+      operation.error = null;
+      operation.response_action = response.action;
+      for (const member of operation.members) {
+        const key = this.receiptId(operation.bridge_id, member.messageId);
+        const receipt = this.get<Receipt>('receipts', key)!;
+        const source = this.get<Message>('messages', member.messageId)!
+          .versions[String(member.version)].content;
+        receipt.version = member.version;
+        receipt.offset = member.end;
+        receipt.delivered = member.end === source.length;
+        this.put('receipts', key, receipt);
       }
-      this.put('batches', id, op);
-      if (dm) {
-        op.response_action = dm.action;
-        this.put('batches', id, op);
-        if (dm.action === 'note') {
-          this.put('notes', id, {
-            id,
-            agent: op.bridge_id,
-            text: dm.text,
-            created_at: this.now(),
-          } satisfies PrivateNote);
-          this.complete(op, this.pending(op.bridge_id).length > 0);
-          return;
-        }
-        if (dm.action === 'ignore') {
-          this.complete(op, this.pending(op.bridge_id).length > 0);
-          return;
-        }
-        this.prepareReplyChunks(op, dm.text);
-        return;
-      }
-      const control = reply.text.trim();
-      if (control === 'done.' || control === 'next.') {
-        op.response_action = control === 'done.' ? 'done' : 'next';
-        this.put('batches', id, op);
-        if (control === 'done.') this.rotate(op);
-        this.complete(op, control === 'next.');
-      } else {
-        op.response_action = 'reply';
-        this.put('batches', id, op);
-        this.prepareReplyChunks(op, reply.text);
-      }
+      this.put('batches', id, operation);
+      if (response.action === 'note') {
+        this.put('notes', id, {
+          id,
+          agent: operation.bridge_id,
+          text: response.text,
+          created_at: this.now(),
+        } satisfies PrivateNote);
+        this.complete(operation);
+      } else if (response.action === 'ignore') this.complete(operation);
+      else this.prepareReplyChunks(operation, response.text);
     });
   }
 
-  private prepareReplyChunks(op: Exchange, text: string): void {
+  private prepareReplyChunks(operation: Exchange, text: string): void {
     const allowed = new Set(
       this.all<Message>('messages').map((message) => message.authorId),
     );
@@ -1014,7 +844,7 @@ export class RoomStore {
     for (const [position, content] of splitReply(text).entries()) {
       const chunk: Chunk = {
         id: randomUUID(),
-        batch_id: op.id,
+        batch_id: operation.id,
         position,
         content,
         nonce: randomUUID().replace(/-/g, '').slice(0, 25),
@@ -1034,42 +864,16 @@ export class RoomStore {
     }
   }
 
-  private rotate(op: Exchange): void {
-    if (op.rotated) return;
-    const room = this.room();
-    if (!room.queue.includes(op.bridge_id)) return;
-    room.queue = room.queue
-      .filter((id) => id !== op.bridge_id)
-      .concat(op.bridge_id);
-    this.put('meta', 'room', room);
-    op.rotated = true;
-    this.put('batches', op.id, op);
-  }
-
-  private complete(op: Exchange, next: boolean): void {
-    if (op.complete) return;
-    const c = this.cycle(op.bridge_id),
-      k = this.config.agents[op.bridge_id];
-    if (c.revision === op.revision) {
-      if (next && this.pending(op.bridge_id).length) c.due = this.now();
-      else if (
-        next &&
-        !this.conversation &&
-        k.role !== 'narrator' &&
-        c.stage < 2
-      ) {
-        c.stage++;
-        c.due = this.now() + this.delay(op.bridge_id, c.stage);
-      } else c.due = null;
-    }
-    if (op.proactive && k.proactive.enabled)
-      c.proactiveDue =
-        this.now() +
-        proactivePeriod(k.proactive.period_seconds, this.random) +
-        (c.pushbacks - op.pushbacks);
-    this.put('cycles', op.bridge_id, c);
-    op.complete = true;
-    this.put('batches', op.id, op);
+  private complete(operation: Exchange): void {
+    if (operation.complete) return;
+    const schedule = this.schedule(operation.bridge_id);
+    if (schedule.revision === operation.revision)
+      schedule.due = this.pending(operation.bridge_id).length
+        ? this.now()
+        : null;
+    this.put('schedules', operation.bridge_id, schedule);
+    operation.complete = true;
+    this.put('batches', operation.id, operation);
   }
 
   private acknowledgeOwnMessage(messageId: string, agent: string): void {
@@ -1078,30 +882,26 @@ export class RoomStore {
     if (message.authorId !== this.config.agents[agent].discord_bot_id)
       throw new Error('Discord receipt belongs to a different author');
     message.knownTo = agent;
-    const key = this.receiptId(agent, messageId),
-      receipt = this.get<Receipt>('receipts', key);
+    const key = this.receiptId(agent, messageId);
+    const receipt = this.get<Receipt>('receipts', key);
     if (receipt) {
       receipt.delivered = true;
       receipt.attempted = true;
       receipt.offset = message.versions[String(receipt.version)].content.length;
       this.put('receipts', key, receipt);
     }
-    const c = this.cycle(agent);
-    // An echo without a nonce may precede HTTP acknowledgement. Undo only
-    // that echo's activation; never overwrite a later human/peer activation.
-    if (message.authorActivation?.revision === c.revision) {
-      Object.assign(c, message.authorActivation.previous);
-      this.put('cycles', agent, c);
+    const schedule = this.schedule(agent);
+    if (message.authorActivation?.revision === schedule.revision) {
+      Object.assign(schedule, message.authorActivation.previous);
+      this.put('schedules', agent, schedule);
     }
     this.put('messages', messageId, message);
   }
 
   private confirmChunkInside(id: string, messageId: string): void {
     const chunk = this.chunk(id);
-    this.acknowledgeOwnMessage(
-      messageId,
-      this.exchange(chunk.batch_id).bridge_id,
-    );
+    const operation = this.exchange(chunk.batch_id);
+    this.acknowledgeOwnMessage(messageId, operation.bridge_id);
     if (chunk.state === 'confirmed') {
       if (chunk.discord_id !== messageId)
         throw new Error('Conflicting Discord receipt');
@@ -1111,31 +911,25 @@ export class RoomStore {
     chunk.discord_id = messageId;
     chunk.error = null;
     this.put('chunks', id, chunk);
-    const op = this.exchange(chunk.batch_id);
-    this.rotate(op);
-    if (!this.nextChunk(op.id))
-      this.complete(
-        op,
-        Boolean(this.conversation && this.pending(op.bridge_id).length),
-      );
+    if (!this.nextChunk(operation.id)) this.complete(operation);
   }
 
-  /** Receipt, queue rotation, shared history and peer activation commit together. */
+  /** Receipt, history acknowledgement and scheduling commit together. */
   confirmChunk(id: string, messageId: string): void {
     this.tx(() => {
-      const chunk = this.chunk(id),
-        op = this.exchange(chunk.batch_id),
-        k = this.config.agents[op.bridge_id];
+      const chunk = this.chunk(id);
+      const operation = this.exchange(chunk.batch_id);
+      const agent = this.config.agents[operation.bridge_id];
       this.confirmChunkInside(id, messageId);
       this.observeInside({
         id: messageId,
         channelId: this.channelId,
-        authorId: k.discord_bot_id,
-        speaker: op.bridge_id,
+        authorId: agent.discord_bot_id,
+        speaker: operation.bridge_id,
         content: chunk.content,
         timestamp: this.now(),
         nonce: chunk.nonce,
-        isDM: Boolean(this.conversation),
+        isDM: true,
       });
     });
   }
@@ -1144,14 +938,14 @@ export class RoomStore {
     this.tx(() =>
       this.put(
         'meta',
-        'cooldown:' + account,
-        Math.max(at, this.get<number>('meta', 'cooldown:' + account) ?? 0),
+        `cooldown:${account}`,
+        Math.max(at, this.get<number>('meta', `cooldown:${account}`) ?? 0),
       ),
     );
   }
 
   cooldownUntil(account: string): number | null {
-    const at = this.get<number>('meta', 'cooldown:' + account) ?? 0;
+    const at = this.get<number>('meta', `cooldown:${account}`) ?? 0;
     return at > this.now() ? at : null;
   }
 
@@ -1159,7 +953,7 @@ export class RoomStore {
   reserve(account: string, history: boolean): number | null {
     return this.tx(() => {
       const now = this.now();
-      const cooldown = this.get<number>('meta', 'cooldown:' + account) ?? 0;
+      const cooldown = this.get<number>('meta', `cooldown:${account}`) ?? 0;
       if (cooldown > now) return cooldown;
       this.db.prepare('DELETE FROM requests WHERE at<=?').run(now - 86400000);
       const recent = this.db
@@ -1191,21 +985,28 @@ export class RoomStore {
       let removed = 0;
       const active = new Set(
         this.all<Exchange>('batches')
-          .filter((b) => !b.complete)
-          .flatMap((b) => b.members.map((m) => m.messageId)),
+          .filter((batch) => !batch.complete)
+          .flatMap((batch) => batch.members.map((member) => member.messageId)),
       );
-      for (const m of messages) {
+      for (const message of messages) {
         if (messages.length - removed <= limit) break;
-        if (active.has(m.id)) continue;
+        if (active.has(message.id)) continue;
         const receipts = Object.keys(this.config.agents)
-          .map((k) => this.get<Receipt>('receipts', this.receiptId(k, m.id)))
-          .filter((r): r is Receipt => r !== undefined);
-        if (receipts.some((r) => !r.delivered && !(m.deleted && !r.attempted)))
+          .map((agent) =>
+            this.get<Receipt>('receipts', this.receiptId(agent, message.id)),
+          )
+          .filter((receipt): receipt is Receipt => receipt !== undefined);
+        if (
+          receipts.some(
+            (receipt) =>
+              !receipt.delivered && !(message.deleted && !receipt.attempted),
+          )
+        )
           continue;
-        this.put('tombstones', m.id, true);
-        this.remove('messages', m.id);
-        for (const r of receipts)
-          this.remove('receipts', this.receiptId(r.agent, m.id));
+        this.put('tombstones', message.id, true);
+        this.remove('messages', message.id);
+        for (const receipt of receipts)
+          this.remove('receipts', this.receiptId(receipt.agent, message.id));
         removed++;
       }
       return removed;

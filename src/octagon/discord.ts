@@ -5,7 +5,6 @@ import {
   GatewayIntentBits,
   Message,
   Partials,
-  PermissionFlagsBits,
 } from 'discord.js';
 import { discordMessage } from '../native/discord-ingestion';
 import { DiscordPosting } from '../native/discord-posting';
@@ -13,13 +12,11 @@ import { systemClock } from '../native/delivery';
 import { Clock, PermanentFailure } from '../native/types';
 import { OctagonIngestion } from './ingestion';
 import { Log } from './runtime';
-import { RoomStore } from './store';
+import { ConversationStore } from './store';
 
 export function createDiscordClient(): Client {
   return new Client({
     intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.DirectMessages,
     ],
@@ -28,8 +25,8 @@ export function createDiscordClient(): Client {
   });
 }
 
-export async function checkDiscordRoom(
-  store: RoomStore,
+export async function checkDiscordDM(
+  store: ConversationStore,
   id: string,
   client: Client,
 ) {
@@ -41,38 +38,21 @@ export async function checkDiscordRoom(
   if (
     !channel ||
     !channel.isTextBased() ||
-    (store.conversation
-      ? !channel.isDMBased() ||
-        !('recipientId' in channel) ||
-        channel.recipientId !== store.conversation.userId
-      : channel.isDMBased()) ||
+    !store.conversation ||
+    !channel.isDMBased() ||
+    !('recipientId' in channel) ||
+    channel.recipientId !== store.conversation.userId ||
     !('send' in channel)
   )
     throw new PermanentFailure(
-      'Room must be a writable guild text channel or thread',
-    );
-  const send = channel.isThread()
-    ? PermissionFlagsBits.SendMessagesInThreads
-    : PermissionFlagsBits.SendMessages;
-  if (
-    !channel.isDMBased() &&
-    !channel
-      .permissionsFor(client.user!)
-      ?.has([
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.ReadMessageHistory,
-        send,
-      ])
-  )
-    throw new PermanentFailure(
-      'Discord bot needs room view, history and send permissions',
+      'Conversation must be the allowlisted Discord DM',
     );
   return channel;
 }
 
-/** All characters log in as themselves; the first alias owns the shared reader. */
+/** One bot owns each allowlisted DM scope. */
 export function connectOctagonDiscord(
-  store: RoomStore,
+  store: ConversationStore,
   wake: () => void,
   options: {
     clients?: Record<string, Client>;
@@ -109,7 +89,7 @@ export function connectOctagonDiscord(
     store,
     {
       async fetch(before) {
-        const channel = await checkDiscordRoom(store, reader, clients[reader]);
+        const channel = await checkDiscordDM(store, reader, clients[reader]);
         const messages = await channel.messages.fetch({
           limit: 100,
           before,
@@ -167,7 +147,7 @@ export function connectOctagonDiscord(
     void intake
       .ready()
       .then(() => {
-        if (!stopped && !store.room().recovering) {
+        if (!stopped && !store.state().recovering) {
           resolveReady();
           wake();
         }
@@ -195,19 +175,16 @@ export function connectOctagonDiscord(
     const revision = revisions.get(id);
     timers.get(id)?.();
     timers.delete(id);
-    void checkDiscordRoom(store, id, clients[id])
+    void checkDiscordDM(store, id, clients[id])
       .then((channel) => {
         if (stopped || revisions.get(id) !== revision || !clients[id].isReady())
           return;
         guard(() => {
           if (id === reader)
-            store.setRoomLabel(
-              channel.isDMBased() && 'recipient' in channel
+            store.setConversationLabel(
+              'recipient' in channel
                 ? (channel.recipient?.username ?? store.conversation!.userId)
-                : 'name' in channel
-                  ? channel.name
-                  : store.conversation!.userId,
-              'topic' in channel ? channel.topic : undefined,
+                : store.conversation!.userId,
             );
           ready.add(id);
           log('discord_ready', { agent: id });
@@ -249,18 +226,9 @@ export function connectOctagonDiscord(
       });
   }
   const client = clients[reader];
-  on(client, Events.ChannelUpdate, (_old, channel) => {
-    if (channel.id === store.channelId && 'name' in channel)
-      guard(() =>
-        store.setRoomLabel(
-          channel.name,
-          'topic' in channel ? channel.topic : undefined,
-        ),
-      );
-  });
   on(client, Events.UserUpdate, (_old, user) => {
     if (store.conversation?.userId === user.id)
-      guard(() => store.setRoomLabel(user.username));
+      guard(() => store.setConversationLabel(user.username));
   });
   on(client, Events.MessageCreate, (message: Message) => {
     if (message.channelId === store.channelId)
