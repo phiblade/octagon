@@ -1,10 +1,12 @@
 import {
+  ActivityType,
   Client,
   ClientEvents,
   Events,
   GatewayIntentBits,
   Message,
   Partials,
+  PresenceData,
 } from 'discord.js';
 import { discordMessage } from '../native/discord-ingestion';
 import { DiscordPosting } from '../native/discord-posting';
@@ -16,6 +18,8 @@ import {
   PermanentFailure,
 } from '../native/types';
 import {
+  AgentStatus,
+  AgentStatusTransport,
   agentParticipant,
   DirectConversation,
   directConversation,
@@ -34,6 +38,67 @@ export interface DiscordDirectBinding {
   botId: string;
   channelId: string;
   userId: string;
+}
+
+export interface DiscordStatusTransport extends AgentStatusTransport {
+  refresh(agentId: string): void;
+}
+
+function statusText(status: AgentStatus): string {
+  const prefix = {
+    idle: 'Available',
+    working: 'Working',
+    blocked: 'Blocked',
+    error: 'Needs attention',
+  }[status.phase];
+  const detail = status.detail?.replace(/[\r\n\u2028\u2029]+/g, ' ').trim();
+  return [...(detail ? `${prefix}: ${detail}` : prefix)].slice(0, 128).join('');
+}
+
+export function discordStatusPresence(status: AgentStatus): PresenceData {
+  const text = statusText(status);
+  return {
+    status:
+      status.phase === 'idle'
+        ? 'online'
+        : status.phase === 'blocked'
+          ? 'idle'
+          : 'dnd',
+    activities: [{ type: ActivityType.Custom, name: text, state: text }],
+  };
+}
+
+/** Cache semantic status and publish it whenever the corresponding bot is ready. */
+export function createDiscordStatusTransport(
+  clients: Record<string, Client>,
+  log: Log = () => {},
+): DiscordStatusTransport {
+  const desired = new Map<string, AgentStatus>();
+  const applied = new Map<string, string>();
+  const apply = (agentId: string, force = false) => {
+    const client = clients[agentId],
+      status = desired.get(agentId);
+    if (!client || !status || !client.isReady() || !client.user) return;
+    const presence = discordStatusPresence(status);
+    const fingerprint = JSON.stringify(presence);
+    if (!force && applied.get(agentId) === fingerprint) return;
+    try {
+      client.user.setPresence(presence);
+      applied.set(agentId, fingerprint);
+      log('discord_status', { agent: agentId, phase: status.phase });
+    } catch {
+      log('discord_status_error', { agent: agentId });
+    }
+  };
+  return {
+    set(agentId, status) {
+      desired.set(agentId, status);
+      apply(agentId);
+    },
+    refresh(agentId) {
+      apply(agentId, true);
+    },
+  };
 }
 
 export function discordDirectConversation(
@@ -166,6 +231,7 @@ export function connectOctagonDiscord(
     log?: Log;
     onFatal?: () => void;
     sharedClients?: boolean;
+    status?: DiscordStatusTransport;
   } = {},
 ) {
   const ids = Object.keys(store.config.agents),
@@ -303,6 +369,7 @@ export function connectOctagonDiscord(
                 : binding.userId,
             );
           ready.add(id);
+          options.status?.refresh(id);
           log('discord_ready', { agent: id });
           if (id === reader || !initialized) recover();
           wake();

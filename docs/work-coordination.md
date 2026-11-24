@@ -110,6 +110,12 @@ durable Agents API session. It consumes the provider stream internally but
 publishes only the completed final response. Intermediate status, steering,
 and durable run/event recovery remain a later stage.
 
+Agent status is semantic rather than Discord-specific: `idle`, `working`,
+`blocked`, or `error`, with optional detail and a transition timestamp. A
+shared coordinator combines all DM scopes for one agent before the Discord
+adapter maps that state to presence and activity text. Runtime lifecycle owns
+the phase; agent-authored detail remains a later streaming/multi-action feature.
+
 ## Next stages
 
 1. Manually validate the hub-neutral DM bridge against Discord, Kindroid, and

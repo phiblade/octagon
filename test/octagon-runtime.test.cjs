@@ -10,9 +10,15 @@ test('DM runtime debounces, calls the provider, and durably posts its reply', as
   api.host.agent.onSend = async () => ({
     text: 'action: reply\ntext: Work accepted.\n',
   });
+  const statuses = [];
+  api.host.status = {
+    set: (status) => statuses.push(status),
+    close: () => {},
+  };
   const runtime = new ConversationRuntime(f.store, api, f.clock);
 
   try {
+    runtime.start();
     runtime.ingest(message());
     await runtime.settled();
     assert.equal(api.host.agent.calls.length, 0);
@@ -30,6 +36,39 @@ test('DM runtime debounces, calls the provider, and durably posts its reply', as
     );
     assert.equal(f.store.counts('host').pending, 0);
     assert.equal(f.store.active('host'), undefined);
+    assert.deepEqual(
+      statuses.map(({ phase, detail }) => ({ phase, detail })),
+      [
+        { phase: 'idle', detail: undefined },
+        { phase: 'working', detail: 'Processing a direct message' },
+        { phase: 'idle', detail: undefined },
+        { phase: 'idle', detail: undefined },
+      ],
+    );
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('an uncertain provider outcome leaves the agent visibly blocked', async (t) => {
+  const f = fixture(t);
+  const api = transports(f.c, f.clock);
+  const statuses = [];
+  api.host.status = {
+    set: (status) => statuses.push(status),
+    close: () => {},
+  };
+  api.host.agent.onSend = async () => {
+    throw new Error('connection lost');
+  };
+  const runtime = new ConversationRuntime(f.store, api, f.clock);
+  try {
+    runtime.start();
+    runtime.ingest(message());
+    f.clock.advance(2000);
+    await runtime.settled();
+    assert.equal(statuses.at(-1).phase, 'blocked');
+    assert.equal(statuses.at(-1).detail, 'Provider outcome unknown');
   } finally {
     await runtime.stop();
   }
