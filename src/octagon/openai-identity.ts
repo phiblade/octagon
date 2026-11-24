@@ -21,6 +21,7 @@ export async function initializeOpenAIIdentities(
   store: ConversationStore,
   options: OpenAIIdentityOptions = {},
 ): Promise<void> {
+  store.syncRoles(config);
   const audited: {
     id: string;
   }[] = [];
@@ -65,7 +66,7 @@ export async function initializeOpenAIIdentities(
     const sessionInstructions =
       agent.agent.type === 'gpt-api'
         ? [
-            agent.agent.instructions,
+            store.roleInstructions(id),
             dmResponseInstructionsFor(permittedAgentTargets(config, id)),
           ]
             .filter((value): value is string => value !== undefined)

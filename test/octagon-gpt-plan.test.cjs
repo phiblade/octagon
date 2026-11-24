@@ -18,11 +18,11 @@ function planConfig() {
     allowed_hosts: ['github.com', 'api.github.com'],
   };
   c.agents.host.account = 'plan';
+  c.agents.host.role = 'engineer';
   c.agents.host.agent = {
     type: 'gpt-plan-local',
     id: 'gpt-6.1',
     effort: 'high',
-    instructions: 'You are Banana.',
     workspace: '/workspace/repository',
   };
   c.agents.host.secrets = ['github'];
@@ -63,7 +63,7 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
   await pool.initialize();
   assert.equal(f.store.providerState('host').remote_id, '019_plan_thread');
   assert.deepEqual(calls[0].input.secrets, { GITHUB_TOKEN: 'github-secret' });
-  assert.match(calls[1].settings.instructions, /You are Banana/);
+  assert.match(calls[1].settings.instructions, /^You are an engineer/);
   assert.match(calls[1].settings.instructions, /action: reply/);
 
   const transport = new OctagonGptPlanLocal(

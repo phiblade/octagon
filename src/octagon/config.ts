@@ -1,4 +1,5 @@
 import { parseDocument } from 'yaml';
+import { isRoleId, RoleId } from './roles';
 
 export type ProviderType = 'kindroid' | 'openai' | 'openai-plan';
 
@@ -33,8 +34,6 @@ export interface AgentTargetConfig {
   id: string;
   /** Provider-neutral reasoning effort; unsupported providers may ignore it. */
   effort?: AgentEffort;
-  /** OpenAI Responses API instructions prepended to each turn. */
-  instructions?: string;
   /** Optional durable OpenAI Conversations API conversation identifier. */
   conversation_id?: string;
   /** Optional durable OpenAI Agents API session identifier. */
@@ -54,6 +53,8 @@ export interface AgentTargetConfig {
 }
 
 export interface AgentConfig {
+  /** Bundled working-role template applied to instruction-capable providers. */
+  role: RoleId;
   dm_whitelist?: string[];
   dm_blacklist?: string[];
   agent: AgentTargetConfig;
@@ -64,7 +65,7 @@ export interface AgentConfig {
 }
 
 export interface OctagonConfig {
-  version: 6;
+  version: 7;
   database_path: string;
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
@@ -210,9 +211,9 @@ export function validateConfig(value: unknown): OctagonConfig {
     'delivery',
     'runtime',
   ]);
-  if (root.version !== 6)
+  if (root.version !== 7)
     throw new Error(
-      `Unsupported Octagon configuration version ${String(root.version)}; expected 6`,
+      `Unsupported Octagon configuration version ${String(root.version)}; expected 7`,
     );
   const accounts: Record<string, ProviderAccountConfig> = Object.fromEntries(
     Object.entries(object(root.accounts, 'accounts')).map(([key, value]) => {
@@ -311,6 +312,7 @@ export function validateConfig(value: unknown): OctagonConfig {
       const row = object(value, `agents.${key}`, [
         'agent',
         'account',
+        'role',
         'discord_bot_id',
         'discord_bot_token_env',
         'dm_whitelist',
@@ -329,7 +331,6 @@ export function validateConfig(value: unknown): OctagonConfig {
         'type',
         'id',
         'effort',
-        'instructions',
         'conversation_id',
         'session_id',
         'thread_id',
@@ -376,9 +377,7 @@ export function validateConfig(value: unknown): OctagonConfig {
         )
       )
         throw new Error(`agents.${key}.agent.effort is unknown`);
-      const instructions = target.instructions;
-      if (instructions !== undefined && typeof instructions !== 'string')
-        throw new Error(`agents.${key}.agent.instructions must be a string`);
+      if (!isRoleId(row.role)) throw new Error(`agents.${key}.role is unknown`);
       const conversationId = target.conversation_id;
       if (
         conversationId !== undefined &&
@@ -500,7 +499,6 @@ export function validateConfig(value: unknown): OctagonConfig {
                 ? (environment as string)
                 : string(target.id, `agents.${key}.agent.id`),
             ...(effort === undefined ? {} : { effort: effort as AgentEffort }),
-            ...(instructions === undefined ? {} : { instructions }),
             ...(conversationId === undefined
               ? {}
               : { conversation_id: conversationId }),
@@ -517,6 +515,7 @@ export function validateConfig(value: unknown): OctagonConfig {
                 }),
           },
           account,
+          role: row.role,
           discord_bot_id: id(
             row.discord_bot_id,
             `agents.${key}.discord_bot_id`,
@@ -575,7 +574,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'shutdown_timeout_ms',
   ]);
   return {
-    version: 6,
+    version: 7,
     database_path: string(
       root.database_path ?? 'data/octagon.sqlite',
       'database_path',

@@ -21,15 +21,14 @@ function openaiAgents() {
   c.agents.host.agent = {
     type: 'gpt',
     id: 'gpt-5.1',
-    instructions: 'Be concise.',
   };
   c.agents.guest.account = 'openai';
   c.agents.guest.agent = {
     type: 'gpt-api',
     id: 'gpt-6.2-astra',
     effort: 'high',
-    instructions: 'Work carefully.',
   };
+  c.agents.guest.role = 'engineer';
   c.secrets.github = {
     value_env: 'GH_TOKEN',
     expose_as: 'GH_TOKEN',
@@ -111,6 +110,7 @@ test('new GPT and Codex identities are created once and reused durably', async (
     assert.equal(codex.body.agent.model, 'gpt-6.2-astra');
     assert.deepEqual(codex.body.agent.reasoning, { effort: 'high' });
     assert.match(codex.body.agent.instructions, /action: reply/);
+    assert.match(codex.body.agent.instructions, /^You are an engineer/);
     assert.deepEqual(codex.body.vault_ids, ['vault_created']);
     const credential = requests.find((request) =>
       request.url.endsWith('/vaults/vault_created/credentials'),

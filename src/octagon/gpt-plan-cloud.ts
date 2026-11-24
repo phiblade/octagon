@@ -222,6 +222,7 @@ export class GptPlanCloudPool {
   async initialize(): Promise<void> {
     let initializing: string | undefined;
     try {
+      this.store.syncRoles(this.config);
       for (const [id, agent] of Object.entries(this.config.agents)) {
         if (agent.agent.type !== 'gpt-plan-cloud') continue;
         initializing = id;
@@ -342,9 +343,9 @@ export class OctagonGptPlanCloud implements AgentTransport {
   async send(agentId: string, batch: Batch): Promise<AgentReply> {
     this.check(agentId, batch);
     const settings = this.store.config.agents[this.id].agent;
-    const prompt = [settings.instructions, batch.payload]
-      .filter((value): value is string => value !== undefined)
-      .join('\n\n');
+    const prompt = [this.store.roleInstructions(this.id), batch.payload].join(
+      '\n\n',
+    );
     const task = await this.client.submit({
       environment: settings.environment!,
       branch: settings.branch!,

@@ -93,6 +93,7 @@ export function createConversationBridge(
     undefined,
     { scope: 'ledger' },
   );
+  root.syncRoles(config);
   const gptPlanLocal = new GptPlanLocalPool(config, root, {
     signal: abort.signal,
     timeoutMs: config.runtime.provider_timeout_ms,

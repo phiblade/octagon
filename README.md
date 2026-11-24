@@ -22,9 +22,11 @@ prototype. The runnable surface is deliberately small:
   presence.
 
 Room participation, priority queues, response phases, `next.`/`done.` controls,
-roles, narrators, and proactive conversation timers have been removed. Rooms
-may return later as passive team broadcasts, built on the new coordination
-model rather than the old turn-taking algorithm.
+character roles, narrators, and proactive conversation timers have been
+removed. Rooms may return later as passive team broadcasts, built on the new
+coordination model rather than the old turn-taking algorithm. The working
+roles described below are provider instructions, not the retired room
+turn-taking mechanism.
 
 The broader design and staged direction are in
 [Work-coordination design](docs/work-coordination.md).
@@ -58,6 +60,20 @@ The optional provider-neutral `effort` setting accepts `none`, `minimal`,
 `low`, `medium`, `high`, `xhigh`, or `max`. OpenAI agents apply it as model
 reasoning effort; a provider that cannot honor the setting may ignore it.
 
+Every agent selects one bundled working role: `generalist`, `coordinator`,
+`engineer`, or `researcher`. Octagon stores the templates and each agent's
+foreign-key assignment in SQLite. The configured assignment is authoritative
+on startup, and bundled template text is updated in place when Octagon ships a
+revision; there are deliberately no instruction snapshots or drift checks.
+Template changes therefore affect future provider turns, and operators are
+responsible for reviewing those changes during an upgrade. The role template
+supersedes the former per-agent YAML `instructions` setting.
+
+Instruction-capable GPT and Codex adapters receive the role template together
+with Octagon's response contract. Kindroid's API does not expose a system
+instruction surface, so Octagon records its role but the corresponding
+behavior must be maintained in Kindroid's own context configuration.
+
 ```yaml
 accounts:
   openai:
@@ -77,11 +93,11 @@ secrets:
 agents:
   researcher:
     account: openai
+    role: researcher
     agent:
       type: gpt
       id: gpt-5.1
       effort: high
-      instructions: Be concise and cite uncertainty.
       # conversation_id: conv_existing  # Optional; otherwise created once.
     discord_bot_id: '900'
     discord_bot_token_env: RESEARCHER_DISCORD_BOT_TOKEN
@@ -89,11 +105,11 @@ agents:
 
   developer:
     account: openai
+    role: engineer
     agent:
       type: gpt-api
       id: gpt-6.2-astra
       effort: high
-      instructions: Work in the hosted environment and report the final result.
       # session_id: sess_existing  # Optional; otherwise created once.
     secrets: [github]
     discord_bot_id: '901'
@@ -103,12 +119,12 @@ agents:
 
   local_developer:
     account: chatgpt
+    role: engineer
     agent:
       type: gpt-plan-local
       id: gpt-6.1
       effort: high
       workspace: ../project
-      instructions: Work in the configured repository and report the result.
       # thread_id: 019...  # Optional; otherwise created once.
     secrets: [github]
     discord_bot_id: '902'
@@ -117,13 +133,13 @@ agents:
 
   cloud_developer:
     account: chatgpt
+    role: engineer
     agent:
       type: gpt-plan-cloud
       environment: ccarenv_your_published_environment
       branch: main
       attempts: 1
       poll_seconds: 15
-      instructions: Work in Codex Cloud and leave the repository in a reviewable state.
       # effort may be configured but the current cloud CLI cannot honor it.
     discord_bot_id: '903'
     discord_bot_token_env: CLOUD_DEVELOPER_DISCORD_BOT_TOKEN
@@ -188,11 +204,12 @@ discovered from their first inbound DM.
 file. Database paths are relative to the YAML file. Defaults are
 `octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
-Configuration version 6 splits `gpt-plan` into `gpt-plan-local` and
-`gpt-plan-cloud`. The database remains at schema 7, but changing an existing
-agent between provider types still requires an explicit provider-state
-migration or a fresh database. There is no database migration from the retired
-room prototype.
+Configuration version 7 replaces per-agent `instructions` with required
+bundled `role` assignments. It also retains the version 6 split of `gpt-plan`
+into `gpt-plan-local` and `gpt-plan-cloud`. The database remains at schema 7,
+but changing an existing agent between provider types still requires an
+explicit provider-state migration or a fresh database. There is no database
+migration from the retired room prototype.
 
 ## Message contract
 

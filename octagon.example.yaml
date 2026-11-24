@@ -1,5 +1,5 @@
 # Copy to octagon.yaml and replace sample IDs before a local live trial.
-version: 6
+version: 7
 database_path: data/octagon.sqlite
 dm_delay_seconds: 2
 
@@ -30,6 +30,9 @@ accounts:
 agents:
   agent:
     account: kindroid
+    # Bundled roles: generalist, coordinator, engineer, researcher.
+    # Kindroid behavior is configured in Kindroid; Octagon still records this.
+    role: generalist
     agent:
       type: kindroid
       id: your_kindroid_agent_id

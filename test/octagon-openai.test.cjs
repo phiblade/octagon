@@ -25,7 +25,6 @@ function openaiConfig() {
     type: 'gpt',
     id: 'gpt-5.1',
     effort: 'high',
-    instructions: 'Speak as the host.',
     conversation_id: 'conv_octagon_host',
   };
   return c;
@@ -69,7 +68,7 @@ test('OpenAI provider sends Octagon payloads through the Responses API', async (
       conversation: 'conv_octagon_host',
     },
   );
-  assert.match(body.instructions, /^Speak as the host\.\n\n/);
+  assert.match(body.instructions, /^You are a generalist/);
   assert.match(body.instructions, /actions: \[\]/);
   assert.ok(request.init.signal);
 });
@@ -102,7 +101,7 @@ test('OpenAI DM requests include the structured private-response contract', asyn
       },
     });
     await api.send('gpt-5.1', batch);
-    assert.match(body.instructions, /^Speak as the host\.\n\n/);
+    assert.match(body.instructions, /^You are a generalist/);
     assert.match(body.instructions, /action: reply/);
     assert.match(body.instructions, /action: message/);
     assert.match(body.instructions, /action: note/);

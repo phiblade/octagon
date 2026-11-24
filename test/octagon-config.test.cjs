@@ -9,14 +9,14 @@ const {
 
 const yaml = readFileSync('octagon.example.yaml', 'utf8');
 
-test('version 6 config describes DM-only agents and resolves secrets separately', () => {
+test('version 7 config describes role-based DM agents and resolves secrets separately', () => {
   const config = parseConfig(yaml);
-  assert.equal(config.version, 6);
+  assert.equal(config.version, 7);
   assert.deepEqual(config.agents.agent.dm_whitelist, ['800']);
   assert.equal(config.accounts.kindroid.provider, 'kindroid');
   assert.equal(config.agents.agent.agent.id, 'your_kindroid_agent_id');
   assert.equal('channels' in config.agents.agent, false);
-  assert.equal('role' in config.agents.agent, false);
+  assert.equal(config.agents.agent.role, 'generalist');
   assert.equal('response' in config, false);
   assert.throws(() => resolveCredentials(config, {}), /Missing credential/);
   assert.equal(
@@ -28,7 +28,7 @@ test('version 6 config describes DM-only agents and resolves secrets separately'
   );
 });
 
-test('OpenAI targets support instructions, API roots, and durable conversations', () => {
+test('OpenAI targets support roles, API roots, and durable conversations', () => {
   const config = parseConfig(yaml);
   config.accounts.openai = {
     provider: 'openai',
@@ -40,7 +40,6 @@ test('OpenAI targets support instructions, API roots, and durable conversations'
     type: 'gpt',
     id: 'gpt-5.1',
     effort: 'high',
-    instructions: 'Act as the repository worker.',
     conversation_id: 'conv_worker',
   };
   assert.equal(
@@ -180,7 +179,7 @@ test('retired room and scheduling settings fail instead of silently lingering', 
   for (const setting of ['room: {}', 'response: {}', 'proactive: {}'])
     assert.throws(() => parseConfig(`${yaml}\n${setting}\n`), /not supported/);
   assert.throws(
-    () => parseConfig(yaml.replace('version: 6', 'version: 3')),
+    () => parseConfig(yaml.replace('version: 7', 'version: 3')),
     /Unsupported Octagon configuration version/,
   );
 });
@@ -204,6 +203,12 @@ test('config rejects unknown fields, duplicate identities, and unsafe IDs', () =
   const effort = parseConfig(yaml);
   effort.agents.agent.agent.effort = 'enormous';
   assert.throws(() => validateConfig(effort), /effort is unknown/);
+  const role = parseConfig(yaml);
+  role.agents.agent.role = 'wizard';
+  assert.throws(() => validateConfig(role), /role is unknown/);
+  const oldInstructions = parseConfig(yaml);
+  oldInstructions.agents.agent.agent.instructions = 'Legacy override';
+  assert.throws(() => validateConfig(oldInstructions), /not supported/);
   const missingPolicy = parseConfig(yaml);
   delete missingPolicy.agents.agent.dm_whitelist;
   assert.throws(() => validateConfig(missingPolicy), /must define dm_/);
