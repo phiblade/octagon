@@ -347,10 +347,14 @@ export class ConversationStore {
       const previous = this.get<string[]>('meta', 'conversations') ?? [];
       if (previous.some((route) => !routes.includes(route)))
         throw new Error(
-          'Conversation removal requires explicit migration; retain its allowlist until pending work is resolved',
+          'Conversation removal requires explicit migration; retain its registration until pending work is resolved',
         );
       this.put('meta', 'conversations', routes);
     });
+  }
+
+  registeredConversations(): string[] {
+    return [...(this.get<string[]>('meta', 'conversations') ?? [])];
   }
 
   agent(id: string): AgentState {

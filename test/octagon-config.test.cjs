@@ -9,10 +9,10 @@ const {
 
 const yaml = readFileSync('octagon.example.yaml', 'utf8');
 
-test('version 3 config describes DM-only agents and resolves secrets separately', () => {
+test('version 4 config describes DM-only agents and resolves secrets separately', () => {
   const config = parseConfig(yaml);
-  assert.equal(config.version, 3);
-  assert.deepEqual(config.agents.agent.dm_users, ['800']);
+  assert.equal(config.version, 4);
+  assert.deepEqual(config.agents.agent.dm_whitelist, ['800']);
   assert.equal(config.accounts.kindroid.provider, 'kindroid');
   assert.equal(config.agents.agent.agent.id, 'your_kindroid_agent_id');
   assert.equal('channels' in config.agents.agent, false);
@@ -60,7 +60,7 @@ test('retired room and scheduling settings fail instead of silently lingering', 
   for (const setting of ['room: {}', 'response: {}', 'proactive: {}'])
     assert.throws(() => parseConfig(`${yaml}\n${setting}\n`), /not supported/);
   assert.throws(
-    () => parseConfig(yaml.replace('version: 3', 'version: 2')),
+    () => parseConfig(yaml.replace('version: 4', 'version: 3')),
     /Unsupported Octagon configuration version/,
   );
 });
@@ -76,7 +76,7 @@ test('config rejects unknown fields, duplicate identities, and unsafe IDs', () =
   duplicate.agents.other = structuredClone(duplicate.agents.agent);
   assert.throws(() => validateConfig(duplicate), /Duplicate discord_bot_id/);
   const invalid = parseConfig(yaml);
-  invalid.agents.agent.dm_users = ['not-a-discord-id'];
+  invalid.agents.agent.dm_whitelist = ['not-a-discord-id'];
   assert.throws(() => validateConfig(invalid), /quoted numeric Discord ID/);
   const mismatch = parseConfig(yaml);
   mismatch.agents.agent.agent.type = 'codex';
@@ -84,4 +84,14 @@ test('config rejects unknown fields, duplicate identities, and unsafe IDs', () =
   const effort = parseConfig(yaml);
   effort.agents.agent.agent.effort = 'enormous';
   assert.throws(() => validateConfig(effort), /effort is unknown/);
+  const missingPolicy = parseConfig(yaml);
+  delete missingPolicy.agents.agent.dm_whitelist;
+  assert.throws(() => validateConfig(missingPolicy), /must define dm_/);
+  assert.throws(
+    () => parseConfig(yaml.replace('dm_whitelist:', 'dm_users:')),
+    /dm_users was replaced by dm_whitelist and dm_blacklist/,
+  );
+  const both = parseConfig(yaml);
+  both.agents.agent.dm_blacklist = ['801'];
+  assert.deepEqual(validateConfig(both).agents.agent.dm_blacklist, ['801']);
 });

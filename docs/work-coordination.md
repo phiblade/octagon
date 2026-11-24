@@ -82,14 +82,15 @@ Agent harnesses own:
 
 ## Reset baseline
 
-The first implementation pass intentionally supports only allowlisted Discord
-DMs. It retains SQLite durability, provider abstraction, Discord ingestion and
-publication, batching, private notes, and uncertain-send reconciliation. It
-removes public room discovery and membership, roles, queue ordering, phase
-curves, proactive timers, and the room-specific response protocol.
+The first implementation pass intentionally supports only policy-admitted
+Discord DMs. It retains SQLite durability, provider abstraction, Discord
+ingestion and publication, batching, private notes, and uncertain-send
+reconciliation. It removes public room discovery and membership, roles, queue
+ordering, phase curves, proactive timers, and the room-specific response
+protocol.
 
-The configuration and database versions are clean breaks. The retired behavior
-remains available in Git history; there is no compatibility layer or migration.
+The retired behavior remains available in Git history; there is no
+compatibility layer or database migration from the room prototype.
 
 ## Hub-neutral message core
 
@@ -115,6 +116,15 @@ Agent status is semantic rather than Discord-specific: `idle`, `working`,
 shared coordinator combines all DM scopes for one agent before the Discord
 adapter maps that state to presence and activity text. Runtime lifecycle owns
 the phase; agent-authored detail remains a later streaming/multi-action feature.
+
+DM admission is also hub-boundary policy. Each agent defines a whitelist, a
+blacklist, or both; blacklist denial takes precedence. Discord users permitted
+by a blacklist-only policy are discovered lazily on their first inbound DM,
+while durable permitted conversations are reopened on restart. A configured ID
+that belongs to another Octagon bot is an internal agent route, not a Discord
+bot-to-bot DM. Those routes remain deferred until the internal multi-action
+outbox is implemented; rooms can later provide a separate shared broadcast
+transport.
 
 ## Next stages
 

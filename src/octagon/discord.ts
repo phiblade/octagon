@@ -215,12 +215,12 @@ export async function checkDiscordDM(
     !('send' in channel)
   )
     throw new PermanentFailure(
-      'Conversation must be the allowlisted Discord DM',
+      'Conversation must be the configured Discord DM',
     );
   return channel;
 }
 
-/** One bot owns each allowlisted DM scope. */
+/** One bot owns each policy-admitted DM scope. */
 export function connectOctagonDiscord(
   store: ConversationStore,
   binding: DiscordDirectBinding,

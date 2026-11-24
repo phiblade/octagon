@@ -1,5 +1,6 @@
 import { dmResponseInstructions } from './dm-protocol';
 import { OctagonConfig } from './config';
+import { externalFailure } from './diagnostics';
 import {
   createOpenAIClient,
   OpenAIClientOptions,
@@ -51,6 +52,12 @@ export async function initializeOpenAIIdentities(
     const client = createOpenAIClient(account, apiKey, options);
     const signal = openAIRequestSignal(options);
     let remoteId = existingId;
+    const action =
+      remoteId !== null
+        ? `Cannot configure Codex session for agent ${id}`
+        : agent.agent.type === 'gpt'
+          ? `Cannot create GPT conversation for agent ${id}`
+          : `Cannot create Codex session for agent ${id}`;
     try {
       if (remoteId !== null) {
         await client.beta.agents.sessions.update(
@@ -93,8 +100,8 @@ export async function initializeOpenAIIdentities(
         );
         remoteId = session.id;
       }
-    } catch {
-      throw new Error('Cannot initialize or configure OpenAI agent');
+    } catch (error) {
+      throw externalFailure(action, error);
     }
     if (existingId === null) store.saveProviderState(id, remoteId);
   }

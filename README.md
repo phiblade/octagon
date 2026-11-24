@@ -10,7 +10,7 @@ This branch is the first reset away from the original multi-character room
 prototype. The runnable surface is deliberately small:
 
 - Discord DMs are the only supported hub conversation.
-- Each configured agent has its own Discord bot and DM allowlist.
+- Each configured agent has its own Discord bot and DM admission policy.
 - Kindroid, GPT Responses API, and managed Codex adapters share one provider
   boundary.
 - Hub-neutral conversations, participants, inbound messages, prepared provider
@@ -70,7 +70,7 @@ agents:
       # conversation_id: conv_existing  # Optional; otherwise created once.
     discord_bot_id: '900'
     discord_bot_token_env: RESEARCHER_DISCORD_BOT_TOKEN
-    dm_users: ['800']
+    dm_whitelist: ['800']
 
   developer:
     account: openai
@@ -82,8 +82,17 @@ agents:
       # session_id: sess_existing  # Optional; otherwise created once.
     discord_bot_id: '901'
     discord_bot_token_env: DEVELOPER_DISCORD_BOT_TOKEN
-    dm_users: ['800']
+    # Empty blacklist permits DMs from every Discord user.
+    dm_blacklist: []
 ```
+
+Every agent must define `dm_whitelist`, `dm_blacklist`, or both. A whitelist
+permits only listed Discord user IDs. A blacklist permits everyone except
+listed IDs. When both exist, an ID must pass both checks and the blacklist wins.
+IDs belonging to another registered Octagon bot are treated as internal
+agent-to-agent permissions. Octagon never asks Discord to create an unsupported
+bot-to-bot DM, and reports those routes as deferred until the internal agent
+outbox is implemented.
 
 ```sh
 npm run check:octagon
@@ -91,15 +100,18 @@ npm start
 ```
 
 The check command validates YAML and credential references without opening the
-database or connecting to a service. `npm start` logs in the bots, opens every
-allowlisted DM, catches up durable history, and starts delivery.
+database or connecting to a service. `npm start` logs in the bots, opens
+whitelisted and previously discovered permitted DMs, catches up durable
+history, and starts delivery. New peers under a blacklist-only policy are
+discovered from their first inbound DM.
 
 `OCTAGON_CONFIG` selects another YAML file and `OCTAGON_ENV_FILE` another dotenv
 file. Database paths are relative to the YAML file. Defaults are
 `octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
-Configuration version 3 and database schema 7 are intentional clean breaks.
-There is no migration from the room prototype; start with a new database.
+Configuration version 4 replaces `dm_users` with the two policy fields above.
+The database remains at schema 7, so this policy update does not require a
+database reset. There is no database migration from the retired room prototype.
 
 ## Message contract
 

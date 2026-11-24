@@ -1,5 +1,5 @@
 # Copy to octagon.yaml and replace sample IDs before a local live trial.
-version: 3
+version: 4
 database_path: data/octagon.sqlite
 dm_delay_seconds: 2
 
@@ -26,8 +26,8 @@ agents:
       # effort: high
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
-    # Numeric Discord user IDs. Empty means this agent has no enabled DMs.
-    dm_users: ['800']
+    # Numeric Discord user IDs. Define whitelist, blacklist, or both.
+    dm_whitelist: ['800']
 
 delivery:
   max_chars: 4000

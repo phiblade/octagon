@@ -25,7 +25,7 @@ function config(count = 1) {
       agent: { type: 'kindroid', id: name },
       discord_bot_id: String(900 + index),
       discord_bot_token_env: `${name.toUpperCase()}_DISCORD_BOT_TOKEN`,
-      dm_users: ['200'],
+      dm_whitelist: ['200'],
     };
   c.delivery.retry_base_ms = 10;
   c.delivery.retry_max_ms = 100;
