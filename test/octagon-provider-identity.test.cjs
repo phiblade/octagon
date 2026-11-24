@@ -56,7 +56,8 @@ test('new GPT and Codex identities are created once and reused durably', async (
   const requests = [];
   const fetch = async (input, init) => {
     const url = String(input);
-    requests.push({ url, init, body: JSON.parse(init.body) });
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    requests.push({ url, init, body });
     if (url.endsWith('/conversations'))
       return Response.json({
         id: 'conv_created',
@@ -73,7 +74,17 @@ test('new GPT and Codex identities are created once and reused durably', async (
     if (url.endsWith('/agents/sessions'))
       return Response.json({ id: 'sess_created', status: 'idle' });
     if (url.endsWith('/agents/sessions/sess_created'))
-      return Response.json({ id: 'sess_created', status: 'idle' });
+      return Response.json({
+        id: 'sess_created',
+        status: 'idle',
+        environment: {
+          type: 'openai_hosted',
+          network: {
+            access: 'restricted',
+            allowed_domains: ['github.com', 'api.github.com'],
+          },
+        },
+      });
     throw new Error(`Unexpected request: ${url}`);
   };
   try {
@@ -91,7 +102,10 @@ test('new GPT and Codex identities are created once and reused durably', async (
     );
     assert.deepEqual(codex.body.environment, {
       type: 'openai_hosted',
-      network: { access: 'enabled' },
+      network: {
+        access: 'restricted',
+        allowed_domains: ['github.com', 'api.github.com'],
+      },
     });
     assert.equal(codex.body.agent.model, 'gpt-6.2-astra');
     assert.deepEqual(codex.body.agent.reasoning, { effort: 'high' });
@@ -118,9 +132,10 @@ test('new GPT and Codex identities are created once and reused durably', async (
       store,
       { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
     );
-    assert.equal(requests.length, 6);
-    const update = requests.find((request) =>
-      request.url.endsWith('/agents/sessions/sess_created'),
+    assert.equal(requests.length, 7);
+    const update = requests.find(
+      (request) =>
+        request.url.endsWith('/agents/sessions/sess_created') && request.body,
     );
     assert.deepEqual(update.body.agent.reasoning, { effort: 'high' });
     assert.deepEqual(update.body.vault_ids, ['vault_created']);
@@ -147,6 +162,42 @@ test('new GPT and Codex identities are created once and reused durably', async (
       ),
       /differs from durable state/,
     );
+  } finally {
+    store.close();
+  }
+});
+
+test('existing unrestricted Codex sessions reject secrets before vault work', async () => {
+  const c = openaiAgents();
+  c.agents.host.agent.conversation_id = 'conv_seeded';
+  c.agents.guest.agent.session_id = 'sess_unrestricted';
+  const store = ledger(c);
+  const requests = [];
+  const fetch = async (input, init) => {
+    requests.push({ url: String(input), body: init.body });
+    return Response.json({
+      id: 'sess_unrestricted',
+      status: 'idle',
+      environment: {
+        type: 'openai_hosted',
+        network: { access: 'enabled', allowed_domains: [] },
+      },
+    });
+  };
+  try {
+    await assert.rejects(
+      initializeOpenAIIdentities(
+        c,
+        { host: 'sk-test', guest: 'sk-test' },
+        store,
+        { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
+      ),
+      /must use restricted networking.*Create a new session/,
+    );
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /sessions\/sess_unrestricted$/);
+    assert.equal(requests[0].body, undefined);
+    assert.equal(store.providerState('guest').vault.id, null);
   } finally {
     store.close();
   }

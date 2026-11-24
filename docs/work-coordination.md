@@ -116,6 +116,10 @@ write-only vaults rather than prompts. Octagon resolves configured values from
 its local environment, restricts each credential to explicit HTTPS hosts, and
 persists only provider IDs and the non-secret exposure shape. Hosted workers
 receive proxy placeholders, not the underlying values.
+Secret-enabled hosted environments use restricted networking with the union of
+the configured credential hosts. Because a session's environment policy is not
+mutable, attaching secrets to an older unrestricted session requires an
+explicit provider-session migration or a fresh durable session.
 
 Agent status is semantic rather than Discord-specific: `idle`, `working`,
 `blocked`, or `error`, with optional detail and a transition timestamp. A

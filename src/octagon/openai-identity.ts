@@ -56,6 +56,13 @@ export async function initializeOpenAIIdentities(
     let state = store.providerState(id)!;
     const existingId = state.remote_id;
     const configuredSecrets = agent.secrets;
+    const allowedDomains = [
+      ...new Set(
+        configuredSecrets.flatMap(
+          (alias) => config.secrets[alias].allowed_hosts,
+        ),
+      ),
+    ];
     const shouldDetachVault =
       agent.agent.type === 'codex' &&
       !configuredSecrets.length &&
@@ -77,6 +84,35 @@ export async function initializeOpenAIIdentities(
     let vaultId: string | undefined;
 
     if (agent.agent.type === 'codex' && configuredSecrets.length) {
+      if (remoteId !== null) {
+        let session;
+        try {
+          session = await client.beta.agents.sessions.retrieve(remoteId, {
+            signal,
+          });
+        } catch (error) {
+          throw externalFailure(
+            `Cannot inspect Codex session for agent ${id}`,
+            error,
+          );
+        }
+        const environment = session.environment;
+        const missingDomains =
+          environment.type === 'openai_hosted'
+            ? allowedDomains.filter(
+                (domain) =>
+                  !environment.network.allowed_domains.includes(domain),
+              )
+            : allowedDomains;
+        if (
+          environment.type !== 'openai_hosted' ||
+          environment.network.access !== 'restricted' ||
+          missingDomains.length
+        )
+          throw new Error(
+            `Codex session for agent ${id} cannot use configured secrets; its environment must use restricted networking for ${allowedDomains.join(', ')}. Create a new session by removing session_id and resetting or explicitly migrating its durable provider state`,
+          );
+      }
       if (!state.vault)
         throw new Error(`Provider vault state is missing for agent ${id}`);
       if (state.vault.id === null) {
@@ -199,7 +235,12 @@ export async function initializeOpenAIIdentities(
             },
             environment: {
               type: 'openai_hosted',
-              network: { access: 'enabled' },
+              network: configuredSecrets.length
+                ? {
+                    access: 'restricted',
+                    allowed_domains: allowedDomains,
+                  }
+                : { access: 'enabled' },
             },
             metadata: { octagon_agent: id },
             ...(vaultId ? { vault_ids: [vaultId] } : {}),
