@@ -16,7 +16,8 @@ prototype. The runnable surface is deliberately small:
 - Hub-neutral conversations, participants, inbound messages, prepared provider
   requests, private notes, outbound publications, retries, and recovery state
   are durable in SQLite.
-- Provider replies use `action: reply`, `action: note`, or `action: ignore`.
+- Provider replies atomically emit ordered `reply`, `message`, and `note`
+  actions through a durable outbox.
 - Agent work state is exposed through a hub-neutral status layer and Discord
   presence.
 
@@ -168,8 +169,9 @@ permits only listed Discord user IDs. A blacklist permits everyone except
 listed IDs. When both exist, an ID must pass both checks and the blacklist wins.
 IDs belonging to another registered Octagon bot are treated as internal
 agent-to-agent permissions. Octagon never asks Discord to create an unsupported
-bot-to-bot DM, and reports those routes as deferred until the internal agent
-outbox is implemented.
+bot-to-bot DM. An agent may address another by alias when the recipient's DM
+policy permits the sender bot's Discord ID; Octagon routes that message through
+a durable internal conversation instead.
 
 ```sh
 npm run check:octagon
@@ -208,17 +210,28 @@ messages:
       Please inspect issue 42.
 ```
 
-The provider returns exactly one action:
+The provider returns one transactional action list:
 
 ```yaml
-action: reply
-text: I am looking at it now.
+actions:
+  - action: reply
+    text: I am looking at it now.
+  - action: message
+    to: banana
+    text: Please inspect the failing workflow.
+  - action: note
+    text: Check back after Banana responds.
 ```
 
-`action: note` durably stores private agent text without publishing to the hub.
-`action: ignore` acknowledges the input without output. Kindroid temporarily
-accepts a raw reply as a provider-specific compatibility behavior; OpenAI must
-use the structured contract.
+The whole list is validated and committed at once. External deliveries then
+run in order, each with independent durable retry and reconciliation state.
+`reply` addresses the originating conversation, `message` addresses a permitted
+registered agent alias without using a Discord bot-to-bot DM, and `note` stores
+private agent text without publishing it. Use `actions: []` to acknowledge the
+input without output. The version-1 single-action mapping remains readable for
+in-flight responses during rollout. Kindroid also temporarily accepts a raw
+reply as a provider-specific compatibility behavior; OpenAI must use the
+structured contract.
 
 ## Development
 

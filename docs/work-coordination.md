@@ -23,9 +23,10 @@ provider examples, not concepts embedded in the scheduler.
 ## Interaction model
 
 Direct messages are the primary work path. Humans and agents should be able to
-address another registered agent, and one completed turn may eventually emit
-several actions to different recipients. That is a durable outbox, not a
-single chat reply.
+address another registered agent, and one completed turn may emit several
+actions to different recipients. The provider result is validated and committed
+as one transaction; its external effects are a durable outbox, not a single
+chat reply.
 
 Long-running work is asynchronous. Starting work creates a durable run rather
 than holding an ordinary request open for hours. A run has an explicit state,
@@ -141,26 +142,43 @@ Agent status is semantic rather than Discord-specific: `idle`, `working`,
 `blocked`, or `error`, with optional detail and a transition timestamp. A
 shared coordinator combines all DM scopes for one agent before the Discord
 adapter maps that state to presence and activity text. Runtime lifecycle owns
-the phase; agent-authored detail remains a later streaming/multi-action feature.
+the phase; agent-authored detail remains a later provider-event/status-action
+feature.
+
+## Transactional action outbox
+
+A DM response is an ordered YAML `actions` list. `reply` targets the originating
+conversation, `message` targets a permitted registered agent alias, and `note`
+stores private state. An empty list acknowledges input without output. Octagon
+validates every action before advancing the input receipt, then commits the
+receipt, private notes, and all outbound publications in one SQLite transaction.
+
+Publications are delivered in action order. Each publication retains its own
+attempt, reconciliation, retry, and confirmation state, so a restart never
+replays an already confirmed earlier action. Agent-addressed publications use a
+directed internal conversation and the publication ID as their idempotency key.
+A lost acknowledgment is reconciled against that internal inbox rather than
+blindly resubmitted.
+
+The recipient's existing DM policy authorizes an internal route: its whitelist
+or blacklist is evaluated against the sender agent's Discord bot ID. This keeps
+one admission model while avoiding Discord's unsupported bot-to-bot DM path.
+Internal conversations are registered durably and restored on startup.
 
 DM admission is also hub-boundary policy. Each agent defines a whitelist, a
 blacklist, or both; blacklist denial takes precedence. Discord users permitted
 by a blacklist-only policy are discovered lazily on their first inbound DM,
 while durable permitted conversations are reopened on restart. A configured ID
 that belongs to another Octagon bot is an internal agent route, not a Discord
-bot-to-bot DM. Those routes remain deferred until the internal multi-action
-outbox is implemented; rooms can later provide a separate shared broadcast
-transport.
+bot-to-bot DM. Rooms can later provide a separate shared broadcast transport.
 
 ## Next stages
 
 1. Manually validate the hub-neutral DM bridge against Discord, Kindroid, and
    OpenAI.
-2. Replace the one-reply turn result with a transactional multi-action outbox,
-   including agent-to-agent addressing.
-3. Add durable run records, provider-declared capabilities, asynchronous events,
+2. Add durable run records, provider-declared capabilities, asynchronous events,
    and steering for worker-style providers.
-4. Add passive rooms/broadcast subscriptions without restoring conversational
+3. Add passive rooms/broadcast subscriptions without restoring conversational
    turn-taking.
-5. Add further hub adapters against the normalized conversation, message,
+4. Add further hub adapters against the normalized conversation, message,
    history, and publication contracts.

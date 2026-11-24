@@ -381,7 +381,10 @@ class Worker {
       provider: this.api.provider ?? 'test',
       batch: op.id,
       reply_characters: reply.text.length,
-      action: confirmed.response_action ?? 'unknown',
+      action:
+        confirmed.response_actions?.join(',') ??
+        confirmed.response_action ??
+        'unknown',
     });
     return true;
   }

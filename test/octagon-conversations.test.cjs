@@ -4,15 +4,16 @@ const { EventEmitter } = require('node:events');
 const { setImmediate: waitForImmediate } = require('node:timers/promises');
 const { Events } = require('discord.js');
 const { createConversationBridge } = require('../dist/octagon/conversations');
+const { FakeClock } = require('../dist/native/fakes');
 const { config } = require('./helpers/octagon.cjs');
 
 class FakeDiscordClient extends EventEmitter {
-  constructor(channel) {
+  constructor(channel, botId = '900') {
     super();
     this.ready = false;
     this.createDMCalls = [];
     this.user = {
-      id: '900',
+      id: botId,
       setPresence: () => {},
     };
     this.users = {
@@ -99,4 +100,79 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
   assert.equal(bridge.scopes[0].key, 'discord:direct:host:200');
   await waitForImmediate();
   await bridge.stop();
+});
+
+test('agent outbox messages route internally without Discord bot DMs', async () => {
+  const c = config(2);
+  c.database_path = ':memory:';
+  c.agents.host.dm_whitelist = ['200', c.agents.guest.discord_bot_id];
+  c.agents.guest.dm_whitelist = [c.agents.host.discord_bot_id];
+  const channel = {
+    id: '700',
+    recipientId: '200',
+    recipient: { username: 'allowed-user' },
+    messages: { fetch: async () => new Map() },
+    isTextBased: () => true,
+    isDMBased: () => true,
+    isThread: () => false,
+    send: async () => {
+      throw new Error('No Discord reply expected');
+    },
+  };
+  const host = new FakeDiscordClient(channel, '900');
+  const guest = new FakeDiscordClient(
+    { ...channel, id: 'unused', recipientId: '900' },
+    '901',
+  );
+  const clock = new FakeClock();
+  const requests = [];
+  const bridge = createConversationBridge(
+    c,
+    {
+      KINDROID_API_KEY: 'kindroid-test-key',
+      HOST_DISCORD_BOT_TOKEN: 'host-discord-token',
+      GUEST_DISCORD_BOT_TOKEN: 'guest-discord-token',
+    },
+    {
+      clients: { host, guest },
+      clock,
+      log: () => {},
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push(body);
+        return new Response(
+          body.ai_id === 'host'
+            ? 'actions:\n  - action: message\n    to: guest\n    text: Please inspect issue 42.\n'
+            : 'actions:\n  - action: reply\n    text: I am on it.\n',
+        );
+      },
+    },
+  );
+
+  try {
+    await bridge.start();
+    host.emit(Events.MessageCreate, discordMessage('200', '700', '1002'));
+    clock.advance(2000);
+    await Promise.all(bridge.scopes.map((scope) => scope.runtime.settled()));
+    const internal = bridge.scopes.find(
+      (scope) => scope.key === 'octagon:direct:guest:host',
+    );
+    assert.ok(internal);
+    assert.equal(internal.store.counts('guest').pending, 1);
+    assert.equal(internal.store.nextDue('guest'), 4000);
+    assert.equal(requests.length, 1);
+    clock.advance(2000);
+    await Promise.all(bridge.scopes.map((scope) => scope.runtime.settled()));
+    const reciprocal = bridge.scopes.find(
+      (scope) => scope.key === 'octagon:direct:host:guest',
+    );
+    assert.ok(reciprocal);
+    assert.equal(reciprocal.store.counts('host').pending, 1);
+    assert.equal(reciprocal.store.nextDue('host'), 6000);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(host.createDMCalls, ['200']);
+    assert.deepEqual(guest.createDMCalls, []);
+  } finally {
+    await bridge.stop();
+  }
 });

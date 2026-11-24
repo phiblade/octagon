@@ -70,7 +70,7 @@ test('OpenAI provider sends Octagon payloads through the Responses API', async (
     },
   );
   assert.match(body.instructions, /^Speak as the host\.\n\n/);
-  assert.match(body.instructions, /action: ignore/);
+  assert.match(body.instructions, /actions: \[\]/);
   assert.ok(request.init.signal);
 });
 
@@ -104,8 +104,9 @@ test('OpenAI DM requests include the structured private-response contract', asyn
     await api.send('gpt-5.1', batch);
     assert.match(body.instructions, /^Speak as the host\.\n\n/);
     assert.match(body.instructions, /action: reply/);
+    assert.match(body.instructions, /action: message/);
     assert.match(body.instructions, /action: note/);
-    assert.match(body.instructions, /action: ignore/);
+    assert.match(body.instructions, /actions: \[\]/);
   } finally {
     store.close();
   }

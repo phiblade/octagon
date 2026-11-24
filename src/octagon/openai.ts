@@ -6,7 +6,7 @@ import {
   Reconciliation,
   RejectedRequest,
 } from '../native/types';
-import { dmResponseInstructions } from './dm-protocol';
+import { dmResponseInstructionsFor } from './dm-protocol';
 import { OpenAIClientOptions } from './openai-client';
 import { ConversationStore } from './store';
 
@@ -94,7 +94,9 @@ export class OctagonOpenAI implements AgentTransport {
     const target = this.store.config.agents[this.id].agent;
     const instructions = [
       target.instructions,
-      this.store.conversation ? dmResponseInstructions : undefined,
+      this.store.conversation
+        ? dmResponseInstructionsFor(this.store.agentMessageTargets(this.id))
+        : undefined,
     ]
       .filter((value): value is string => value !== undefined)
       .join('\n\n');

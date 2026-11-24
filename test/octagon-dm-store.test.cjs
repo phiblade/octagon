@@ -79,6 +79,107 @@ test('reply publishes while note and ignore complete without Discord output', (t
   assert.equal(ignore.f.store.exchange(ignore.batch.id).complete, true);
 });
 
+test('one provider result atomically prepares ordered replies, agent messages, and notes', (t) => {
+  const c = config(2);
+  const f = fixture(t, c);
+  f.store.observe(message('110', 'Coordinate the work.'));
+  const batch = ready(f, 'host');
+  f.store.begin('batches', batch.id);
+  f.store.confirmAgent(batch.id, {
+    text: `actions:
+  - action: reply
+    text: Starting now.
+  - action: message
+    to: guest
+    text: Please inspect issue 42.
+  - action: note
+    text: Follow up tomorrow.
+  - action: reply
+    text: Delegation sent.
+`,
+  });
+
+  assert.deepEqual(f.store.exchange(batch.id).response_actions, [
+    'reply',
+    'message:guest',
+    'note',
+    'reply',
+  ]);
+  assert.equal(f.store.privateNotes('host')[0].text, 'Follow up tomorrow.');
+  const first = f.store.nextPublication(batch.id);
+  assert.equal(first.position, 0);
+  assert.equal(first.content, 'Starting now.');
+  assert.equal(first.destination, undefined);
+  f.store.confirmPublication(first.id, 'reply-1');
+  const second = f.store.nextPublication(batch.id);
+  assert.equal(second.position, 1);
+  assert.equal(second.content, 'Please inspect issue 42.');
+  assert.deepEqual(second.destination, { type: 'agent', agent: 'guest' });
+  f.store.confirmPublication(second.id, 'agent-1');
+  const third = f.store.nextPublication(batch.id);
+  assert.equal(third.position, 2);
+  assert.equal(third.content, 'Delegation sent.');
+  f.store.confirmPublication(third.id, 'reply-2');
+  assert.equal(f.store.exchange(batch.id).complete, true);
+});
+
+test('an unauthorized agent target rejects the entire provider result', (t) => {
+  const f = fixture(t, config(2));
+  f.store.observe(message('111', 'Do not partially commit.'));
+  const batch = ready(f, 'host');
+  f.store.begin('batches', batch.id);
+  assert.throws(
+    () =>
+      f.store.confirmAgent(batch.id, {
+        text: `actions:
+  - action: note
+    text: This must roll back.
+  - action: message
+    to: missing_agent
+    text: This target is invalid.
+`,
+      }),
+    (error) => error instanceof PermanentFailure,
+  );
+  assert.equal(f.store.exchange(batch.id).state, 'in_flight');
+  assert.equal(f.store.privateNotes('host').length, 0);
+  assert.equal(f.store.nextPublication(batch.id), undefined);
+});
+
+test('multi-action confirmation is atomic across both transaction fault boundaries', (t) => {
+  const response = `actions:
+  - action: note
+    text: Durable private state.
+  - action: message
+    to: guest
+    text: Durable delegated work.
+`;
+  for (const faultPoint of ['before_commit', 'after_commit']) {
+    let armed = false;
+    const f = fixture(t, config(2), (point) => {
+      if (armed && point === faultPoint) throw new Error(faultPoint);
+    });
+    f.store.observe(message(faultPoint === 'before_commit' ? '112' : '113'));
+    const batch = ready(f, 'host');
+    f.store.begin('batches', batch.id);
+    armed = true;
+    assert.throws(() => f.store.confirmAgent(batch.id, { text: response }));
+    armed = false;
+    if (faultPoint === 'before_commit') {
+      assert.equal(f.store.exchange(batch.id).state, 'in_flight');
+      assert.equal(f.store.privateNotes('host').length, 0);
+      assert.equal(f.store.nextPublication(batch.id), undefined);
+    } else {
+      assert.equal(f.store.exchange(batch.id).state, 'confirmed');
+      assert.equal(f.store.privateNotes('host').length, 1);
+      assert.deepEqual(f.store.nextPublication(batch.id).destination, {
+        type: 'agent',
+        agent: 'guest',
+      });
+    }
+  }
+});
+
 test('OpenAI fails closed on malformed actions while Kindroid keeps raw-reply compatibility', () => {
   const c = config();
   c.accounts.openai = {

@@ -38,7 +38,8 @@ agents:
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
     # gpt-api or gpt-plan-local only: secrets: [github]
-    # Numeric Discord user IDs. Define whitelist, blacklist, or both.
+    # Numeric Discord user or registered agent-bot IDs. Define whitelist,
+    # blacklist, or both. Agent-bot IDs authorize internal agent messages.
     dm_whitelist: ['800']
 
 delivery:

@@ -11,7 +11,12 @@ import {
   StoredMessage,
 } from '../native/types';
 import { OctagonConfig } from './config';
-import { assembleDMBatch, DMResponse, parseDMResponse } from './dm-protocol';
+import {
+  assembleDMBatch,
+  DMAction,
+  DMResponse,
+  parseDMResponse,
+} from './dm-protocol';
 import {
   DirectConversation,
   HubMessage,
@@ -61,6 +66,7 @@ export interface Exchange extends Batch {
   members: BatchMember[];
   complete: boolean;
   response_action?: 'reply' | 'note' | 'ignore';
+  response_actions?: string[];
   native_recovery?: { cursor: number | null; matched_id: string | null };
 }
 
@@ -77,6 +83,7 @@ export interface AgentProviderState {
   target: string;
   remote_id: string | null;
   creation_key: string;
+  configuration?: string;
   vault?: {
     id: string | null;
     creation_key: string;
@@ -126,6 +133,8 @@ interface SharedDatabase {
 export interface ConversationStoreOptions {
   scope?: string;
   shared?: ConversationStore;
+  canMessageAgent?: (from: string, to: string) => boolean;
+  agentAliases?: string[];
 }
 
 /** Durable state for one DM scope inside a shared Octagon database. */
@@ -136,6 +145,8 @@ export class ConversationStore {
   private scope: string;
   private claimed = false;
   private closed = false;
+  private readonly canMessageAgent: (from: string, to: string) => boolean;
+  private readonly agentAliases: string[];
 
   constructor(
     path: string,
@@ -145,6 +156,10 @@ export class ConversationStore {
     readonly conversation?: DirectConversation,
     options: ConversationStoreOptions = {},
   ) {
+    this.canMessageAgent =
+      options.canMessageAgent ??
+      ((from, to) => from !== to && this.config.agents[to] !== undefined);
+    this.agentAliases = options.agentAliases ?? Object.keys(this.config.agents);
     this.scope = options.scope ?? conversation?.id ?? 'ledger';
     if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
     if (options.shared) {
@@ -407,6 +422,12 @@ export class ConversationStore {
       .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
+  agentMessageTargets(agent: string): string[] {
+    return this.agentAliases.filter((target) =>
+      this.canMessageAgent(agent, target),
+    );
+  }
+
   auditProviderState(
     id: string,
     type: 'gpt' | 'gpt-api' | 'gpt-plan-local' | 'gpt-plan-cloud',
@@ -464,6 +485,19 @@ export class ConversationStore {
       );
       if (duplicate) throw new Error('Duplicate provider session identity');
       state.remote_id = remoteId;
+      this.put('provider_sessions', id, state);
+      return state;
+    });
+  }
+
+  saveProviderConfiguration(
+    id: string,
+    configuration: string,
+  ): AgentProviderState {
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      if (!state) throw new Error('Agent provider state was not audited');
+      state.configuration = configuration;
       this.put('provider_sessions', id, state);
       return state;
     });
@@ -602,7 +636,6 @@ export class ConversationStore {
       event.author.kind !== participant.kind ||
       event.author.address?.protocol !== participant.address?.protocol ||
       event.author.address?.id !== participant.address?.id ||
-      (event.author.kind === 'agent' && !this.config.agents[event.author.id]) ||
       typeof event.author.display_name !== 'string' ||
       typeof event.text !== 'string' ||
       !Number.isFinite(event.timestamp) ||
@@ -621,6 +654,63 @@ export class ConversationStore {
     return this.tx(() => this.observeInside(event));
   }
 
+  /** Idempotently accept one durable message from another registered agent. */
+  receiveAgentMessage(
+    id: string,
+    authorId: string,
+    text: string,
+    timestamp: number,
+  ): 'duplicate' | 'created' {
+    const conversation = this.conversation;
+    if (!conversation || conversation.hub.protocol !== 'octagon')
+      throw new Error('Agent messages require an internal conversation');
+    const author = conversation.participants.find(
+      (participant) =>
+        participant.id === authorId && participant.kind === 'agent',
+    );
+    if (!author || !id || !text)
+      throw new Error('Invalid internal agent message');
+    return this.tx(() => {
+      const existing = this.get<Message>('messages', id);
+      if (existing) {
+        if (
+          existing.author.id !== authorId ||
+          existing.text !== text ||
+          existing.conversation_id !== conversation.id
+        )
+          throw new Error('Internal agent message identity changed');
+        return 'duplicate';
+      }
+      const latest = this.latestSequence();
+      const sequence = String((latest === null ? 0n : BigInt(latest)) + 1n);
+      const result = this.observeInside({
+        id,
+        sequence,
+        conversation_id: conversation.id,
+        author,
+        text,
+        timestamp,
+        revision: 0,
+        source: { protocol: 'octagon', id },
+      });
+      if (result !== 'created')
+        throw new Error('Internal agent message was not created');
+      return result;
+    });
+  }
+
+  hasAgentMessage(id: string, authorId: string, text: string): boolean {
+    const message = this.get<Message>('messages', id);
+    if (!message) return false;
+    if (
+      message.author.id !== authorId ||
+      message.text !== text ||
+      message.conversation_id !== this.conversation?.id
+    )
+      throw new Error('Internal agent message identity changed');
+    return true;
+  }
+
   private observeInside(
     event: HubMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
@@ -629,7 +719,7 @@ export class ConversationStore {
     let knownTo: string | null = null;
     if (ownAgent && event.nonce) {
       const publication = this.all<Publication>('publications').find(
-        (entry) => entry.nonce === event.nonce,
+        (entry) => !entry.destination && entry.nonce === event.nonce,
       );
       if (
         publication &&
@@ -877,7 +967,9 @@ export class ConversationStore {
     return (
       this.all<Publication>('publications').find(
         (publication) =>
-          publication.nonce === nonce && publication.state === 'confirmed',
+          !publication.destination &&
+          publication.nonce === nonce &&
+          publication.state === 'confirmed',
       )?.remote_id ?? undefined
     );
   }
@@ -922,7 +1014,7 @@ export class ConversationStore {
         this.conversation!.id,
         state.label ??
           this.conversation!.participants.find(
-            (participant) => participant.kind === 'human',
+            (participant) => participant.id !== agent,
           )!.display_name,
         pending,
         this.config.delivery.max_chars,
@@ -991,14 +1083,22 @@ export class ConversationStore {
   }
 
   private parseResponse(operation: Exchange, text: string): DMResponse {
+    let response: DMResponse;
     try {
-      return parseDMResponse(text);
+      response = parseDMResponse(text);
     } catch {
       const agent = this.config.agents[operation.bridge_id];
       if (this.config.accounts[agent.account].provider === 'kindroid')
-        return { action: 'reply', text };
+        return { actions: [{ action: 'reply', text }] };
       throw new PermanentFailure('Invalid DM response protocol');
     }
+    for (const action of response.actions)
+      if (
+        action.action === 'message' &&
+        !this.canMessageAgent(operation.bridge_id, action.to)
+      )
+        throw new PermanentFailure('Agent message target is not permitted');
+    return response;
   }
 
   confirmAgent(id: string, reply: AgentReply): void {
@@ -1012,7 +1112,11 @@ export class ConversationStore {
       operation.reply = reply.text;
       operation.native_id = reply.nativeId ?? null;
       operation.error = null;
-      operation.response_action = response.action;
+      operation.response_actions = response.actions.map((action) =>
+        action.action === 'message'
+          ? `${action.action}:${action.to}`
+          : action.action,
+      );
       for (const member of operation.members) {
         const key = this.receiptId(operation.bridge_id, member.messageId);
         const receipt = this.get<Receipt>('receipts', key)!;
@@ -1024,20 +1128,27 @@ export class ConversationStore {
         this.put('receipts', key, receipt);
       }
       this.put('batches', id, operation);
-      if (response.action === 'note') {
-        this.put('notes', id, {
-          id,
-          agent: operation.bridge_id,
-          text: response.text,
-          created_at: this.now(),
-        } satisfies PrivateNote);
-        this.complete(operation);
-      } else if (response.action === 'ignore') this.complete(operation);
-      else this.preparePublications(operation, response.text);
+      let position = 0;
+      for (const [index, action] of response.actions.entries()) {
+        if (action.action === 'note')
+          this.put('notes', `${id}:${index}`, {
+            id: `${id}:${index}`,
+            agent: operation.bridge_id,
+            text: action.text,
+            created_at: this.now(),
+          } satisfies PrivateNote);
+        else position = this.preparePublications(operation, action, position);
+      }
+      if (!this.nextPublication(operation.id)) this.complete(operation);
     });
   }
 
-  private preparePublications(operation: Exchange, text: string): void {
+  private preparePublications(
+    operation: Exchange,
+    action: Extract<DMAction, { action: 'reply' | 'message' }>,
+    position: number,
+  ): number {
+    const text = action.text;
     const allowed = new Set(
       this.all<Message>('messages')
         .map((message) => message.author.address?.id)
@@ -1048,14 +1159,17 @@ export class ConversationStore {
     ]
       .filter((id) => allowed.has(id))
       .slice(0, 100);
-    for (const [position, content] of splitReply(text).entries()) {
+    for (const content of splitReply(text)) {
       const publication: Publication = {
         id: randomUUID(),
         batch_id: operation.id,
         position,
         content,
         nonce: randomUUID().replace(/-/g, '').slice(0, 25),
-        mention_ids: users,
+        mention_ids: action.action === 'reply' ? users : [],
+        ...(action.action === 'message'
+          ? { destination: { type: 'agent' as const, agent: action.to } }
+          : {}),
         state: 'prepared',
         attempts: 0,
         checks: 0,
@@ -1064,7 +1178,9 @@ export class ConversationStore {
         remote_id: null,
       };
       this.put('publications', publication.id, publication);
+      position++;
     }
+    return position;
   }
 
   private complete(operation: Exchange): void {
