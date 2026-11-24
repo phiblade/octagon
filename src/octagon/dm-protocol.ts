@@ -22,7 +22,7 @@ interface DMEnvelope {
   messages: DMMessage[];
 }
 
-export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. Use action: reply with a nonempty text field to send text to Discord, action: note with a nonempty text field to save a private note without posting, or action: ignore with no text field to post nothing.`;
+export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. Use action: reply with a nonempty text field to send text to the originating conversation, action: note with a nonempty text field to save a private note without publishing, or action: ignore with no text field to publish nothing.`;
 
 function singleLine(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]+/g, ' ');

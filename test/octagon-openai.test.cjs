@@ -5,6 +5,11 @@ const {
   parseOpenAIResponse,
 } = require('../dist/octagon/openai');
 const { PermanentFailure, RejectedRequest } = require('../dist/native/types');
+const {
+  agentParticipant,
+  directConversation,
+  humanParticipant,
+} = require('../dist/octagon/hub');
 const { ConversationStore } = require('../dist/octagon/store');
 const { config, fixture } = require('./helpers/octagon.cjs');
 
@@ -68,10 +73,19 @@ test('OpenAI provider sends Octagon payloads through the Responses API', async (
 
 test('OpenAI DM requests include the structured private-response contract', async () => {
   const c = openaiConfig();
-  const store = new ConversationStore(':memory:', c, () => 0, undefined, {
-    kind: 'dm',
-    userId: '200',
-  });
+  const conversation = directConversation(
+    { protocol: 'test', account: 'host' },
+    agentParticipant('host'),
+    humanParticipant('test', '200'),
+    '200',
+  );
+  const store = new ConversationStore(
+    ':memory:',
+    c,
+    () => 0,
+    undefined,
+    conversation,
+  );
   try {
     let body;
     const api = new OctagonOpenAI(store, 'host', 'sk-private', {
