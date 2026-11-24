@@ -77,6 +77,19 @@ export interface AgentProviderState {
   target: string;
   remote_id: string | null;
   creation_key: string;
+  vault?: {
+    id: string | null;
+    creation_key: string;
+    attached: boolean;
+    credentials: Record<
+      string,
+      {
+        id: string | null;
+        creation_key: string;
+        configuration: string;
+      }
+    >;
+  };
 }
 
 export interface ConversationState {
@@ -451,6 +464,87 @@ export class ConversationStore {
       );
       if (duplicate) throw new Error('Duplicate provider session identity');
       state.remote_id = remoteId;
+      this.put('provider_sessions', id, state);
+      return state;
+    });
+  }
+
+  auditProviderSecrets(
+    id: string,
+    configured: Record<string, { expose_as: string; allowed_hosts: string[] }>,
+  ): AgentProviderState {
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      if (!state) throw new Error('Agent provider state was not audited');
+      if (!Object.keys(configured).length && !state.vault) return state;
+      state.vault ??= {
+        id: null,
+        creation_key: randomUUID(),
+        attached: false,
+        credentials: {},
+      };
+      for (const [alias, secret] of Object.entries(configured)) {
+        const configuration = JSON.stringify({
+          expose_as: secret.expose_as,
+          allowed_hosts: secret.allowed_hosts,
+        });
+        const existing = state.vault.credentials[alias];
+        if (existing && existing.configuration !== configuration)
+          throw new Error(
+            `Provider secret ${alias} changed; use a new secret alias or explicitly migrate it`,
+          );
+        state.vault.credentials[alias] ??= {
+          id: null,
+          creation_key: randomUUID(),
+          configuration,
+        };
+      }
+      this.put('provider_sessions', id, state);
+      return state;
+    });
+  }
+
+  saveProviderVault(id: string, vaultId: string): AgentProviderState {
+    if (!vaultId) throw new Error('Provider returned an empty vault ID');
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      if (!state?.vault) throw new Error('Provider vault was not audited');
+      if (state.vault.id !== null && state.vault.id !== vaultId)
+        throw new Error('Conflicting provider vault identity');
+      state.vault.id = vaultId;
+      this.put('provider_sessions', id, state);
+      return state;
+    });
+  }
+
+  saveProviderCredential(
+    id: string,
+    alias: string,
+    credentialId: string,
+  ): AgentProviderState {
+    if (!credentialId)
+      throw new Error('Provider returned an empty credential ID');
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      const credential = state?.vault?.credentials[alias];
+      if (!state?.vault || !credential)
+        throw new Error('Provider credential was not audited');
+      if (credential.id !== null && credential.id !== credentialId)
+        throw new Error('Conflicting provider credential identity');
+      credential.id = credentialId;
+      this.put('provider_sessions', id, state);
+      return state;
+    });
+  }
+
+  saveProviderVaultAttachment(
+    id: string,
+    attached: boolean,
+  ): AgentProviderState {
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      if (!state?.vault) throw new Error('Provider vault was not audited');
+      state.vault.attached = attached;
       this.put('provider_sessions', id, state);
       return state;
     });

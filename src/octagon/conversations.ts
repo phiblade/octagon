@@ -340,6 +340,12 @@ export function createConversationBridge(
               fetch: options.fetch,
               timeoutMs: config.runtime.provider_timeout_ms,
               signal: abort.signal,
+              secretValues: Object.fromEntries(
+                Object.entries(credentials).map(([id, value]) => [
+                  id,
+                  value.secrets,
+                ]),
+              ),
             },
           );
           const deadline = new Promise<never>((_, reject) => {

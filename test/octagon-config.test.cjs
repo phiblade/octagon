@@ -56,6 +56,64 @@ test('OpenAI targets support instructions, API roots, and durable conversations'
   assert.equal(validateConfig(config).agents.agent.agent.type, 'codex');
 });
 
+test('hosted Codex secrets resolve locally and validate their proxy boundary', () => {
+  const config = parseConfig(yaml);
+  config.accounts.openai = {
+    provider: 'openai',
+    api_key_env: 'OPENAI_API_KEY',
+  };
+  config.secrets.github = {
+    value_env: 'GH_TOKEN',
+    expose_as: 'GH_TOKEN',
+    allowed_hosts: ['github.com', 'api.github.com'],
+  };
+  config.agents.agent.account = 'openai';
+  config.agents.agent.agent = { type: 'codex', id: 'gpt-6.2-astra' };
+  config.agents.agent.secrets = ['github'];
+  const validated = validateConfig(config);
+  const credentials = resolveCredentials(validated, {
+    OPENAI_API_KEY: 'sk-test',
+    AGENT_DISCORD_BOT_TOKEN: 'discord-test',
+    GH_TOKEN: 'gh-test',
+  });
+  assert.deepEqual(credentials.agent.secrets, { github: 'gh-test' });
+  assert.throws(
+    () =>
+      resolveCredentials(validated, {
+        OPENAI_API_KEY: 'sk-test',
+        AGENT_DISCORD_BOT_TOKEN: 'discord-test',
+      }),
+    /GH_TOKEN/,
+  );
+  assert.throws(
+    () =>
+      resolveCredentials(validated, {
+        OPENAI_API_KEY: 'sk-test',
+        AGENT_DISCORD_BOT_TOKEN: 'discord-test',
+        GH_TOKEN: 'bad\nvalue',
+      }),
+    /unsupported control characters/,
+  );
+
+  const invalidHost = structuredClone(config);
+  invalidHost.secrets.github.allowed_hosts = ['https://github.com'];
+  assert.throws(() => validateConfig(invalidHost), /lowercase hostname/);
+  const reserved = structuredClone(config);
+  reserved.secrets.github.expose_as = 'CODEX_TOKEN';
+  assert.throws(() => validateConfig(reserved), /reserved/);
+  const gpt = structuredClone(config);
+  gpt.agents.agent.agent.type = 'gpt';
+  assert.throws(() => validateConfig(gpt), /requires a hosted Codex agent/);
+  const duplicate = structuredClone(config);
+  duplicate.secrets.other = {
+    value_env: 'OTHER_TOKEN',
+    expose_as: 'GH_TOKEN',
+    allowed_hosts: ['github.com'],
+  };
+  duplicate.agents.agent.secrets.push('other');
+  assert.throws(() => validateConfig(duplicate), /duplicate environment/);
+});
+
 test('retired room and scheduling settings fail instead of silently lingering', () => {
   for (const setting of ['room: {}', 'response: {}', 'proactive: {}'])
     assert.throws(() => parseConfig(`${yaml}\n${setting}\n`), /not supported/);
