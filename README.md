@@ -47,6 +47,10 @@ targets name a model and may seed an existing conversation/session ID; when the
 ID is omitted, Octagon creates it once and stores it durably. Custom GPTs
 created in the ChatGPT product are not API model targets.
 
+The optional provider-neutral `effort` setting accepts `none`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, or `max`. OpenAI agents apply it as model
+reasoning effort; a provider that cannot honor the setting may ignore it.
+
 ```yaml
 accounts:
   openai:
@@ -59,6 +63,7 @@ agents:
     agent:
       type: gpt
       id: gpt-5.1
+      effort: high
       instructions: Be concise and cite uncertainty.
       # conversation_id: conv_existing  # Optional; otherwise created once.
     discord_bot_id: '900'
@@ -70,6 +75,7 @@ agents:
     agent:
       type: codex
       id: gpt-6.2-astra
+      effort: high
       instructions: Work in the hosted environment and report the final result.
       # session_id: sess_existing  # Optional; otherwise created once.
     discord_bot_id: '901'

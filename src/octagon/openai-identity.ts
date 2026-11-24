@@ -14,7 +14,11 @@ export async function initializeOpenAIIdentities(
   store: ConversationStore,
   options: OpenAIClientOptions = {},
 ): Promise<void> {
-  const missing: { id: string; creationKey: string }[] = [];
+  const audited: {
+    id: string;
+    creationKey: string;
+    remoteId: string | null;
+  }[] = [];
   for (const [id, agent] of Object.entries(config.agents)) {
     if (agent.agent.type === 'kindroid') continue;
     const configuredId =
@@ -27,20 +31,34 @@ export async function initializeOpenAIIdentities(
       agent.agent.id,
       configuredId,
     );
-    if (state.remote_id === null)
-      missing.push({ id, creationKey: state.creation_key });
+    audited.push({
+      id,
+      creationKey: state.creation_key,
+      remoteId: state.remote_id,
+    });
   }
 
-  for (const { id, creationKey } of missing) {
+  for (const { id, creationKey, remoteId: existingId } of audited) {
     const agent = config.agents[id];
+    if (
+      existingId !== null &&
+      (agent.agent.type !== 'codex' || agent.agent.effort === undefined)
+    )
+      continue;
     const account = config.accounts[agent.account];
     const apiKey = apiKeys[id];
     if (!apiKey) throw new Error('Missing OpenAI API key for agent');
     const client = createOpenAIClient(account, apiKey, options);
     const signal = openAIRequestSignal(options);
-    let remoteId: string;
+    let remoteId = existingId;
     try {
-      if (agent.agent.type === 'gpt') {
+      if (remoteId !== null) {
+        await client.beta.agents.sessions.update(
+          remoteId,
+          { agent: { reasoning: { effort: agent.agent.effort } } },
+          { signal },
+        );
+      } else if (agent.agent.type === 'gpt') {
         const conversation = await client.conversations.create(
           { metadata: { octagon_agent: id } },
           {
@@ -58,6 +76,9 @@ export async function initializeOpenAIIdentities(
             agent: {
               model: agent.agent.id,
               ...(instructions ? { instructions } : {}),
+              ...(agent.agent.effort
+                ? { reasoning: { effort: agent.agent.effort } }
+                : {}),
             },
             environment: {
               type: 'openai_hosted',
@@ -73,8 +94,8 @@ export async function initializeOpenAIIdentities(
         remoteId = session.id;
       }
     } catch {
-      throw new Error('Cannot initialize OpenAI agent identity');
+      throw new Error('Cannot initialize or configure OpenAI agent');
     }
-    store.saveProviderState(id, remoteId);
+    if (existingId === null) store.saveProviderState(id, remoteId);
   }
 }
