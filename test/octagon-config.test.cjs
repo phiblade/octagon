@@ -9,9 +9,9 @@ const {
 
 const yaml = readFileSync('octagon.example.yaml', 'utf8');
 
-test('version 4 config describes DM-only agents and resolves secrets separately', () => {
+test('version 5 config describes DM-only agents and resolves secrets separately', () => {
   const config = parseConfig(yaml);
-  assert.equal(config.version, 4);
+  assert.equal(config.version, 5);
   assert.deepEqual(config.agents.agent.dm_whitelist, ['800']);
   assert.equal(config.accounts.kindroid.provider, 'kindroid');
   assert.equal(config.agents.agent.agent.id, 'your_kindroid_agent_id');
@@ -49,11 +49,11 @@ test('OpenAI targets support instructions, API roots, and durable conversations'
   );
   assert.equal(validateConfig(config).agents.agent.agent.effort, 'high');
   config.agents.agent.agent = {
-    type: 'codex',
+    type: 'gpt-api',
     id: 'gpt-6.2-astra',
     session_id: 'sess_worker',
   };
-  assert.equal(validateConfig(config).agents.agent.agent.type, 'codex');
+  assert.equal(validateConfig(config).agents.agent.agent.type, 'gpt-api');
 });
 
 test('hosted Codex secrets resolve locally and validate their proxy boundary', () => {
@@ -68,7 +68,7 @@ test('hosted Codex secrets resolve locally and validate their proxy boundary', (
     allowed_hosts: ['github.com', 'api.github.com'],
   };
   config.agents.agent.account = 'openai';
-  config.agents.agent.agent = { type: 'codex', id: 'gpt-6.2-astra' };
+  config.agents.agent.agent = { type: 'gpt-api', id: 'gpt-6.2-astra' };
   config.agents.agent.secrets = ['github'];
   const validated = validateConfig(config);
   const credentials = resolveCredentials(validated, {
@@ -103,7 +103,7 @@ test('hosted Codex secrets resolve locally and validate their proxy boundary', (
   assert.throws(() => validateConfig(reserved), /reserved/);
   const gpt = structuredClone(config);
   gpt.agents.agent.agent.type = 'gpt';
-  assert.throws(() => validateConfig(gpt), /requires a hosted Codex agent/);
+  assert.throws(() => validateConfig(gpt), /requires a gpt-api or gpt-plan/);
   const duplicate = structuredClone(config);
   duplicate.secrets.other = {
     value_env: 'OTHER_TOKEN',
@@ -114,11 +114,43 @@ test('hosted Codex secrets resolve locally and validate their proxy boundary', (
   assert.throws(() => validateConfig(duplicate), /duplicate environment/);
 });
 
+test('ChatGPT plan targets use Codex login instead of an API key', () => {
+  const config = parseConfig(yaml);
+  config.accounts.plan = {
+    provider: 'openai-plan',
+    codex_command: '/opt/codex/bin/codex',
+  };
+  config.agents.agent.account = 'plan';
+  config.agents.agent.agent = {
+    type: 'gpt-plan',
+    id: 'gpt-6.1',
+    effort: 'high',
+    workspace: './worker',
+    thread_id: '019abc_worker',
+  };
+  const validated = validateConfig(config);
+  assert.equal(validated.agents.agent.agent.type, 'gpt-plan');
+  assert.equal(validated.accounts.plan.api_key_env, undefined);
+  assert.equal(
+    resolveCredentials(validated, {
+      AGENT_DISCORD_BOT_TOKEN: 'discord-test',
+    }).agent.providerApiKey,
+    '',
+  );
+
+  const apiKey = structuredClone(config);
+  apiKey.accounts.plan.api_key_env = 'OPENAI_API_KEY';
+  assert.throws(() => validateConfig(apiKey), /do not use api_key_env/);
+  const mismatch = structuredClone(config);
+  mismatch.agents.agent.agent.type = 'gpt-api';
+  assert.throws(() => validateConfig(mismatch), /does not match/);
+});
+
 test('retired room and scheduling settings fail instead of silently lingering', () => {
   for (const setting of ['room: {}', 'response: {}', 'proactive: {}'])
     assert.throws(() => parseConfig(`${yaml}\n${setting}\n`), /not supported/);
   assert.throws(
-    () => parseConfig(yaml.replace('version: 4', 'version: 3')),
+    () => parseConfig(yaml.replace('version: 5', 'version: 3')),
     /Unsupported Octagon configuration version/,
   );
 });
@@ -137,7 +169,7 @@ test('config rejects unknown fields, duplicate identities, and unsafe IDs', () =
   invalid.agents.agent.dm_whitelist = ['not-a-discord-id'];
   assert.throws(() => validateConfig(invalid), /quoted numeric Discord ID/);
   const mismatch = parseConfig(yaml);
-  mismatch.agents.agent.agent.type = 'codex';
+  mismatch.agents.agent.agent.type = 'gpt-api';
   assert.throws(() => validateConfig(mismatch), /does not match/);
   const effort = parseConfig(yaml);
   effort.agents.agent.agent.effort = 'enormous';

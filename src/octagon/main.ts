@@ -14,7 +14,11 @@ export function loadOctagonConfig(path: string) {
     );
   }
   const config = parseConfig(source);
-  config.database_path = resolve(dirname(resolve(path)), config.database_path);
+  const configDirectory = dirname(resolve(path));
+  config.database_path = resolve(configDirectory, config.database_path);
+  for (const agent of Object.values(config.agents))
+    if (agent.agent.workspace)
+      agent.agent.workspace = resolve(configDirectory, agent.agent.workspace);
   return config;
 }
 

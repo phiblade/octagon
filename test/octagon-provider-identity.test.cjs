@@ -25,7 +25,7 @@ function openaiAgents() {
   };
   c.agents.guest.account = 'openai';
   c.agents.guest.agent = {
-    type: 'codex',
+    type: 'gpt-api',
     id: 'gpt-6.2-astra',
     effort: 'high',
     instructions: 'Work carefully.',
@@ -77,6 +77,7 @@ test('new GPT and Codex identities are created once and reused durably', async (
       return Response.json({
         id: 'sess_created',
         status: 'idle',
+        vault_ids: ['vault_created'],
         environment: {
           type: 'openai_hosted',
           network: {
@@ -142,14 +143,16 @@ test('new GPT and Codex identities are created once and reused durably', async (
 
     const detached = structuredClone(c);
     detached.agents.guest.secrets = [];
-    await initializeOpenAIIdentities(
-      detached,
-      { host: 'sk-test', guest: 'sk-test' },
-      store,
-      { fetch },
+    await assert.rejects(
+      initializeOpenAIIdentities(
+        detached,
+        { host: 'sk-test', guest: 'sk-test' },
+        store,
+        { fetch },
+      ),
+      /Cannot detach hosted environment credentials.*explicitly migrate/,
     );
-    assert.deepEqual(requests.at(-1).body.vault_ids, []);
-    assert.equal(store.providerState('guest').vault.attached, false);
+    assert.equal(store.providerState('guest').vault.attached, true);
 
     const changed = structuredClone(c);
     changed.agents.host.agent.conversation_id = 'conv_different';

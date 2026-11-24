@@ -11,7 +11,8 @@ prototype. The runnable surface is deliberately small:
 
 - Discord DMs are the only supported hub conversation.
 - Each configured agent has its own Discord bot and DM admission policy.
-- Kindroid, GPT Responses API, and managed Codex adapters share one provider
+- Kindroid, GPT Responses API, metered Agents API, and ChatGPT-plan Codex
+  adapters share one provider
   boundary.
 - Hub-neutral conversations, participants, inbound messages, prepared provider
   requests, private notes, outbound publications, retries, and recovery state
@@ -43,11 +44,14 @@ target, Discord bot user ID, bot-token environment variable, and the numeric
 Discord user IDs it may DM. Put the actual secrets in `.env`.
 
 Each configured agent currently needs its own Discord bot. A `kindroid` target
-uses a Kindroid ID. A `gpt` target uses the Responses API, while a `codex`
-target uses the managed Agents API with an OpenAI-hosted environment. OpenAI
-targets name a model and may seed an existing conversation/session ID; when the
-ID is omitted, Octagon creates it once and stores it durably. Custom GPTs
-created in the ChatGPT product are not API model targets.
+uses a Kindroid ID. A `gpt` target uses the Responses API. A `gpt-api` target
+uses the metered Agents API with an OpenAI-hosted environment. A `gpt-plan`
+target starts a local Codex app-server using the machine's existing ChatGPT
+login and consumes that account's included Codex allowance instead of API
+credits. OpenAI targets name a model and may seed an existing conversation,
+session, or thread ID; when the ID is omitted, Octagon creates it once and
+stores it durably. Custom GPTs created in the ChatGPT product are not API model
+targets.
 
 The optional provider-neutral `effort` setting accepts `none`, `minimal`,
 `low`, `medium`, `high`, `xhigh`, or `max`. OpenAI agents apply it as model
@@ -58,6 +62,10 @@ accounts:
   openai:
     provider: openai
     api_key_env: OPENAI_API_KEY
+  chatgpt:
+    provider: openai-plan
+    # Defaults to `codex` on PATH.
+    # codex_command: /absolute/path/to/codex
 
 secrets:
   github:
@@ -81,7 +89,7 @@ agents:
   developer:
     account: openai
     agent:
-      type: codex
+      type: gpt-api
       id: gpt-6.2-astra
       effort: high
       instructions: Work in the hosted environment and report the final result.
@@ -91,21 +99,45 @@ agents:
     discord_bot_token_env: DEVELOPER_DISCORD_BOT_TOKEN
     # Empty blacklist permits DMs from every Discord user.
     dm_blacklist: []
+
+  local_developer:
+    account: chatgpt
+    agent:
+      type: gpt-plan
+      id: gpt-6.1
+      effort: high
+      workspace: ../project
+      instructions: Work in the configured repository and report the result.
+      # thread_id: 019...  # Optional; otherwise created once.
+    secrets: [github]
+    discord_bot_id: '902'
+    discord_bot_token_env: LOCAL_DEVELOPER_DISCORD_BOT_TOKEN
+    dm_blacklist: []
 ```
 
-Agent secrets are currently supported only by hosted `codex` targets. The
-actual value comes from the local environment; YAML contains only its local
-environment-variable name, the name exposed to the worker, and exact HTTPS
-hosts allowed to receive it. Octagon creates a provider vault and attaches it
-to the durable session. The hosted environment sees a placeholder in
-`GH_TOKEN`; OpenAI's egress proxy substitutes the write-only value only for the
-listed hosts. The token is never placed in YAML, SQLite, an agent prompt, or an
-Octagon log. Changing a credential's exposure or host boundary requires a new
-secret alias; changing the local token value is picked up on restart.
+Agent secrets are supported by `gpt-api` and `gpt-plan`. The actual value comes
+from the local environment; YAML contains only its local environment-variable
+name, worker-facing name, and host boundary. For `gpt-api`, Octagon creates a
+provider vault and attaches it to the durable session. The hosted environment
+sees a placeholder in `GH_TOKEN`; OpenAI's egress proxy substitutes the
+write-only value only for the listed hosts. The token is never placed in YAML,
+SQLite, an agent prompt, or an Octagon log. Changing a credential's exposure or
+host boundary requires a new secret alias; changing the local token value is
+picked up on restart.
 Octagon creates secret-enabled sessions with restricted networking for those
 hosts. An older session created with unrestricted networking cannot be changed
 in place; create a new session after removing `session_id` and resetting or
 explicitly migrating its durable provider state.
+
+For `gpt-plan`, run `codex login` once as the same operating-system user that
+runs Octagon. Octagon starts one Codex app-server process per plan agent,
+persists its thread ID, and resumes the thread after restart. Its workspace is
+local (or mounted into a self-hosted VM). Octagon runs it with workspace-write
+sandboxing and no interactive approvals; other Codex configuration still
+applies. Configured secrets are passed only to that agent process under
+`expose_as`; unlike hosted vault credentials, `allowed_hosts` cannot be enforced
+on a local environment variable. Use a narrowly scoped token and a restricted
+worker account or VM.
 
 Every agent must define `dm_whitelist`, `dm_blacklist`, or both. A whitelist
 permits only listed Discord user IDs. A blacklist permits everyone except
@@ -130,9 +162,10 @@ discovered from their first inbound DM.
 file. Database paths are relative to the YAML file. Defaults are
 `octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
-Configuration version 4 replaces `dm_users` with the two policy fields above.
-The database remains at schema 7, so this policy update does not require a
-database reset. There is no database migration from the retired room prototype.
+Configuration version 5 renames the hosted `codex` target to `gpt-api` and adds
+the `gpt-plan` account and target. The database remains at schema 7, so this
+configuration update does not require a database reset. There is no database
+migration from the retired room prototype.
 
 ## Message contract
 
