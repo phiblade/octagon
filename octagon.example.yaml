@@ -1,52 +1,33 @@
 # Copy to octagon.yaml and replace sample IDs before a local live trial.
-version: 1
+version: 2
 database_path: data/octagon.sqlite
-# DM turns batch trailing messages but have no quiet follow-up opportunities.
 dm_delay_seconds: 2
+
 runtime:
   provider_timeout_ms: 180000
   discord_ready_timeout_ms: 60000
   shutdown_timeout_ms: 30000
+
 accounts:
-  primary:
+  kindroid:
     provider: kindroid
     api_key_env: KINDROID_API_KEY
-  # A GPT agent can instead reference an OpenAI account:
   # openai:
   #   provider: openai
   #   api_key_env: OPENAI_API_KEY
-response:
-  queue:
-    initial_order: [host]
-  curves:
-    initial:
-      base_seconds: 10
-      max_discount_seconds: 5
-      shape: 1
-      fuzz_seconds: 1
-    settlement:
-      base_seconds: 12
-      max_discount_seconds: 5
-      shape: 1
-      fuzz_seconds: 1
-    reflection:
-      base_seconds: 14
-      max_discount_seconds: 5
-      shape: 1
-      fuzz_seconds: 1
+
 agents:
-  host:
-    role: host
-    # Omit channels or use [] to disable guild participation.
-    channels: ['800']
-    # Numeric Discord user IDs, not DM channel IDs. Empty means DMs disabled.
-    dm_users: []
+  agent:
+    account: kindroid
     agent:
       id: your_kindroid_agent_id
-    account: primary
     discord_bot_id: '900'
-    discord_bot_token_env: HOST_DISCORD_BOT_TOKEN
-    proactive:
-      enabled: true
-      period_seconds: [1800, 1800]
-      event_pushback_seconds: 30
+    discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
+    # Numeric Discord user IDs. Empty means this agent has no enabled DMs.
+    dm_users: ['800']
+
+delivery:
+  max_chars: 4000
+  retry_base_ms: 2000
+  retry_max_ms: 60000
+  max_reconcile_checks: 5

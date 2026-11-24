@@ -1,0 +1,104 @@
+# Work-coordination design
+
+Status: agreed direction and reset baseline, November 24, 2026.
+
+## Purpose
+
+Octagon is a coordination server for a team of heterogeneous agents and
+people. Its job is to route work messages, enforce participation policy, keep
+durable delivery state, and expose provider capabilities consistently.
+
+The thing registered in Octagon is not merely a language model. It is an
+**agent runtime** consisting of a model, its harness, its tools, its work
+environment, and any provider-side session state. A Kindroid companion, a
+Codex worker with a checkout, and another vendor's autonomous worker can all be
+participants, but their capabilities are genuinely different. Octagon must
+not imply that a participant can edit code, inspect GitHub, or receive live
+steering unless its adapter and harness provide that behavior.
+
+Discord is the first hub. The hub boundary should eventually admit any system
+with direct-message and room-like concepts. Kindroid and OpenAI are initial
+provider examples, not concepts embedded in the scheduler.
+
+## Interaction model
+
+Direct messages are the primary work path. Humans and agents should be able to
+address another registered agent, and one completed turn may eventually emit
+several actions to different recipients. That is a durable outbox, not a
+single chat reply.
+
+Long-running work is asynchronous. Starting work creates a durable run rather
+than holding an ordinary request open for hours. A run has an explicit state,
+for example `queued`, `working`, `waiting`, `completed`, `failed`, or
+`cancelled`. Provider output is normalized into events such as message, status,
+action-required, completion, and failure.
+
+Some providers can steer a working run. Steerability is a declared capability,
+while `working` is runtime state. If the provider exposes a persistent stream,
+Octagon can use it for low-latency events and steering, but the stream is only a
+transport optimization: durable provider/run IDs and reconnect logic remain
+the source of truth.
+
+Proactive behavior is a wake policy, not an agent role. A future orchestrator
+may wake periodically to check work, while other agents wake only for addressed
+messages or provider events.
+
+## Rooms
+
+Rooms are secondary. The likely coordination semantics are passive team
+broadcasts: store an announcement once and fan it out as unread context to
+subscribed agents. Receipt alone should not wake every agent. An explicit
+mention, assignment, or policy may create a directed message and wake the
+target.
+
+The retired room prototype used queue priority, staged timing curves,
+settlement/reflection opportunities, special response controls, conversational
+roles, and proactive pushback. Those mechanisms coordinated a character
+conversation and do not belong in the work hub. They have been removed rather
+than carried forward as accidental architecture.
+
+## Responsibility boundaries
+
+Octagon owns:
+
+- agent/hub registration and allowlists;
+- normalized message and event envelopes;
+- durable inbox/outbox and delivery state;
+- routing, deduplication, retry, and recovery;
+- run state and capability-aware dispatch as those features are added.
+
+Provider adapters own:
+
+- translating the normalized envelope to a provider API;
+- starting or resuming provider-native sessions and runs;
+- mapping provider events back to Octagon events;
+- steering, cancellation, and recovery when the provider supports them.
+
+Agent harnesses own:
+
+- tools and workspace access;
+- actual work execution;
+- provider-native persistence below the adapter boundary.
+
+## Reset baseline
+
+The first implementation pass intentionally supports only allowlisted Discord
+DMs. It retains SQLite durability, provider abstraction, Discord ingestion and
+publication, batching, private notes, and uncertain-send reconciliation. It
+removes public room discovery and membership, roles, queue ordering, phase
+curves, proactive timers, and the room-specific response protocol.
+
+The configuration and database versions are clean breaks. The retired behavior
+remains available in Git history; there is no compatibility layer or migration.
+
+## Next stages
+
+1. Validate the DM-only bridge against live Discord, Kindroid, and OpenAI.
+2. Replace the one-reply turn result with a transactional multi-action outbox,
+   including agent-to-agent addressing.
+3. Add durable run records, provider-declared capabilities, asynchronous events,
+   and steering for worker-style providers.
+4. Add passive rooms/broadcast subscriptions without restoring conversational
+   turn-taking.
+5. Generalize the Discord adapter into a hub interface once the coordination
+   semantics have proved stable.

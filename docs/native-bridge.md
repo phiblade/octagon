@@ -1,6 +1,6 @@
 # Inherited single-Kin bridge
 
-The instructions below describe the inherited single-Kin baseline, including its `none.` / `more.` controls. They apply to `npm run start:native`; the default `npm start` now runs Octagon with a different YAML configuration and `done.` / `next.` protocol.
+The instructions below describe the inherited single-Kin baseline, including its `none.` / `more.` controls. They apply only to `npm run start:native`; the default `npm start` runs Octagon's DM-only coordination bridge.
 
 Connect one Discord home room to a dedicated Kindroid through its native API. The bridge stores incoming messages in SQLite, delivers them in batches, and posts the Kin's replies back to the room. Messages do not need to mention the bot. DMs and other rooms are ignored.
 

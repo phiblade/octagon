@@ -1,9 +1,9 @@
 import { RoomHistory } from '../native/ingestion';
 import { IncomingMessage } from '../native/types';
 import { Log } from './runtime';
-import { RoomStore } from './store';
+import { ConversationStore } from './store';
 
-/** One shared room reader; durable sources are staged before releasing delivery. */
+/** Durable DM sources are staged before releasing delivery. */
 export class OctagonIngestion {
   private epoch = 0;
   private online = false;
@@ -11,7 +11,7 @@ export class OctagonIngestion {
   private running?: Promise<void>;
 
   constructor(
-    private store: RoomStore,
+    private store: ConversationStore,
     private history: RoomHistory,
     private wake: () => void = () => {},
     private log: Log = () => {},
@@ -38,11 +38,11 @@ export class OctagonIngestion {
   }
 
   edit(message: IncomingMessage): void {
-    if (this.store.room().boundary !== null) this.create(message);
+    if (this.store.state().boundary !== null) this.create(message);
   }
 
   delete(channelId: string, ids: string[]): void {
-    const boundary = this.store.room().boundary;
+    const boundary = this.store.state().boundary;
     if (channelId !== this.store.channelId || boundary === null) return;
     const eligible = [...new Set(ids)].filter(
       (id) => /^[1-9]\d{0,19}$/.test(id) && BigInt(id) >= BigInt(boundary),
@@ -78,7 +78,7 @@ export class OctagonIngestion {
           this.running = undefined;
         });
     return this.running.then(() => {
-      if (this.online && this.store.room().recovering) return this.ready();
+      if (this.online && this.store.state().recovering) return this.ready();
     });
   }
 
@@ -91,14 +91,14 @@ export class OctagonIngestion {
     while (this.online) {
       this.requested = false;
       const epoch = this.epoch,
-        room = this.store.room();
+        state = this.store.state();
       // Fresh installations start at the first new gateway event, not old history.
-      if (room.boundary === null) {
+      if (state.boundary === null) {
         this.store.completeRecovery(null);
         this.wake();
         return;
       }
-      const lower = room.cursor ?? room.boundary;
+      const lower = state.cursor ?? state.boundary;
       let upper = lower,
         before: string | undefined;
       while (this.online && epoch === this.epoch) {
@@ -110,7 +110,7 @@ export class OctagonIngestion {
             Boolean(message.isDM) !== Boolean(this.store.conversation) ||
             !/^[1-9]\d{0,19}$/.test(message.id)
           )
-            throw new Error('Invalid Discord room history page');
+            throw new Error('Invalid Discord DM history page');
           if (before && BigInt(message.id) >= BigInt(before))
             throw new Error('Discord history pagination did not advance');
         }

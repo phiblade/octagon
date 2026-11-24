@@ -10,7 +10,7 @@ import {
   Chunk,
 } from '../native/types';
 import { systemClock } from '../native/delivery';
-import { Exchange, RoomStore } from './store';
+import { Exchange, ConversationStore } from './store';
 
 export interface Transports {
   canGenerate?: () => boolean;
@@ -20,7 +20,7 @@ export interface Transports {
   agent: AgentTransport;
   provider?: string;
   discord: DiscordTransport;
-  /** Reconnect/permission checks wake the room when this agent can operate again. */
+  /** Reconnect/permission checks wake this conversation when the agent can operate again. */
   available?: () => boolean;
 }
 
@@ -29,14 +29,14 @@ export type Log = (
   detail: Record<string, string | number>,
 ) => void;
 
-/** Independent async loops in one Node process. The queue never locks another agent. */
-export class OctagonRoom {
+/** Independent durable DM delivery loops in one Node process. */
+export class ConversationRuntime {
   private workers: Worker[];
   private release: () => void;
   private stopped = false;
 
   constructor(
-    readonly store: RoomStore,
+    readonly store: ConversationStore,
     transports: Record<string, Transports>,
     private readonly clock: Clock = systemClock,
     log: Log = () => {},
@@ -70,8 +70,8 @@ export class OctagonRoom {
     if (!this.stopped) for (const worker of this.workers) worker.wake();
   }
 
-  ingest(event: IncomingMessage): ReturnType<RoomStore['observe']> {
-    if (this.stopped) throw new Error('Room is stopped');
+  ingest(event: IncomingMessage): ReturnType<ConversationStore['observe']> {
+    if (this.stopped) throw new Error('Conversation is stopped');
     const result = this.store.observe(event);
     if (result !== 'ignored') this.wake();
     return result;
@@ -114,11 +114,11 @@ class Worker {
   private fatal?: unknown;
 
   constructor(
-    private store: RoomStore,
+    private store: ConversationStore,
     private id: string,
     private api: Transports,
     private clock: Clock,
-    private wakeRoom: () => void,
+    private wakeConversation: () => void,
     private log: Log,
   ) {}
 
@@ -191,7 +191,7 @@ class Worker {
         if (!(await this.deliverChunk(chunk))) return;
         continue;
       }
-      if (this.store.room().recovering) return;
+      if (this.store.state().recovering) return;
       const due = this.store.nextDue(this.id);
       if (due === null) {
         this.store.prune();
@@ -271,7 +271,7 @@ class Worker {
     );
     this.log(state, { agent: this.id, kind, id: op.id, retry_at: at });
     this.wait(state === 'blocked' ? null : at);
-    this.wakeRoom();
+    this.wakeConversation();
   }
 
   private async deliverAgent(
@@ -286,7 +286,6 @@ class Worker {
       batch: op.id,
       messages: op.members.length,
       characters: op.payload.length,
-      opportunities: this.store.conversation ? 0 : 2 - op.stage,
       ...this.store.counts(this.id),
     });
     let reply: AgentReply;
@@ -309,22 +308,15 @@ class Worker {
       this.failure('batches', op, error, uncertain);
       return false;
     }
-    this.wakeRoom();
+    this.wakeConversation();
     const confirmed = this.store.exchange(op.id);
     this.log('agent_confirmed', {
       agent: this.id,
       provider: this.api.provider ?? 'test',
       batch: op.id,
       reply_characters: reply.text.length,
-      control:
-        confirmed.response_action ??
-        (reply.text.trim() === 'next.' || reply.text.trim() === 'done.'
-          ? reply.text.trim()
-          : this.store.conversation
-            ? 'private'
-            : 'public'),
+      action: confirmed.response_action ?? 'unknown',
     });
-    // Private queue rotations affect future arming, not timers already running.
     return true;
   }
 
@@ -356,7 +348,7 @@ class Worker {
       message: messageId,
       characters: chunk.content.length,
     });
-    this.wakeRoom();
+    this.wakeConversation();
     return true;
   }
 }

@@ -1,12 +1,32 @@
 # Octagon
 
-Octagon connects several agents to allowlisted Discord rooms and private DMs in a single Node process. Kindroid and OpenAI Responses API providers can share one roster. Octagon keeps shared Discord history in SQLite, tracks delivery separately for each agent, and gives each character an independent response cycle. Public speech or `done.` yields queue priority; `next.` retains it. In rooms, narrators only offer proactive events and do not occupy a queue slot; they can also answer private DMs.
+Octagon is a durable coordination bridge between people and remote agents. The
+participant that appears in chat is an **agent runtime**: a model together with
+its harness, tools, workspace, and provider-side state. Octagon transports work
+messages and records their delivery; it does not pretend that a bare model API
+has tools it does not actually have.
 
-The real Discord, Kindroid, and OpenAI adapters are wired for **local testing**. Automated tests use mocked networks; this version has not been tested against live services or deployed.
+This branch is the first reset away from the original multi-character room
+prototype. The runnable surface is deliberately small:
+
+- Discord DMs are the only supported hub conversation.
+- Each configured agent has its own Discord bot and DM allowlist.
+- Kindroid and OpenAI Responses API adapters share one provider boundary.
+- Inbound messages, prepared provider requests, private notes, outbound chunks,
+  retries, and recovery state are durable in SQLite.
+- Provider replies use `action: reply`, `action: note`, or `action: ignore`.
+
+Room participation, priority queues, response phases, `next.`/`done.` controls,
+roles, narrators, and proactive conversation timers have been removed. Rooms
+may return later as passive team broadcasts, built on the new coordination
+model rather than the old turn-taking algorithm.
+
+The broader design and staged direction are in
+[Work-coordination design](docs/work-coordination.md).
 
 ## Local setup
 
-Use Node **22.13 or newer**:
+Use Node 22.13 or newer:
 
 ```sh
 npm ci
@@ -14,62 +34,71 @@ test -f octagon.yaml || cp octagon.example.yaml octagon.yaml
 test -f .env || cp .env.example .env
 ```
 
-Edit `octagon.yaml` with each agent's allowed numeric Discord channel and DM-user IDs, provider target, Discord bot user ID, and credential environment-variable names. Replace the sample IDs `800`/`900`. Put the actual credentials in `.env`; an existing single-agent `.env` needs the variable names referenced by the YAML, such as `HOST_DISCORD_BOT_TOKEN`.
+Edit `octagon.yaml`. Each agent names a provider account, provider-native
+target, Discord bot user ID, bot-token environment variable, and the numeric
+Discord user IDs it may DM. Put the actual secrets in `.env`.
 
-Each agent needs its own Discord bot token. Agents using the same provider credential share one account alias and API key. A Kindroid target uses its agent ID; an OpenAI target uses a model name such as `gpt-5.1`, optional instructions, and optionally an existing `conv_...` conversation ID for provider-side continuity. OpenAI API models are supported; custom GPTs created in the ChatGPT product are not API-addressable. Enable **Message Content Intent** and grant each bot **View Channel**, **Read Message History**, and **Send Messages** (or **Send Messages in Threads**). Set each agent's `channels` and `dm_users` whitelists to enable rooms and private conversations; unlisted conversations are ignored.
+Each configured agent currently needs its own Discord bot. A Kindroid target is
+a Kindroid ID. An OpenAI target is a model name plus optional instructions and
+an existing `conv_...` conversation ID for provider-side continuity. Custom
+GPTs created in the ChatGPT product are not API model targets.
 
 ```sh
 npm run check:octagon
 npm start
 ```
 
-The check command validates YAML and credential references without opening SQLite or making network calls; it does not verify credentials with providers. `npm start` logs in all bots, validates identities/permissions, completes room catch-up, and enables delivery. Before starting, give each participating agent the [Octagon instructions](docs/octagon-agent-instructions.md) and stop any other bridge using those same agents or bots. Start the local trial with one agent and proactive generation disabled, then add a second after checking the basic flow.
+The check command validates YAML and credential references without opening the
+database or connecting to a service. `npm start` logs in the bots, opens every
+allowlisted DM, catches up durable history, and starts delivery.
 
-`OCTAGON_CONFIG` selects another YAML file; `OCTAGON_ENV_FILE` selects another dotenv file. Database paths are relative to the YAML file. Defaults are `octagon.yaml`, `.env`, and `data/octagon.sqlite`. Local configuration, credentials, databases, and journals are ignored by Git.
+`OCTAGON_CONFIG` selects another YAML file and `OCTAGON_ENV_FILE` another dotenv
+file. Database paths are relative to the YAML file. Defaults are
+`octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
-Use **Ctrl-C** to stop. Provider requests are aborted and unfinished work remains durable. Kindroid can reconcile uncertain generations from native history. OpenAI requests whose acknowledgement is lost fail closed because the Responses API cannot discover a response without its returned ID; operator review is required instead of risking a duplicate turn. See the [local testing and recovery guide](docs/octagon-local-testing.md) before experimenting with interrupted requests or moving a live conversation.
+Configuration version 2 and database schema 5 are intentional clean breaks.
+There is no migration from the room prototype; start with a new database.
 
-## Behavior
+## Message contract
 
-- The first new room message establishes a fresh database's history boundary. Restart fetches available messages since its saved catch-up cursor before new native requests.
-- Each agent has an independent delivery boundary. A new roster alias starts after stored room history; existing agents retain pending progress. Finish catch-up before adding an agent if it should join at the current room end after an outage.
-- The first configured agent's bot reads the shared room. Every agent posts through its own bot. A reader disconnect pauses new generations until catch-up; other bot disconnects pause only their own agent.
-- Response phases use three configurable fuzzy logarithmic curves. New messages reset participating agents' initial countdowns. `next.` catches up or waits for a remaining opportunity; `done.` and public speech end that cycle. New activity can begin another.
-- Proactive timers accept fixed or random ranges in seconds and are pushed back by public activity. Only the host is enabled in the example. Narrators never join reactive room conversation, but can answer allowlisted DMs.
-- Text and readable embed text are supported. Images, attachments, and reactions are deferred. Edits affect unattempted context; live deletions omit unattempted messages. Offline deletions are not reconciled.
+An inbound DM is sent to the provider as compact YAML:
 
-A delivery retains the compact format with a two-number footer:
-
-```text
-9c78273d-48e1-4e84-b7fd-4f0a92b51366
-800 #the-bar
-234567890123456789 Bob
-
-10/22 19:41 **Bob**
-Anyone know why the lantern outside went out?
-
-0 | 2
+```yaml
+source:
+  type: dm
+  id: '123456789012345678'
+  name: Ada
+messages:
+  - at: 2026-11-24 01:23Z
+    from: Ada
+    text: |-
+      Please inspect issue 42.
 ```
 
-Room formatting and controls remain unchanged: the footer is `remaining-messages | remaining-opportunities`, and exact lowercase `done.` and `next.` stay private. DMs instead use compact YAML with a `source` mapping and shared `messages` list. A DM response is YAML with `action: reply`, `action: note`, or `action: ignore`; private notes are persisted without creating Discord output. Dates/times are UTC. Long replies split into ordered Discord chunks; role/everyone notifications are disabled. See [Rooms and private DMs](docs/octagon-conversations.md) for complete examples.
+The provider returns exactly one action:
 
-## Development and review
+```yaml
+action: reply
+text: I am looking at it now.
+```
+
+`action: note` durably stores private agent text without posting to Discord.
+`action: ignore` acknowledges the input without output. Kindroid temporarily
+accepts a raw reply as a provider-specific compatibility behavior; OpenAI must
+use the structured contract.
+
+## Development
 
 ```sh
+npm run build
 npm run test:octagon
-npm run simulate:octagon
-npm test
 npm run lint
 npm run format:check
 ```
 
-Tests and simulation need no credentials. `npm run format` applies ESLint fixes before Prettier; the Husky/lint-staged commit hook uses the same order for staged code. Spacing rules keep consecutive class fields together and require blank lines around methods and between interface, type, class, function, and export declarations. `npm run format:check` checks both ESLint and Prettier. Reviewable work remains on the feature branch until an explicit merge/deployment decision.
+Automated checks use mocked networks. Live Discord/provider operation should be
+treated as experimental until a fresh DM-only trial has been completed.
 
-- [Rooms and private DMs](docs/octagon-conversations.md)
-- [Configuration](docs/octagon-configuration.md)
-- [Design](docs/octagon-design.md)
-- [Implementation checkpoints](docs/octagon-implementation-plan.md)
-- [Character instructions](docs/octagon-agent-instructions.md)
-- [API findings](docs/api-findings.md)
-
-The inherited single-agent connector remains available as `npm run start:native`, using `.env.native.example` and the [original protocol/setup](docs/native-bridge.md). Octagon does not automatically migrate that database or change existing agent personalities.
+The inherited single-agent connector remains available as `npm run
+start:native`; Octagon reuses some of its delivery primitives but does not
+migrate its database.

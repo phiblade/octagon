@@ -1,7 +1,7 @@
 {
   "name": "octagon",
   "version": "1.0.1",
-  "description": "Multi-agent Discord bridge with durable delivery and independent response cycles",
+  "description": "Durable work-message coordination between Discord and remote agents",
   "main": "dist/octagon/main.js",
   "scripts": {
     "start": "npm run build && node dist/octagon/main.js",
@@ -19,7 +19,6 @@
     "prepare": "node scripts/install-hooks.cjs",
     "start:legacy": "npm run build && node dist/legacy-index.js",
     "test:octagon": "npm run build && node --test test/octagon-*.test.cjs",
-    "simulate:octagon": "npm run build && node dist/octagon/simulate.js",
     "start:octagon": "npm start",
     "start:native": "npm run build && node dist/index.js",
     "check:octagon": "npm run build && node dist/octagon/main.js --check"
@@ -27,7 +26,9 @@
   "keywords": [
     "discord",
     "kindroid",
-    "sqlite"
+    "sqlite",
+    "agents",
+    "coordination"
   ],
   "author": "",
   "license": "MIT",
