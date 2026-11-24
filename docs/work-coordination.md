@@ -44,6 +44,27 @@ Proactive behavior is a wake policy, not an agent role. A future orchestrator
 may wake periodically to check work, while other agents wake only for addressed
 messages or provider events.
 
+## Working roles
+
+Agents select a bundled working role: `generalist`, `coordinator`, `engineer`,
+or `researcher`. These are substantial provider instruction templates for how
+an agent should approach and report work. They describe behavior, evidence,
+handoffs, and capability honesty; they never imply that a model has a harness,
+workspace, tool, credential, or network path that its provider does not supply.
+
+Octagon seeds the templates in SQLite and stores each agent assignment as a
+foreign key to a template. Configuration chooses the assignment. There is no
+per-agent instruction snapshot or template hash: when an Octagon upgrade
+changes a bundled template, the stored text is updated in place and future
+turns use it. Reviewing the effect of template changes is the operator's
+responsibility. Provider-specific response instructions remain composed after
+the role template.
+
+Kindroid is the exception at the delivery boundary. Its API has no system
+instruction field, so Octagon persists the assignment but does not inject the
+template; the operator maintains matching behavior in Kindroid's native
+context configuration.
+
 ## Rooms
 
 Rooms are secondary. The likely coordination semantics are passive team

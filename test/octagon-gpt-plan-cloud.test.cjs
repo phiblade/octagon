@@ -17,6 +17,7 @@ function cloudConfig() {
     codex_command: '/usr/local/bin/codex',
   };
   c.agents.host.account = 'plan';
+  c.agents.host.role = 'engineer';
   c.agents.host.agent = {
     type: 'gpt-plan-cloud',
     id: 'ccarenv_worker',
@@ -24,7 +25,6 @@ function cloudConfig() {
     branch: 'main',
     attempts: 1,
     poll_seconds: 1,
-    instructions: 'Work in Codex Cloud.',
   };
   return c;
 }
@@ -72,7 +72,7 @@ test('gpt-plan-cloud persists the accepted task and reports completion', async (
   const response = await transport.send('ccarenv_worker', batch);
   assert.equal(response.nativeId, 'task_cloud_1');
   assert.equal(f.store.exchange(batch.id).native_id, 'task_cloud_1');
-  assert.match(calls[1].input.prompt, /Work in Codex Cloud/);
+  assert.match(calls[1].input.prompt, /^You are an engineer/);
   assert.match(calls[1].input.prompt, /Please fix the issue/);
   assert.deepEqual(parse(response.text), {
     action: 'reply',

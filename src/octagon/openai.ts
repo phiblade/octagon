@@ -93,7 +93,7 @@ export class OctagonOpenAI implements AgentTransport {
       : timeout;
     const target = this.store.config.agents[this.id].agent;
     const instructions = [
-      target.instructions,
+      this.store.roleInstructions(this.id),
       this.store.conversation
         ? dmResponseInstructionsFor(this.store.agentMessageTargets(this.id))
         : undefined,

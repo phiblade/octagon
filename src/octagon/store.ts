@@ -11,6 +11,7 @@ import {
   StoredMessage,
 } from '../native/types';
 import { OctagonConfig } from './config';
+import { roleIds, roleTemplates, RoleId } from './roles';
 import {
   assembleDMBatch,
   DMAction,
@@ -107,6 +108,12 @@ export interface ConversationState {
   label?: string;
 }
 
+export interface AgentRole {
+  agent: string;
+  role: RoleId;
+  instructions: string;
+}
+
 type Table =
   | 'meta'
   | 'agents'
@@ -195,6 +202,7 @@ export class ConversationStore {
     try {
       if (!options.shared)
         this.db.exec('PRAGMA busy_timeout=100; PRAGMA locking_mode=EXCLUSIVE;');
+      this.db.exec('PRAGMA foreign_keys=ON;');
       const application = (
         this.db.prepare('PRAGMA application_id').get() as {
           application_id: number;
@@ -240,11 +248,20 @@ export class ConversationStore {
           CREATE TABLE IF NOT EXISTS provider_sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS role_templates (
+            id TEXT PRIMARY KEY,
+            instructions TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS agent_roles (
+            agent TEXT PRIMARY KEY,
+            role_id TEXT NOT NULL REFERENCES role_templates(id) ON DELETE RESTRICT
+          );
           CREATE INDEX IF NOT EXISTS request_window ON requests(account,at);
           CREATE INDEX IF NOT EXISTS receipt_agent ON receipts(substr(id,1,instr(id,'|')-1),json_extract(data,'$.agent'));
           CREATE UNIQUE INDEX IF NOT EXISTS active_exchange ON batches(substr(id,1,instr(id,'|')-1),json_extract(data,'$.bridge_id'))
             WHERE json_extract(data,'$.complete')=0;
         `);
+        this.syncRolesInTransaction(config);
         const existing = this.get<ConversationState>('meta', 'state');
         const previous: {
           conversation: DirectConversation | null;
@@ -364,6 +381,43 @@ export class ConversationStore {
       if (!committed) this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  private syncRolesInTransaction(config: OctagonConfig): void {
+    const template = this.db.prepare(
+      `INSERT INTO role_templates(id,instructions) VALUES(?,?)
+       ON CONFLICT(id) DO UPDATE SET instructions=excluded.instructions`,
+    );
+    for (const id of roleIds) template.run(id, roleTemplates[id]);
+    const assignment = this.db.prepare(
+      `INSERT INTO agent_roles(agent,role_id) VALUES(?,?)
+       ON CONFLICT(agent) DO UPDATE SET role_id=excluded.role_id`,
+    );
+    for (const [agent, settings] of Object.entries(config.agents))
+      assignment.run(agent, settings.role);
+  }
+
+  /** Seed bundled templates and make configuration the current assignment. */
+  syncRoles(config: OctagonConfig = this.config): void {
+    this.tx(() => this.syncRolesInTransaction(config));
+  }
+
+  role(agent: string): AgentRole {
+    const row = this.db
+      .prepare(
+        `SELECT agent_roles.agent AS agent, role_templates.id AS role,
+                role_templates.instructions AS instructions
+         FROM agent_roles
+         JOIN role_templates ON role_templates.id=agent_roles.role_id
+         WHERE agent_roles.agent=?`,
+      )
+      .get(agent) as AgentRole | undefined;
+    if (!row) throw new Error(`Missing role assignment for agent ${agent}`);
+    return row;
+  }
+
+  roleInstructions(agent: string): string {
+    return this.role(agent).instructions;
   }
 
   state(): ConversationState {

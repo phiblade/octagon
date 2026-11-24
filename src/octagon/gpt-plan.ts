@@ -388,6 +388,7 @@ export class GptPlanLocalPool {
   async initialize(): Promise<void> {
     let initializing: string | undefined;
     try {
+      this.store.syncRoles(this.config);
       for (const [id, agent] of Object.entries(this.config.agents)) {
         if (agent.agent.type !== 'gpt-plan-local') continue;
         initializing = id;
@@ -419,7 +420,7 @@ export class GptPlanLocalPool {
         });
         this.clients.set(id, client);
         const instructions = [
-          agent.agent.instructions,
+          this.store.roleInstructions(id),
           dmResponseInstructionsFor(permittedAgentTargets(this.config, id)),
         ]
           .filter((value): value is string => value !== undefined)
