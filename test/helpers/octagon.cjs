@@ -2,6 +2,11 @@ const { readFileSync, mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { parseConfig } = require('../../dist/octagon/config');
+const {
+  agentParticipant,
+  directConversation,
+  humanParticipant,
+} = require('../../dist/octagon/hub');
 const { ConversationStore } = require('../../dist/octagon/store');
 const {
   FakeClock,
@@ -31,13 +36,19 @@ function fixture(t, c = config(), fault) {
   const dir = mkdtempSync(join(tmpdir(), 'octagon-test-'));
   const path = join(dir, 'conversation.sqlite');
   const clock = new FakeClock();
+  const conversation = directConversation(
+    { protocol: 'test', account: 'host' },
+    agentParticipant('host'),
+    humanParticipant('test', '200', 'Human'),
+    '200',
+  );
   let store = new ConversationStore(
     path,
     c,
     () => clock.now(),
     fault,
-    { kind: 'dm', userId: '200' },
-    { channelId: '800', scope: 'dm:test' },
+    conversation,
+    { scope: conversation.id },
   );
   t.after(() => {
     store.close();
@@ -57,22 +68,23 @@ function fixture(t, c = config(), fault) {
         c,
         () => clock.now(),
         fault,
-        { kind: 'dm', userId: '200' },
-        { channelId: '800', scope: 'dm:test' },
+        conversation,
+        { scope: conversation.id },
       );
       return store;
     },
   };
 }
 
-const message = (id = '100', content = 'Hello', extra = {}) => ({
-  id,
-  channelId: '800',
-  authorId: '200',
-  speaker: 'Human',
-  content,
+const message = (sequence = '100', text = 'Hello', extra = {}) => ({
+  id: `test:message:${sequence}`,
+  sequence,
+  conversation_id: 'test:direct:host:200',
+  author: humanParticipant('test', '200', 'Human'),
+  text,
   timestamp: 0,
-  isDM: true,
+  revision: 0,
+  source: { protocol: 'test', id: sequence },
   ...extra,
 });
 
@@ -87,8 +99,25 @@ function transports(c, clock) {
     Object.keys(c.agents).map((id) => {
       const agent = new FakeAgent();
       const discord = new FakeDiscord(clock);
+      const publication = {
+        calls: discord.calls,
+        posts: discord.posts,
+        async publish(conversationId, outgoing) {
+          const result = await discord.post(conversationId, outgoing);
+          return { remoteId: result.messageId };
+        },
+        async reconcile(conversationId, outgoing) {
+          const result = await discord.reconcile(conversationId, outgoing);
+          return result.status === 'found'
+            ? {
+                status: 'found',
+                result: { remoteId: result.result.messageId },
+              }
+            : result;
+        },
+      };
       agent.onSend = async () => ({ text: 'action: ignore\n' });
-      return [id, { agent, discord }];
+      return [id, { agent, publication }];
     }),
   );
 }

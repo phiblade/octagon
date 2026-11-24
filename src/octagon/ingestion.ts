@@ -1,10 +1,13 @@
-import { RoomHistory } from '../native/ingestion';
-import { IncomingMessage } from '../native/types';
+import { HubMessage, HubMessageReference } from './hub';
 import { Log } from './runtime';
 import { ConversationStore } from './store';
 
+export interface HubHistory {
+  fetch(before?: string): Promise<HubMessage[]>;
+}
+
 /** Durable DM sources are staged before releasing delivery. */
-export class OctagonIngestion {
+export class ConversationIngestion {
   private epoch = 0;
   private online = false;
   private requested = false;
@@ -12,7 +15,7 @@ export class OctagonIngestion {
 
   constructor(
     private store: ConversationStore,
-    private history: RoomHistory,
+    private history: HubHistory,
     private wake: () => void = () => {},
     private log: Log = () => {},
   ) {
@@ -30,24 +33,31 @@ export class OctagonIngestion {
     });
   }
 
-  create(message: IncomingMessage): void {
+  create(message: HubMessage): void {
     const result = this.store.observe(message);
     if (result === 'ignored' || result === 'duplicate') return;
     this.report(result === 'edited' ? 'edited' : 'ingested');
     this.wake();
   }
 
-  edit(message: IncomingMessage): void {
+  edit(message: HubMessage): void {
     if (this.store.state().boundary !== null) this.create(message);
   }
 
-  delete(channelId: string, ids: string[]): void {
+  delete(references: HubMessageReference[]): void {
     const boundary = this.store.state().boundary;
-    if (channelId !== this.store.channelId || boundary === null) return;
-    const eligible = [...new Set(ids)].filter(
-      (id) => /^[1-9]\d{0,19}$/.test(id) && BigInt(id) >= BigInt(boundary),
+    if (boundary === null) return;
+    const eligible = [
+      ...new Map(
+        references.map((reference) => [reference.id, reference]),
+      ).values(),
+    ].filter(
+      (reference) =>
+        reference.conversation_id === this.store.conversation?.id &&
+        /^\d+$/.test(reference.sequence) &&
+        BigInt(reference.sequence) >= BigInt(boundary),
     );
-    for (const id of eligible) this.store.deleteMessage(id);
+    for (const reference of eligible) this.store.deleteMessage(reference);
     if (eligible.length) {
       this.report('deleted', { messages: eligible.length });
       this.wake();
@@ -106,36 +116,36 @@ export class OctagonIngestion {
         if (!this.online || epoch !== this.epoch) break;
         for (const message of page) {
           if (
-            message.channelId !== this.store.channelId ||
-            Boolean(message.isDM) !== Boolean(this.store.conversation) ||
-            !/^[1-9]\d{0,19}$/.test(message.id)
+            message.conversation_id !== this.store.conversation?.id ||
+            !/^\d+$/.test(message.sequence)
           )
-            throw new Error('Invalid Discord DM history page');
-          if (before && BigInt(message.id) >= BigInt(before))
-            throw new Error('Discord history pagination did not advance');
+            throw new Error('Invalid hub history page');
+          if (before && BigInt(message.sequence) >= BigInt(before))
+            throw new Error('Hub history pagination did not advance');
         }
         page.sort((a, b) =>
-          BigInt(a.id) < BigInt(b.id)
+          BigInt(a.sequence) < BigInt(b.sequence)
             ? -1
-            : BigInt(a.id) > BigInt(b.id)
+            : BigInt(a.sequence) > BigInt(b.sequence)
               ? 1
               : 0,
         );
         if (
           !before &&
           page.length &&
-          BigInt(page[page.length - 1].id) > BigInt(upper)
+          BigInt(page[page.length - 1].sequence) > BigInt(upper)
         )
-          upper = page[page.length - 1].id;
+          upper = page[page.length - 1].sequence;
         for (const message of page)
-          if (BigInt(message.id) >= BigInt(lower)) this.store.observe(message);
+          if (BigInt(message.sequence) >= BigInt(lower))
+            this.store.observe(message);
         this.report('backfill', { fetched: page.length });
-        if (!page.length || BigInt(page[0].id) <= BigInt(lower)) {
+        if (!page.length || BigInt(page[0].sequence) <= BigInt(lower)) {
           this.store.completeRecovery(upper);
           this.wake();
           return;
         }
-        before = page[0].id;
+        before = page[0].sequence;
       }
     }
   }

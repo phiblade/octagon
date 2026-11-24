@@ -6,22 +6,25 @@ import { splitReply } from '../native/batching';
 import {
   Batch,
   BatchMember,
-  Chunk,
-  IncomingMessage,
-  NativeReply,
+  AgentReply,
   PermanentFailure,
   StoredMessage,
 } from '../native/types';
 import { OctagonConfig } from './config';
 import { assembleDMBatch, DMResponse, parseDMResponse } from './dm-protocol';
+import {
+  DirectConversation,
+  HubMessage,
+  HubMessageReference,
+  Publication,
+} from './hub';
 
-interface Message extends IncomingMessage {
-  version: number;
-  versions: Record<string, { content: string; speaker: string }>;
+interface Message extends HubMessage {
+  versions: Record<string, { text: string; display_name: string }>;
   deleted: boolean;
   activated: boolean;
-  observedAt: number;
-  knownTo: string | null;
+  observed_at: number;
+  known_to: string | null;
   authorActivation?: {
     revision: number;
     previous: Pick<Schedule, 'revision' | 'due'>;
@@ -37,12 +40,14 @@ interface Receipt {
   delivered: boolean;
 }
 
+type Tombstone = HubMessageReference;
+
 export interface AgentState {
   id: string;
   /** Inclusive first message; fixed once the agent observes eligible new context. */
-  start_message_id: string | null;
+  start_sequence: string | null;
   /** Exclusive stored-history cutoff captured when joining the conversation. */
-  start_after_message_id: string | null;
+  start_after_sequence: string | null;
 }
 
 export interface Schedule {
@@ -81,7 +86,7 @@ type Table =
   | 'receipts'
   | 'schedules'
   | 'batches'
-  | 'chunks'
+  | 'publications'
   | 'notes'
   | 'tombstones';
 
@@ -97,7 +102,6 @@ interface SharedDatabase {
 }
 
 export interface ConversationStoreOptions {
-  channelId?: string;
   scope?: string;
   shared?: ConversationStore;
 }
@@ -110,22 +114,16 @@ export class ConversationStore {
   private scope: string;
   private claimed = false;
   private closed = false;
-  readonly channelId: string;
 
   constructor(
     path: string,
     readonly config: OctagonConfig,
     private readonly now: () => number,
     private readonly fault?: Fault,
-    readonly conversation?: { kind: 'dm'; userId: string },
+    readonly conversation?: DirectConversation,
     options: ConversationStoreOptions = {},
   ) {
-    this.channelId = options.channelId ?? (conversation ? '800' : 'ledger');
-    this.scope =
-      options.scope ??
-      (conversation
-        ? `dm:${Object.keys(config.agents)[0]}:${conversation.userId}:${this.channelId}`
-        : 'ledger');
+    this.scope = options.scope ?? conversation?.id ?? 'ledger';
     if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
     if (options.shared) {
       if (options.shared.closed)
@@ -176,7 +174,7 @@ export class ConversationStore {
       const version = (
         this.db.prepare('PRAGMA user_version').get() as { user_version: number }
       ).user_version;
-      if (application && version !== 5)
+      if (application && version !== 6)
         throw new Error(
           'Legacy Octagon databases are not compatible with the work-coordination schema',
         );
@@ -190,10 +188,9 @@ export class ConversationStore {
             provider === 'kindroid'
               ? agent.agent.id
               : `${provider}:${agent.agent.id}:${agent.agent.conversation_id ?? ''}`;
-          return [id, target, agent.discord_bot_id, agent.account];
+          return [id, target, agent.account];
         });
       const identity = JSON.stringify({
-        channel: this.channelId,
         conversation: conversation ?? null,
         agents: roster,
       });
@@ -205,7 +202,7 @@ export class ConversationStore {
           CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-          CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS publications (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS tombstones (id TEXT PRIMARY KEY, data TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS requests (account TEXT NOT NULL, at INTEGER NOT NULL, history INTEGER NOT NULL);
@@ -216,15 +213,13 @@ export class ConversationStore {
         `);
         const existing = this.get<ConversationState>('meta', 'state');
         const previous: {
-          channel: string;
-          conversation: { kind: 'dm'; userId: string } | null;
+          conversation: DirectConversation | null;
           agents: string[][];
         } | null = existing ? JSON.parse(existing.identity) : null;
         if (
           previous &&
-          (previous.channel !== this.channelId ||
-            JSON.stringify(previous.conversation) !==
-              JSON.stringify(conversation ?? null) ||
+          (JSON.stringify(previous.conversation) !==
+            JSON.stringify(conversation ?? null) ||
             previous.agents.some(
               (old) =>
                 !roster.some(
@@ -240,7 +235,7 @@ export class ConversationStore {
         const known = new Set(previous?.agents.map(([id]) => id));
         const joiningAfter =
           existing && Object.keys(config.agents).some((id) => !known.has(id))
-            ? this.latestMessageId()
+            ? this.latestSequence()
             : null;
         if (!existing)
           this.put('meta', 'state', {
@@ -261,8 +256,8 @@ export class ConversationStore {
           }
           this.put('agents', id, {
             id,
-            start_message_id: null,
-            start_after_message_id: joiningAfter,
+            start_sequence: null,
+            start_after_sequence: joiningAfter,
           } satisfies AgentState);
           this.put('schedules', id, {
             id,
@@ -270,14 +265,14 @@ export class ConversationStore {
             due: null,
           } satisfies Schedule);
         }
-        for (const table of ['batches', 'chunks'] as const)
-          for (const operation of this.all<Exchange | Chunk>(table))
+        for (const table of ['batches', 'publications'] as const)
+          for (const operation of this.all<Exchange | Publication>(table))
             if (operation.state === 'in_flight') {
               operation.state = 'uncertain';
               this.put(table, operation.id, operation);
             }
         this.db.exec(
-          'PRAGMA application_id=1329812551; PRAGMA user_version=5;',
+          'PRAGMA application_id=1329812551; PRAGMA user_version=6;',
         );
       });
     } catch (error) {
@@ -303,15 +298,6 @@ export class ConversationStore {
       .prepare(`SELECT data FROM ${table} WHERE substr(id,1,?)=?`)
       .all(prefix.length, prefix)
       .map((row) => JSON.parse(row.data as string) as T);
-  }
-
-  private ids(table: Table): string[] {
-    const prefix = this.storageId('');
-    return (
-      this.db
-        .prepare(`SELECT id FROM ${table} WHERE substr(id,1,?)=?`)
-        .all(prefix.length, prefix) as { id: string }[]
-    ).map(({ id }) => id.slice(prefix.length));
   }
 
   private storageId(id: string): string {
@@ -373,13 +359,21 @@ export class ConversationStore {
     return value;
   }
 
-  private latestMessageId(): string | null {
+  private latestSequence(): string | null {
     const state = this.state();
     let latest: string | null = null;
-    const ids = [...this.ids('messages'), ...this.ids('tombstones')];
-    for (const id of [state.boundary, state.cursor, ...ids])
-      if (id !== null && (latest === null || BigInt(id) > BigInt(latest)))
-        latest = id;
+    const sequences = [
+      ...this.all<Message>('messages').map((message) => message.sequence),
+      ...this.all<Tombstone>('tombstones').map(
+        (tombstone) => tombstone.sequence,
+      ),
+    ];
+    for (const sequence of [state.boundary, state.cursor, ...sequences])
+      if (
+        sequence !== null &&
+        (latest === null || BigInt(sequence) > BigInt(latest))
+      )
+        latest = sequence;
     return latest;
   }
 
@@ -422,56 +416,62 @@ export class ConversationStore {
     return `${agent}:${message}`;
   }
 
-  private eligible(event: IncomingMessage): boolean {
-    if (!this.conversation || !event.isDM || event.channelId !== this.channelId)
+  private eligible(event: HubMessage): boolean {
+    if (!this.conversation || event.conversation_id !== this.conversation.id)
       return false;
+    const participant = this.conversation.participants.find(
+      (candidate) => candidate.id === event.author.id,
+    );
+    if (!participant) return false;
     if (
-      event.authorId !== this.conversation.userId &&
-      !Object.values(this.config.agents).some(
-        (agent) => agent.discord_bot_id === event.authorId,
-      )
-    )
-      return false;
-    if (
-      ![event.id, event.authorId].every((id) => /^[1-9]\d{0,19}$/.test(id)) ||
+      !event.id ||
+      !/^\d+$/.test(event.sequence) ||
+      event.source.protocol !== this.conversation.hub.protocol ||
+      !event.source.id ||
+      !event.author.id ||
+      event.author.kind !== participant.kind ||
+      event.author.address?.protocol !== participant.address?.protocol ||
+      event.author.address?.id !== participant.address?.id ||
+      (event.author.kind === 'agent' && !this.config.agents[event.author.id]) ||
+      typeof event.author.display_name !== 'string' ||
+      typeof event.text !== 'string' ||
       !Number.isFinite(event.timestamp) ||
       Math.abs(event.timestamp) > 8.64e15 ||
-      !Number.isFinite(event.version ?? 0) ||
-      (event.version ?? 0) > 8.64e15 ||
-      (event.version ?? 0) < 0 ||
-      typeof event.content !== 'string' ||
-      typeof event.speaker !== 'string'
+      !Number.isSafeInteger(event.revision) ||
+      event.revision < 0 ||
+      event.revision > 8.64e15
     )
-      throw new Error('Invalid Discord message');
+      throw new Error('Invalid hub message');
     return true;
   }
 
-  /** Backfill and live observations use the same deduplication keys. */
-  observe(
-    event: IncomingMessage,
-  ): 'ignored' | 'duplicate' | 'edited' | 'created' {
+  /** Recovery and live observations use the same normalized deduplication keys. */
+  observe(event: HubMessage): 'ignored' | 'duplicate' | 'edited' | 'created' {
     if (!this.eligible(event)) return 'ignored';
     return this.tx(() => this.observeInside(event));
   }
 
   private observeInside(
-    event: IncomingMessage,
+    event: HubMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
-    const ownAgent = Object.entries(this.config.agents).find(
-      ([, agent]) => agent.discord_bot_id === event.authorId,
-    )?.[0];
+    const ownAgent =
+      event.author.kind === 'agent' ? event.author.id : undefined;
     let knownTo: string | null = null;
     if (ownAgent && event.nonce) {
-      const chunk = this.all<Chunk>('chunks').find(
+      const publication = this.all<Publication>('publications').find(
         (entry) => entry.nonce === event.nonce,
       );
       if (
-        chunk &&
-        this.exchange(chunk.batch_id).bridge_id === ownAgent &&
-        chunk.attempts > 0 &&
-        chunk.content === event.content
+        publication &&
+        this.exchange(publication.batch_id).bridge_id === ownAgent &&
+        publication.attempts > 0 &&
+        publication.content === event.text
       ) {
-        this.confirmChunkInside(chunk.id, event.id);
+        this.confirmPublicationInside(
+          publication.id,
+          event.id,
+          event.source.id,
+        );
         knownTo = ownAgent;
       }
     }
@@ -479,14 +479,21 @@ export class ConversationStore {
     if (this.get('tombstones', event.id)) return 'duplicate';
     const existing = this.get<Message>('messages', event.id);
     if (existing) {
-      if (existing.deleted || (event.version ?? 0) <= (existing.version ?? 0))
+      if (existing.deleted || event.revision <= existing.revision)
         return 'duplicate';
-      existing.version = event.version ?? 0;
-      existing.content = event.content;
-      existing.speaker = event.speaker;
-      existing.versions[String(existing.version)] = {
-        content: event.content,
-        speaker: event.speaker,
+      if (
+        existing.sequence !== event.sequence ||
+        existing.author.id !== event.author.id ||
+        existing.source.protocol !== event.source.protocol ||
+        existing.source.id !== event.source.id
+      )
+        throw new Error('Hub message identity changed during edit');
+      existing.revision = event.revision;
+      existing.text = event.text;
+      existing.author = event.author;
+      existing.versions[String(existing.revision)] = {
+        text: event.text,
+        display_name: event.author.display_name,
       };
       this.put('messages', event.id, existing);
       for (const agent of Object.keys(this.config.agents)) {
@@ -495,31 +502,30 @@ export class ConversationStore {
           this.receiptId(agent, event.id),
         );
         if (receipt && !receipt.attempted && !receipt.delivered) {
-          receipt.version = existing.version;
+          receipt.version = existing.revision;
           this.put('receipts', this.receiptId(agent, event.id), receipt);
         }
       }
       return 'edited';
     }
-    if (state.boundary && BigInt(event.id) < BigInt(state.boundary))
+    if (state.boundary && BigInt(event.sequence) < BigInt(state.boundary))
       return 'ignored';
     if (!state.boundary) {
-      state.boundary = event.id;
+      state.boundary = event.sequence;
       this.put('meta', 'state', state);
     }
     const message: Message = {
       ...event,
-      version: event.version ?? 0,
       versions: {
-        [event.version ?? 0]: {
-          content: event.content,
-          speaker: event.speaker,
+        [event.revision]: {
+          text: event.text,
+          display_name: event.author.display_name,
         },
       },
       deleted: false,
       activated: false,
-      observedAt: state.recovering ? event.timestamp : this.now(),
-      knownTo,
+      observed_at: state.recovering ? event.timestamp : this.now(),
+      known_to: knownTo,
     };
     this.put('messages', event.id, message);
     this.ensureReceipts(message, state.recovering);
@@ -532,25 +538,25 @@ export class ConversationStore {
       const key = this.receiptId(agent, message.id);
       if (this.get<Receipt>('receipts', key)) continue;
       const state = this.agent(agent);
-      if (state.start_message_id !== null) {
-        if (BigInt(message.id) < BigInt(state.start_message_id)) continue;
+      if (state.start_sequence !== null) {
+        if (BigInt(message.sequence) < BigInt(state.start_sequence)) continue;
       } else {
         if (recovering) continue;
         if (
-          state.start_after_message_id !== null &&
-          BigInt(message.id) <= BigInt(state.start_after_message_id)
+          state.start_after_sequence !== null &&
+          BigInt(message.sequence) <= BigInt(state.start_after_sequence)
         )
           continue;
-        state.start_message_id = message.id;
+        state.start_sequence = message.sequence;
         this.put('agents', agent, state);
       }
       this.put('receipts', key, {
         agent,
         message: message.id,
-        version: message.version,
-        offset: agent === message.knownTo ? message.content.length : 0,
-        attempted: agent === message.knownTo,
-        delivered: agent === message.knownTo,
+        version: message.revision,
+        offset: agent === message.known_to ? message.text.length : 0,
+        attempted: agent === message.known_to,
+        delivered: agent === message.known_to,
       } satisfies Receipt);
     }
   }
@@ -560,28 +566,29 @@ export class ConversationStore {
     for (const agent of Object.keys(this.config.agents)) {
       if (!this.get<Receipt>('receipts', this.receiptId(agent, message.id)))
         continue;
-      if (message.knownTo === agent) continue;
+      if (message.known_to === agent) continue;
       const schedule = this.schedule(agent);
-      if (message.authorId === this.config.agents[agent].discord_bot_id)
+      if (message.author.kind === 'agent' && message.author.id === agent)
         message.authorActivation = {
           revision: schedule.revision + 1,
           previous: { revision: schedule.revision, due: schedule.due },
         };
       schedule.revision++;
-      schedule.due = message.observedAt + this.config.dm_delay_seconds * 1000;
+      schedule.due = message.observed_at + this.config.dm_delay_seconds * 1000;
       this.put('schedules', agent, schedule);
     }
     message.activated = true;
     this.put('messages', message.id, message);
   }
 
-  deleteMessage(id: string): void {
+  deleteMessage(reference: HubMessageReference): void {
+    if (reference.conversation_id !== this.conversation?.id) return;
     this.tx(() => {
-      const message = this.get<Message>('messages', id);
+      const message = this.get<Message>('messages', reference.id);
       if (message) {
         message.deleted = true;
-        this.put('messages', id, message);
-      } else this.put('tombstones', id, true);
+        this.put('messages', reference.id, message);
+      } else this.put('tombstones', reference.id, reference);
     });
   }
 
@@ -600,7 +607,7 @@ export class ConversationStore {
       state.recovering = false;
       state.cursor = cursor;
       this.put('meta', 'state', state);
-      for (const message of this.all<Message>('messages').sort(byId)) {
+      for (const message of this.all<Message>('messages').sort(bySequence)) {
         this.ensureReceipts(message, false);
         this.activate(message);
       }
@@ -617,17 +624,25 @@ export class ConversationStore {
       result.push({
         bridge_id: agent,
         id: message.id,
-        author_id: message.authorId,
-        speaker: version.speaker,
-        content: version.content,
+        author_id: message.author.id,
+        speaker: version.display_name,
+        content: version.text,
         timestamp: message.timestamp,
         version: receipt.version,
-        observed_version: message.version ?? 0,
+        observed_version: message.revision,
         offset: receipt.offset,
         state: 'pending',
       });
     }
-    return result.sort(byId);
+    const sequence = new Map(
+      this.all<Message>('messages').map((message) => [
+        message.id,
+        message.sequence,
+      ]),
+    );
+    return result.sort((a, b) =>
+      compareSequence(sequence.get(a.id)!, sequence.get(b.id)!),
+    );
   }
 
   counts(agent: string): { cached: number; pending: number } {
@@ -669,22 +684,24 @@ export class ConversationStore {
     });
   }
 
-  chunk(id: string): Chunk {
-    return this.get<Chunk>('chunks', id)!;
+  publication(id: string): Publication {
+    return this.get<Publication>('publications', id)!;
   }
 
-  discordReceipt(nonce: string): string | undefined {
+  publicationReceipt(nonce: string): string | undefined {
     return (
-      this.all<Chunk>('chunks').find(
-        (chunk) => chunk.nonce === nonce && chunk.state === 'confirmed',
-      )?.discord_id ?? undefined
+      this.all<Publication>('publications').find(
+        (publication) =>
+          publication.nonce === nonce && publication.state === 'confirmed',
+      )?.remote_id ?? undefined
     );
   }
 
-  nextChunk(batch: string): Chunk | undefined {
-    return this.all<Chunk>('chunks')
+  nextPublication(batch: string): Publication | undefined {
+    return this.all<Publication>('publications')
       .filter(
-        (chunk) => chunk.batch_id === batch && chunk.state !== 'confirmed',
+        (publication) =>
+          publication.batch_id === batch && publication.state !== 'confirmed',
       )
       .sort((a, b) => a.position - b.position)[0];
   }
@@ -693,7 +710,7 @@ export class ConversationStore {
     const active = this.active(agent);
     if (active) {
       const operation =
-        active.state === 'confirmed' ? this.nextChunk(active.id) : active;
+        active.state === 'confirmed' ? this.nextPublication(active.id) : active;
       return !operation || operation.state === 'blocked'
         ? null
         : operation.retry_at;
@@ -717,8 +734,11 @@ export class ConversationStore {
       const state = this.state();
       const assembled = assembleDMBatch(
         id,
-        this.channelId,
-        state.label ?? this.conversation!.userId,
+        this.conversation!.id,
+        state.label ??
+          this.conversation!.participants.find(
+            (participant) => participant.kind === 'human',
+          )!.display_name,
         pending,
         this.config.delivery.max_chars,
         false,
@@ -744,9 +764,9 @@ export class ConversationStore {
     });
   }
 
-  begin(kind: 'batches' | 'chunks', id: string): void {
+  begin(kind: 'batches' | 'publications', id: string): void {
     this.tx(() => {
-      const operation = this.get<Exchange | Chunk>(kind, id)!;
+      const operation = this.get<Exchange | Publication>(kind, id)!;
       if (operation.state !== 'prepared')
         throw new Error('Operation is not ready to send');
       operation.state = 'in_flight';
@@ -767,7 +787,7 @@ export class ConversationStore {
   }
 
   defer(
-    kind: 'batches' | 'chunks',
+    kind: 'batches' | 'publications',
     id: string,
     state: 'prepared' | 'uncertain' | 'blocked',
     at: number,
@@ -775,7 +795,7 @@ export class ConversationStore {
     check = false,
   ): void {
     this.tx(() => {
-      const operation = this.get<Exchange | Chunk>(kind, id)!;
+      const operation = this.get<Exchange | Publication>(kind, id)!;
       if (operation.state === 'confirmed') return;
       operation.state = state;
       operation.retry_at = at;
@@ -796,7 +816,7 @@ export class ConversationStore {
     }
   }
 
-  confirmNative(id: string, reply: NativeReply): void {
+  confirmAgent(id: string, reply: AgentReply): void {
     const current = this.exchange(id);
     if (current.state === 'confirmed') return;
     const response = this.parseResponse(current, reply.text);
@@ -812,7 +832,7 @@ export class ConversationStore {
         const key = this.receiptId(operation.bridge_id, member.messageId);
         const receipt = this.get<Receipt>('receipts', key)!;
         const source = this.get<Message>('messages', member.messageId)!
-          .versions[String(member.version)].content;
+          .versions[String(member.version)].text;
         receipt.version = member.version;
         receipt.offset = member.end;
         receipt.delivered = member.end === source.length;
@@ -828,13 +848,15 @@ export class ConversationStore {
         } satisfies PrivateNote);
         this.complete(operation);
       } else if (response.action === 'ignore') this.complete(operation);
-      else this.prepareReplyChunks(operation, response.text);
+      else this.preparePublications(operation, response.text);
     });
   }
 
-  private prepareReplyChunks(operation: Exchange, text: string): void {
+  private preparePublications(operation: Exchange, text: string): void {
     const allowed = new Set(
-      this.all<Message>('messages').map((message) => message.authorId),
+      this.all<Message>('messages')
+        .map((message) => message.author.address?.id)
+        .filter((id): id is string => id !== undefined),
     );
     const users = [
       ...new Set([...text.matchAll(/<@!?(\d+)>/g)].map((match) => match[1])),
@@ -842,25 +864,21 @@ export class ConversationStore {
       .filter((id) => allowed.has(id))
       .slice(0, 100);
     for (const [position, content] of splitReply(text).entries()) {
-      const chunk: Chunk = {
+      const publication: Publication = {
         id: randomUUID(),
         batch_id: operation.id,
         position,
         content,
         nonce: randomUUID().replace(/-/g, '').slice(0, 25),
-        allowed_mentions: JSON.stringify({
-          parse: [],
-          users,
-          replied_user: false,
-        }),
+        mention_ids: users,
         state: 'prepared',
         attempts: 0,
         checks: 0,
         retry_at: 0,
         error: null,
-        discord_id: null,
+        remote_id: null,
       };
-      this.put('chunks', chunk.id, chunk);
+      this.put('publications', publication.id, publication);
     }
   }
 
@@ -878,16 +896,16 @@ export class ConversationStore {
 
   private acknowledgeOwnMessage(messageId: string, agent: string): void {
     const message = this.get<Message>('messages', messageId);
-    if (!message || message.knownTo === agent) return;
-    if (message.authorId !== this.config.agents[agent].discord_bot_id)
-      throw new Error('Discord receipt belongs to a different author');
-    message.knownTo = agent;
+    if (!message || message.known_to === agent) return;
+    if (message.author.kind !== 'agent' || message.author.id !== agent)
+      throw new Error('Publication receipt belongs to a different author');
+    message.known_to = agent;
     const key = this.receiptId(agent, messageId);
     const receipt = this.get<Receipt>('receipts', key);
     if (receipt) {
       receipt.delivered = true;
       receipt.attempted = true;
-      receipt.offset = message.versions[String(receipt.version)].content.length;
+      receipt.offset = message.versions[String(receipt.version)].text.length;
       this.put('receipts', key, receipt);
     }
     const schedule = this.schedule(agent);
@@ -898,40 +916,33 @@ export class ConversationStore {
     this.put('messages', messageId, message);
   }
 
-  private confirmChunkInside(id: string, messageId: string): void {
-    const chunk = this.chunk(id);
-    const operation = this.exchange(chunk.batch_id);
-    this.acknowledgeOwnMessage(messageId, operation.bridge_id);
-    if (chunk.state === 'confirmed') {
-      if (chunk.discord_id !== messageId)
-        throw new Error('Conflicting Discord receipt');
+  private confirmPublicationInside(
+    id: string,
+    messageId: string | undefined,
+    remoteId: string,
+  ): void {
+    const publication = this.publication(id);
+    const operation = this.exchange(publication.batch_id);
+    if (messageId) this.acknowledgeOwnMessage(messageId, operation.bridge_id);
+    if (publication.state === 'confirmed') {
+      if (publication.remote_id !== remoteId)
+        throw new Error('Conflicting publication receipt');
       return;
     }
-    chunk.state = 'confirmed';
-    chunk.discord_id = messageId;
-    chunk.error = null;
-    this.put('chunks', id, chunk);
-    if (!this.nextChunk(operation.id)) this.complete(operation);
+    publication.state = 'confirmed';
+    publication.remote_id = remoteId;
+    publication.error = null;
+    this.put('publications', id, publication);
+    if (!this.nextPublication(operation.id)) this.complete(operation);
   }
 
-  /** Receipt, history acknowledgement and scheduling commit together. */
-  confirmChunk(id: string, messageId: string): void {
-    this.tx(() => {
-      const chunk = this.chunk(id);
-      const operation = this.exchange(chunk.batch_id);
-      const agent = this.config.agents[operation.bridge_id];
-      this.confirmChunkInside(id, messageId);
-      this.observeInside({
-        id: messageId,
-        channelId: this.channelId,
-        authorId: agent.discord_bot_id,
-        speaker: operation.bridge_id,
-        content: chunk.content,
-        timestamp: this.now(),
-        nonce: chunk.nonce,
-        isDM: true,
-      });
-    });
+  /**
+   * A hub echo calls observe() first with its canonical message ID. The
+   * transport receipt can then confirm scheduling without exposing hub IDs to
+   * the rest of the store.
+   */
+  confirmPublication(id: string, remoteId: string): void {
+    this.tx(() => this.confirmPublicationInside(id, undefined, remoteId));
   }
 
   cooldown(account: string, at: number): void {
@@ -981,7 +992,7 @@ export class ConversationStore {
   /** Keep pending/in-flight source material even when that exceeds the soft cache limit. */
   prune(limit = 1000): number {
     return this.tx(() => {
-      const messages = this.all<Message>('messages').sort(byId);
+      const messages = this.all<Message>('messages').sort(bySequence);
       let removed = 0;
       const active = new Set(
         this.all<Exchange>('batches')
@@ -1003,7 +1014,11 @@ export class ConversationStore {
           )
         )
           continue;
-        this.put('tombstones', message.id, true);
+        this.put('tombstones', message.id, {
+          id: message.id,
+          sequence: message.sequence,
+          conversation_id: message.conversation_id,
+        } satisfies Tombstone);
         this.remove('messages', message.id);
         for (const receipt of receipts)
           this.remove('receipts', this.receiptId(receipt.agent, message.id));
@@ -1014,6 +1029,10 @@ export class ConversationStore {
   }
 }
 
-function byId(a: { id: string }, b: { id: string }): number {
-  return BigInt(a.id) < BigInt(b.id) ? -1 : BigInt(a.id) > BigInt(b.id) ? 1 : 0;
+function compareSequence(a: string, b: string): number {
+  return BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
+}
+
+function bySequence(a: { sequence: string }, b: { sequence: string }): number {
+  return compareSequence(a.sequence, b.sequence);
 }

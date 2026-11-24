@@ -1,15 +1,18 @@
 import {
   Clock,
-  DiscordTransport,
-  IncomingMessage,
   AgentReply,
   AgentTransport,
   PermanentFailure,
   RejectedRequest,
   RetryLater,
-  Chunk,
 } from '../native/types';
 import { systemClock } from '../native/delivery';
+import {
+  HubMessage,
+  HubMessageReference,
+  Publication,
+  PublicationTransport,
+} from './hub';
 import { Exchange, ConversationStore } from './store';
 
 export interface Transports {
@@ -19,7 +22,7 @@ export interface Transports {
   /** Provider-neutral live path. */
   agent: AgentTransport;
   provider?: string;
-  discord: DiscordTransport;
+  publication: PublicationTransport;
   /** Reconnect/permission checks wake this conversation when the agent can operate again. */
   available?: () => boolean;
 }
@@ -43,7 +46,7 @@ export class ConversationRuntime {
     wakeOthers: () => void = () => {},
   ) {
     for (const id of Object.keys(store.config.agents))
-      if (!transports[id]?.agent || !transports[id]?.discord)
+      if (!transports[id]?.agent || !transports[id]?.publication)
         throw new Error('Missing agent transports');
     this.release = store.claim();
     this.workers = Object.keys(store.config.agents).map(
@@ -70,15 +73,15 @@ export class ConversationRuntime {
     if (!this.stopped) for (const worker of this.workers) worker.wake();
   }
 
-  ingest(event: IncomingMessage): ReturnType<ConversationStore['observe']> {
+  ingest(event: HubMessage): ReturnType<ConversationStore['observe']> {
     if (this.stopped) throw new Error('Conversation is stopped');
     const result = this.store.observe(event);
     if (result !== 'ignored') this.wake();
     return result;
   }
 
-  deleteMessage(id: string): void {
-    this.store.deleteMessage(id);
+  deleteMessage(reference: HubMessageReference): void {
+    this.store.deleteMessage(reference);
     this.wake();
   }
 
@@ -180,15 +183,15 @@ class Worker {
       if (this.api.available && !this.api.available()) return;
       const active = this.store.active(this.id);
       if (active?.state === 'confirmed') {
-        const chunk = this.store.nextChunk(active.id);
-        if (!chunk)
+        const publication = this.store.nextPublication(active.id);
+        if (!publication)
           throw new Error('Confirmed exchange has no pending publication');
-        if (chunk.state === 'blocked') return;
-        if (chunk.retry_at > this.clock.now()) {
-          this.wait(chunk.retry_at);
+        if (publication.state === 'blocked') return;
+        if (publication.retry_at > this.clock.now()) {
+          this.wait(publication.retry_at);
           return;
         }
-        if (!(await this.deliverChunk(chunk))) return;
+        if (!(await this.deliverPublication(publication))) return;
         continue;
       }
       if (this.store.state().recovering) return;
@@ -221,8 +224,8 @@ class Worker {
   }
 
   private failure(
-    kind: 'batches' | 'chunks',
-    op: Exchange | Chunk,
+    kind: 'batches' | 'publications',
+    op: Exchange | Publication,
     error: unknown,
     reconciling: boolean,
   ): void {
@@ -303,7 +306,7 @@ class Worker {
         /^\s*<<(HTTP_)?ERROR>>/.test(reply.text)
       )
         throw new Error('Invalid agent reply');
-      this.store.confirmNative(op.id, reply);
+      this.store.confirmAgent(op.id, reply);
     } catch (error) {
       this.failure('batches', op, error, uncertain);
       return false;
@@ -320,33 +323,39 @@ class Worker {
     return true;
   }
 
-  private async deliverChunk(chunk: Chunk): Promise<boolean> {
+  private async deliverPublication(publication: Publication): Promise<boolean> {
     const uncertain =
-      chunk.state === 'uncertain' || chunk.state === 'in_flight';
-    if (!uncertain) this.store.begin('chunks', chunk.id);
-    chunk = this.store.chunk(chunk.id);
-    let messageId: string;
+      publication.state === 'uncertain' || publication.state === 'in_flight';
+    if (!uncertain) this.store.begin('publications', publication.id);
+    publication = this.store.publication(publication.id);
+    let remoteId: string;
     try {
-      const channel = this.store.channelId;
+      const conversation = this.store.conversation!.id;
       if (uncertain) {
-        const result = await this.api.discord.reconcile(channel, chunk);
+        const result = await this.api.publication.reconcile(
+          conversation,
+          publication,
+        );
         if (result.status !== 'found') throw new Error('Unknown outcome');
-        messageId = result.result.messageId;
+        remoteId = result.result.remoteId;
       } else
-        messageId = (await this.api.discord.post(channel, chunk)).messageId;
-      if (!/^[1-9]\d{0,19}$/.test(messageId))
-        throw new Error('Invalid Discord receipt');
+        remoteId = (
+          await this.api.publication.publish(conversation, publication)
+        ).remoteId;
+      if (typeof remoteId !== 'string' || !remoteId)
+        throw new Error('Invalid publication receipt');
     } catch (error) {
-      // A gateway echo may already have confirmed an HTTP timeout.
-      if (this.store.chunk(chunk.id).state === 'confirmed') return true;
-      this.failure('chunks', chunk, error, uncertain);
+      // A hub echo may already have confirmed a transport timeout.
+      if (this.store.publication(publication.id).state === 'confirmed')
+        return true;
+      this.failure('publications', publication, error, uncertain);
       return false;
     }
-    this.store.confirmChunk(chunk.id, messageId);
-    this.log('discord_confirmed', {
+    this.store.confirmPublication(publication.id, remoteId);
+    this.log('publication_confirmed', {
       agent: this.id,
-      message: messageId,
-      characters: chunk.content.length,
+      remote_id: remoteId,
+      characters: publication.content.length,
     });
     this.wakeConversation();
     return true;

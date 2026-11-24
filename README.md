@@ -12,8 +12,9 @@ prototype. The runnable surface is deliberately small:
 - Discord DMs are the only supported hub conversation.
 - Each configured agent has its own Discord bot and DM allowlist.
 - Kindroid and OpenAI Responses API adapters share one provider boundary.
-- Inbound messages, prepared provider requests, private notes, outbound chunks,
-  retries, and recovery state are durable in SQLite.
+- Hub-neutral conversations, participants, inbound messages, prepared provider
+  requests, private notes, outbound publications, retries, and recovery state
+  are durable in SQLite.
 - Provider replies use `action: reply`, `action: note`, or `action: ignore`.
 
 Room participation, priority queues, response phases, `next.`/`done.` controls,
@@ -56,7 +57,7 @@ allowlisted DM, catches up durable history, and starts delivery.
 file. Database paths are relative to the YAML file. Defaults are
 `octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
-Configuration version 2 and database schema 5 are intentional clean breaks.
+Configuration version 2 and database schema 6 are intentional clean breaks.
 There is no migration from the room prototype; start with a new database.
 
 ## Message contract
@@ -66,7 +67,7 @@ An inbound DM is sent to the provider as compact YAML:
 ```yaml
 source:
   type: dm
-  id: '123456789012345678'
+  id: discord:direct:agent:123456789012345678
   name: Ada
 messages:
   - at: 2026-11-24 01:23Z
@@ -82,7 +83,7 @@ action: reply
 text: I am looking at it now.
 ```
 
-`action: note` durably stores private agent text without posting to Discord.
+`action: note` durably stores private agent text without publishing to the hub.
 `action: ignore` acknowledges the input without output. Kindroid temporarily
 accepts a raw reply as a provider-specific compatibility behavior; OpenAI must
 use the structured contract.

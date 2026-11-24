@@ -9,10 +9,115 @@ import {
 import { discordMessage } from '../native/discord-ingestion';
 import { DiscordPosting } from '../native/discord-posting';
 import { systemClock } from '../native/delivery';
-import { Clock, PermanentFailure } from '../native/types';
-import { OctagonIngestion } from './ingestion';
+import {
+  Chunk,
+  Clock,
+  IncomingMessage,
+  PermanentFailure,
+} from '../native/types';
+import {
+  agentParticipant,
+  DirectConversation,
+  directConversation,
+  HubMessage,
+  HubMessageReference,
+  humanParticipant,
+  Publication,
+  PublicationTransport,
+} from './hub';
+import { ConversationIngestion } from './ingestion';
 import { Log } from './runtime';
 import { ConversationStore } from './store';
+
+export interface DiscordDirectBinding {
+  agent: string;
+  botId: string;
+  channelId: string;
+  userId: string;
+}
+
+export function discordDirectConversation(
+  binding: DiscordDirectBinding,
+): DirectConversation {
+  return directConversation(
+    { protocol: 'discord', account: binding.agent },
+    agentParticipant(binding.agent, binding.agent, {
+      protocol: 'discord',
+      id: binding.botId,
+    }),
+    humanParticipant('discord', binding.userId),
+    binding.userId,
+  );
+}
+
+export function discordHubMessage(
+  conversation: DirectConversation,
+  binding: DiscordDirectBinding,
+  message: IncomingMessage,
+): HubMessage {
+  if (
+    message.channelId !== binding.channelId ||
+    !message.isDM ||
+    !/^[1-9]\d{0,19}$/.test(message.id) ||
+    !/^[1-9]\d{0,19}$/.test(message.authorId)
+  )
+    throw new Error('Invalid Discord direct-message event');
+  const local = conversation.participants.find(
+    (participant) => participant.kind === 'agent',
+  )!;
+  const peer = conversation.participants.find(
+    (participant) => participant.kind === 'human',
+  )!;
+  const author =
+    message.authorId === binding.botId
+      ? { ...local, display_name: message.speaker }
+      : message.authorId === binding.userId
+        ? { ...peer, display_name: message.speaker }
+        : humanParticipant('discord', message.authorId, message.speaker);
+  return {
+    id: `discord:message:${message.id}`,
+    sequence: message.id,
+    conversation_id: conversation.id,
+    author,
+    text: message.content,
+    timestamp: message.timestamp,
+    revision: message.version ?? 0,
+    ...(message.nonce ? { nonce: message.nonce } : {}),
+    source: { protocol: 'discord', id: message.id },
+  };
+}
+
+export function discordMessageReference(
+  conversation: DirectConversation,
+  id: string,
+): HubMessageReference {
+  return {
+    id: `discord:message:${id}`,
+    sequence: id,
+    conversation_id: conversation.id,
+  };
+}
+
+function discordPublication(publication: Publication): Chunk {
+  return {
+    id: publication.id,
+    batch_id: publication.batch_id,
+    position: publication.position,
+    content: publication.content,
+    nonce: publication.nonce,
+    allowed_mentions: JSON.stringify({
+      parse: [],
+      users: publication.mention_ids,
+      replied_user: false,
+    }),
+    state: publication.state,
+    attempts: publication.attempts,
+    checks: publication.checks,
+    retry_at: publication.retry_at,
+    error: publication.error,
+    discord_id: publication.remote_id,
+  };
+}
 
 export function createDiscordClient(): Client {
   return new Client({
@@ -27,21 +132,21 @@ export function createDiscordClient(): Client {
 
 export async function checkDiscordDM(
   store: ConversationStore,
-  id: string,
+  binding: DiscordDirectBinding,
   client: Client,
 ) {
-  if (client.user?.id !== store.config.agents[id].discord_bot_id)
+  if (client.user?.id !== binding.botId)
     throw new PermanentFailure(
       'Discord bot identity does not match the roster',
     );
-  const channel = await client.channels.fetch(store.channelId);
+  const channel = await client.channels.fetch(binding.channelId);
   if (
     !channel ||
     !channel.isTextBased() ||
     !store.conversation ||
     !channel.isDMBased() ||
     !('recipientId' in channel) ||
-    channel.recipientId !== store.conversation.userId ||
+    channel.recipientId !== binding.userId ||
     !('send' in channel)
   )
     throw new PermanentFailure(
@@ -53,6 +158,7 @@ export async function checkDiscordDM(
 /** One bot owns each allowlisted DM scope. */
 export function connectOctagonDiscord(
   store: ConversationStore,
+  binding: DiscordDirectBinding,
   wake: () => void,
   options: {
     clients?: Record<string, Client>;
@@ -64,6 +170,10 @@ export function connectOctagonDiscord(
 ) {
   const ids = Object.keys(store.config.agents),
     reader = ids[0];
+  if (ids.length !== 1 || reader !== binding.agent)
+    throw new Error('Discord direct binding must select exactly one agent');
+  if (store.conversation?.id !== discordDirectConversation(binding).id)
+    throw new Error('Discord binding does not match the conversation');
   const clients =
     options.clients ??
     Object.fromEntries(ids.map((id) => [id, createDiscordClient()]));
@@ -85,17 +195,23 @@ export function connectOctagonDiscord(
   });
   // Stop/fatal can precede the caller awaiting login/readiness.
   void whenReady.catch(() => {});
-  const intake = new OctagonIngestion(
+  const intake = new ConversationIngestion(
     store,
     {
       async fetch(before) {
-        const channel = await checkDiscordDM(store, reader, clients[reader]);
+        const channel = await checkDiscordDM(store, binding, clients[reader]);
         const messages = await channel.messages.fetch({
           limit: 100,
           before,
           cache: false,
         });
-        return [...messages.values()].map(discordMessage);
+        return [...messages.values()].map((message) =>
+          discordHubMessage(
+            store.conversation!,
+            binding,
+            discordMessage(message),
+          ),
+        );
       },
     },
     wake,
@@ -175,7 +291,7 @@ export function connectOctagonDiscord(
     const revision = revisions.get(id);
     timers.get(id)?.();
     timers.delete(id);
-    void checkDiscordDM(store, id, clients[id])
+    void checkDiscordDM(store, binding, clients[id])
       .then((channel) => {
         if (stopped || revisions.get(id) !== revision || !clients[id].isReady())
           return;
@@ -183,8 +299,8 @@ export function connectOctagonDiscord(
           if (id === reader)
             store.setConversationLabel(
               'recipient' in channel
-                ? (channel.recipient?.username ?? store.conversation!.userId)
-                : store.conversation!.userId,
+                ? (channel.recipient?.username ?? binding.userId)
+                : binding.userId,
             );
           ready.add(id);
           log('discord_ready', { agent: id });
@@ -227,17 +343,33 @@ export function connectOctagonDiscord(
   }
   const client = clients[reader];
   on(client, Events.UserUpdate, (_old, user) => {
-    if (store.conversation?.userId === user.id)
+    if (binding.userId === user.id)
       guard(() => store.setConversationLabel(user.username));
   });
   on(client, Events.MessageCreate, (message: Message) => {
-    if (message.channelId === store.channelId)
-      guard(() => intake.create(discordMessage(message)));
+    if (message.channelId === binding.channelId)
+      guard(() =>
+        intake.create(
+          discordHubMessage(
+            store.conversation!,
+            binding,
+            discordMessage(message),
+          ),
+        ),
+      );
   });
   on(client, Events.MessageUpdate, (_old, message) => {
-    if (stopped || message.channelId !== store.channelId) return;
+    if (stopped || message.channelId !== binding.channelId) return;
     if (!message.partial) {
-      guard(() => intake.edit(discordMessage(message)));
+      guard(() =>
+        intake.edit(
+          discordHubMessage(
+            store.conversation!,
+            binding,
+            discordMessage(message),
+          ),
+        ),
+      );
       return;
     }
     pendingEdits++;
@@ -252,13 +384,25 @@ export function connectOctagonDiscord(
         .fetch()
         .then((full: Message) => {
           if (stopped) return;
-          guard(() => intake.edit(discordMessage(full)));
+          guard(() =>
+            intake.edit(
+              discordHubMessage(
+                store.conversation!,
+                binding,
+                discordMessage(full),
+              ),
+            ),
+          );
           finish();
         })
         .catch((error: { code?: number }) => {
           if (stopped) return;
           if (error?.code === 10008) {
-            guard(() => intake.delete(message.channelId, [message.id]));
+            guard(() =>
+              intake.delete([
+                discordMessageReference(store.conversation!, message.id),
+              ]),
+            );
             finish();
           } else {
             log('discord_edit_retry', { agent: reader });
@@ -276,37 +420,68 @@ export function connectOctagonDiscord(
     fetchEdit();
   });
   on(client, Events.MessageDelete, (message) =>
-    guard(() => intake.delete(message.channelId, [message.id])),
+    guard(() =>
+      intake.delete([discordMessageReference(store.conversation!, message.id)]),
+    ),
   );
-  on(client, Events.MessageBulkDelete, (messages, channel) =>
-    guard(() => intake.delete(channel.id, [...messages.keys()])),
-  );
-  const posting = Object.fromEntries(
-    ids.map((id) => [
-      id,
-      new DiscordPosting(
-        {
-          config: () => ({
-            channelId: store.channelId,
-            botId: store.config.agents[id].discord_bot_id,
-            dmUserId: store.conversation?.userId,
-          }),
-          ingest: (_id, message) => {
-            const result = store.observe(message);
-            wake();
-            return result;
-          },
-          discordReceipt: (nonce) => store.discordReceipt(nonce),
-        },
-        id,
-        clients[id],
+  on(client, Events.MessageBulkDelete, (messages) =>
+    guard(() =>
+      intake.delete(
+        [...messages.keys()].map((id) =>
+          discordMessageReference(store.conversation!, id),
+        ),
       ),
-    ]),
+    ),
   );
+  const nativePosting = new DiscordPosting(
+    {
+      config: () => ({
+        channelId: binding.channelId,
+        botId: binding.botId,
+        dmUserId: binding.userId,
+      }),
+      ingest: (_id, message) => {
+        const result = store.observe(
+          discordHubMessage(store.conversation!, binding, message),
+        );
+        wake();
+        return result;
+      },
+      discordReceipt: (nonce) => store.publicationReceipt(nonce),
+    },
+    reader,
+    clients[reader],
+  );
+  const publication: PublicationTransport = {
+    async publish(conversationId, outgoing) {
+      if (conversationId !== store.conversation!.id)
+        throw new PermanentFailure(
+          'Refusing to publish outside the conversation',
+        );
+      const result = await nativePosting.post(
+        binding.channelId,
+        discordPublication(outgoing),
+      );
+      return { remoteId: result.messageId };
+    },
+    async reconcile(conversationId, outgoing) {
+      if (conversationId !== store.conversation!.id)
+        throw new PermanentFailure(
+          'Refusing to reconcile outside the conversation',
+        );
+      const result = await nativePosting.reconcile(
+        binding.channelId,
+        discordPublication(outgoing),
+      );
+      return result.status === 'found'
+        ? { status: 'found', result: { remoteId: result.result.messageId } }
+        : result;
+    },
+  };
   let stopping: Promise<void> | undefined;
   return {
     clients,
-    posting,
+    publication,
     intake,
     whenReady,
     refresh: () => ids.forEach(validate),

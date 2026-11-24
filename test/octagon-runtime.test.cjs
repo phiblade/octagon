@@ -25,7 +25,7 @@ test('DM runtime debounces, calls the provider, and durably posts its reply', as
       'Hello',
     );
     assert.deepEqual(
-      api.host.discord.posts.map((post) => post.content),
+      api.host.publication.posts.map((post) => post.content),
       ['Work accepted.'],
     );
     assert.equal(f.store.counts('host').pending, 0);
@@ -35,7 +35,7 @@ test('DM runtime debounces, calls the provider, and durably posts its reply', as
   }
 });
 
-test('private-note actions complete without invoking Discord', async (t) => {
+test('private-note actions complete without invoking the hub', async (t) => {
   const f = fixture(t);
   const api = transports(f.c, f.clock);
   api.host.agent.onSend = async () => ({
@@ -46,11 +46,39 @@ test('private-note actions complete without invoking Discord', async (t) => {
     runtime.ingest(message());
     f.clock.advance(2000);
     await runtime.settled();
-    assert.equal(api.host.discord.calls.length, 0);
+    assert.equal(api.host.publication.calls.length, 0);
     assert.equal(
       f.store.privateNotes('host')[0].text,
       'Check the issue after lunch.',
     );
+  } finally {
+    await runtime.stop();
+  }
+});
+
+test('the runtime accepts opaque publication receipts from another hub', async (t) => {
+  const f = fixture(t);
+  const api = transports(f.c, f.clock);
+  const published = [];
+  api.host.agent.onSend = async () => ({
+    text: 'action: reply\ntext: Hub-neutral reply.\n',
+  });
+  api.host.publication.publish = async (conversationId, publication) => {
+    published.push({ conversationId, content: publication.content });
+    return { remoteId: 'matrix:$opaque-event-id' };
+  };
+  const runtime = new ConversationRuntime(f.store, api, f.clock);
+  try {
+    runtime.ingest(message());
+    f.clock.advance(2000);
+    await runtime.settled();
+    assert.deepEqual(published, [
+      {
+        conversationId: 'test:direct:host:200',
+        content: 'Hub-neutral reply.',
+      },
+    ]);
+    assert.equal(f.store.active('host'), undefined);
   } finally {
     await runtime.stop();
   }

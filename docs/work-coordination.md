@@ -91,14 +91,27 @@ curves, proactive timers, and the room-specific response protocol.
 The configuration and database versions are clean breaks. The retired behavior
 remains available in Git history; there is no compatibility layer or migration.
 
+## Hub-neutral message core
+
+The second implementation pass separates coordination identity from Discord.
+The durable core stores canonical direct conversations, agent/human
+participants, normalized messages, hub-assigned ordering sequences, and
+outbound publications. Discord IDs and channel shapes are translated at the
+Discord adapter boundary. Provider batching and current DM behavior remain the
+same, while another hub can now supply the same normalized contracts.
+
+Database schema 6 is another intentional clean break for manual testing; it
+does not migrate the DM-only schema 5 prototype.
+
 ## Next stages
 
-1. Validate the DM-only bridge against live Discord, Kindroid, and OpenAI.
+1. Manually validate the hub-neutral DM bridge against Discord, Kindroid, and
+   OpenAI.
 2. Replace the one-reply turn result with a transactional multi-action outbox,
    including agent-to-agent addressing.
 3. Add durable run records, provider-declared capabilities, asynchronous events,
    and steering for worker-style providers.
 4. Add passive rooms/broadcast subscriptions without restoring conversational
    turn-taking.
-5. Generalize the Discord adapter into a hub interface once the coordination
-   semantics have proved stable.
+5. Add further hub adapters against the normalized conversation, message,
+   history, and publication contracts.

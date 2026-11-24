@@ -2,7 +2,12 @@ import { Client, ClientEvents, Events } from 'discord.js';
 import { Clock } from '../native/types';
 import { systemClock } from '../native/delivery';
 import { OctagonConfig, resolveCredentials, validateConfig } from './config';
-import { connectOctagonDiscord, createDiscordClient } from './discord';
+import {
+  connectOctagonDiscord,
+  createDiscordClient,
+  DiscordDirectBinding,
+  discordDirectConversation,
+} from './discord';
 import { createAgentBinding } from './provider';
 import { Log, ConversationRuntime } from './runtime';
 import { ConversationStore } from './store';
@@ -64,7 +69,7 @@ export function createConversationBridge(
     () => clock.now(),
     undefined,
     undefined,
-    { channelId: 'ledger', scope: 'ledger' },
+    { scope: 'ledger' },
   );
   const wake = () => {
     if (running && !stopped) scopes.forEach((s) => s.runtime.wake());
@@ -115,19 +120,27 @@ export function createConversationBridge(
     return !due.length || due[0].store === own;
   };
   const add = (channel: string, selected: string[], userId: string) => {
-    const key = `dm:${selected[0]}:${userId}:${channel}`;
+    const agent = selected[0];
+    const binding: DiscordDirectBinding = {
+      agent,
+      botId: config.agents[agent].discord_bot_id,
+      channelId: channel,
+      userId,
+    };
+    const conversation = discordDirectConversation(binding);
+    const key = conversation.id;
     const c = scopedConfig(selected);
     const store = new ConversationStore(
       config.database_path,
       c,
       () => clock.now(),
       undefined,
-      { kind: 'dm', userId },
-      { channelId: channel, scope: key, shared: root },
+      conversation,
+      { scope: key, shared: root },
     );
     let discord: ReturnType<typeof connectOctagonDiscord>;
     try {
-      discord = connectOctagonDiscord(store, wake, {
+      discord = connectOctagonDiscord(store, binding, wake, {
         clients,
         clock,
         log: scopeLog(key),
@@ -152,7 +165,7 @@ export function createConversationBridge(
                 },
                 root,
               ),
-              discord: discord.posting[id],
+              publication: discord.publication,
               available: () => running && discord.available(id),
               canGenerate: () => canGenerate(id, store),
             },
