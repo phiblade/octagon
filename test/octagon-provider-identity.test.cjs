@@ -27,6 +27,7 @@ function openaiAgents() {
   c.agents.guest.agent = {
     type: 'codex',
     id: 'gpt-6.2-astra',
+    effort: 'high',
     instructions: 'Work carefully.',
   };
   return validateConfig(c);
@@ -59,6 +60,8 @@ test('new GPT and Codex identities are created once and reused durably', async (
       });
     if (url.endsWith('/agents/sessions'))
       return Response.json({ id: 'sess_created', status: 'idle' });
+    if (url.endsWith('/agents/sessions/sess_created'))
+      return Response.json({ id: 'sess_created', status: 'idle' });
     throw new Error(`Unexpected request: ${url}`);
   };
   try {
@@ -79,6 +82,7 @@ test('new GPT and Codex identities are created once and reused durably', async (
       network: { access: 'enabled' },
     });
     assert.equal(codex.body.agent.model, 'gpt-6.2-astra');
+    assert.deepEqual(codex.body.agent.reasoning, { effort: 'high' });
     assert.match(codex.body.agent.instructions, /action: reply/);
 
     store.close();
@@ -89,7 +93,11 @@ test('new GPT and Codex identities are created once and reused durably', async (
       store,
       { fetch },
     );
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
+    const update = requests.find((request) =>
+      request.url.endsWith('/agents/sessions/sess_created'),
+    );
+    assert.deepEqual(update.body.agent.reasoning, { effort: 'high' });
 
     const changed = structuredClone(c);
     changed.agents.host.agent.conversation_id = 'conv_different';
@@ -113,6 +121,7 @@ test('a configured identity fills an empty durable provider row without API work
   store.auditProviderState('host', 'gpt', 'gpt-5.1');
   c.agents.host.agent.conversation_id = 'conv_seeded';
   c.agents.guest.agent.session_id = 'sess_seeded';
+  delete c.agents.guest.agent.effort;
   try {
     await initializeOpenAIIdentities(
       c,

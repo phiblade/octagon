@@ -4,6 +4,9 @@ export type ProviderType = 'kindroid' | 'openai';
 
 export type AgentType = 'kindroid' | 'gpt' | 'codex';
 
+export type AgentEffort =
+  'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
 export interface ProviderAccountConfig {
   provider: ProviderType;
   api_key_env: string;
@@ -16,6 +19,8 @@ export interface AgentTargetConfig {
   type: AgentType;
   /** Provider-native target: a Kindroid ID or OpenAI model name. */
   id: string;
+  /** Provider-neutral reasoning effort; unsupported providers may ignore it. */
+  effort?: AgentEffort;
   /** OpenAI Responses API instructions prepended to each turn. */
   instructions?: string;
   /** Optional durable OpenAI Conversations API conversation identifier. */
@@ -203,6 +208,7 @@ export function validateConfig(value: unknown): OctagonConfig {
       const target = object(row.agent, `agents.${key}.agent`, [
         'type',
         'id',
+        'effort',
         'instructions',
         'conversation_id',
         'session_id',
@@ -217,6 +223,14 @@ export function validateConfig(value: unknown): OctagonConfig {
         throw new Error(
           `agents.${key}.agent.type does not match its provider account`,
         );
+      const effort = target.effort;
+      if (
+        effort !== undefined &&
+        !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(
+          effort as string,
+        )
+      )
+        throw new Error(`agents.${key}.agent.effort is unknown`);
       const instructions = target.instructions;
       if (instructions !== undefined && typeof instructions !== 'string')
         throw new Error(`agents.${key}.agent.instructions must be a string`);
@@ -255,6 +269,7 @@ export function validateConfig(value: unknown): OctagonConfig {
           agent: {
             type: type as AgentType,
             id: string(target.id, `agents.${key}.agent.id`),
+            ...(effort === undefined ? {} : { effort: effort as AgentEffort }),
             ...(instructions === undefined ? {} : { instructions }),
             ...(conversationId === undefined
               ? {}

@@ -24,6 +24,7 @@ function openaiConfig() {
   c.agents.host.agent = {
     type: 'gpt',
     id: 'gpt-5.1',
+    effort: 'high',
     instructions: 'Speak as the host.',
     conversation_id: 'conv_octagon_host',
   };
@@ -63,6 +64,7 @@ test('OpenAI provider sends Octagon payloads through the Responses API', async (
       model: 'gpt-5.1',
       input: batch.payload,
       store: true,
+      reasoning: { effort: 'high' },
       instructions: undefined,
       conversation: 'conv_octagon_host',
     },

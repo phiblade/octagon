@@ -22,6 +22,8 @@ agents:
     agent:
       type: kindroid
       id: your_kindroid_agent_id
+      # Optional common reasoning effort; unsupported providers may ignore it.
+      # effort: high
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
     # Numeric Discord user IDs. Empty means this agent has no enabled DMs.

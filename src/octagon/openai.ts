@@ -115,6 +115,7 @@ export class OctagonOpenAI implements AgentTransport {
             input: batch.payload,
             store: true,
             ...(instructions ? { instructions } : {}),
+            ...(target.effort ? { reasoning: { effort: target.effort } } : {}),
             conversation: this.conversationId,
           }),
         },

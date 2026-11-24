@@ -39,6 +39,7 @@ test('OpenAI targets support instructions, API roots, and durable conversations'
   config.agents.agent.agent = {
     type: 'gpt',
     id: 'gpt-5.1',
+    effort: 'high',
     instructions: 'Act as the repository worker.',
     conversation_id: 'conv_worker',
   };
@@ -46,6 +47,7 @@ test('OpenAI targets support instructions, API roots, and durable conversations'
     validateConfig(config).agents.agent.agent.conversation_id,
     'conv_worker',
   );
+  assert.equal(validateConfig(config).agents.agent.agent.effort, 'high');
   config.agents.agent.agent = {
     type: 'codex',
     id: 'gpt-6.2-astra',
@@ -79,4 +81,7 @@ test('config rejects unknown fields, duplicate identities, and unsafe IDs', () =
   const mismatch = parseConfig(yaml);
   mismatch.agents.agent.agent.type = 'codex';
   assert.throws(() => validateConfig(mismatch), /does not match/);
+  const effort = parseConfig(yaml);
+  effort.agents.agent.agent.effort = 'enormous';
+  assert.throws(() => validateConfig(effort), /effort is unknown/);
 });
