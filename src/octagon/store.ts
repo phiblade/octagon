@@ -1073,6 +1073,7 @@ export class ConversationStore {
         pending,
         this.config.delivery.max_chars,
         false,
+        this.agentMessageTargets(agent),
       );
       const operation: Exchange = {
         id,
