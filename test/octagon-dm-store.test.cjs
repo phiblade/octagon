@@ -150,7 +150,7 @@ test('human message targets become durable user publications', (t) => {
   });
   f.store.observe(message('114', 'Send me a separate update.'));
   const batch = ready(f, 'host');
-  assert.deepEqual(parse(batch.payload).allowed, ['200']);
+  assert.deepEqual(parse(batch.payload).allowed, ['@200']);
   f.store.begin('batches', batch.id);
   f.store.confirmAgent(batch.id, {
     text: `actions:
