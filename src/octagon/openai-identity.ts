@@ -1,4 +1,3 @@
-import { responseInstructions } from './dm-protocol';
 import { OctagonConfig } from './config';
 import { externalFailure } from './diagnostics';
 import {
@@ -62,16 +61,10 @@ export async function initializeOpenAIIdentities(
     let state = store.providerState(id)!;
     const existingId = state.remote_id;
     const configuredSecrets = agent.secrets;
-    const sessionInstructions =
-      agent.agent.type === 'gpt-api'
-        ? [store.roleInstructions(id), responseInstructions]
-            .filter((value): value is string => value !== undefined)
-            .join('\n\n')
-        : undefined;
     const sessionConfiguration =
       agent.agent.type === 'gpt-api'
         ? JSON.stringify({
-            instructions: sessionInstructions,
+            instructions: null,
             effort: agent.agent.effort ?? null,
           })
         : undefined;
@@ -90,11 +83,19 @@ export async function initializeOpenAIIdentities(
       throw new Error(
         `Cannot detach hosted environment credentials from agent ${id} as a reversible configuration change; create a new gpt-api session or explicitly migrate its durable provider state`,
       );
-    // Responses API conversations need no startup mutation. Hosted agent
-    // sessions are updated so routing aliases and the response contract cannot
-    // drift from the running Octagon configuration.
+    // Responses API conversations need no startup mutation. Hosted session
+    // instructions are immutable; never claim to update them in place.
     if (existingId !== null) {
       if (agent.agent.type !== 'gpt-api') continue;
+      if (state.configuration) {
+        const previous = JSON.parse(state.configuration) as {
+          instructions?: string | null;
+        };
+        if (previous.instructions)
+          throw new Error(
+            `Agent ${id} has a hosted session with old custom instructions; create a new session and database to clear them`,
+          );
+      }
       if (
         !configuredSecrets.length &&
         state.configuration === sessionConfiguration
@@ -108,21 +109,31 @@ export async function initializeOpenAIIdentities(
     const signal = openAIRequestSignal(options);
     let remoteId = existingId;
     let vaultId: string | undefined;
+    let existingSession;
+    if (
+      agent.agent.type === 'gpt-api' &&
+      remoteId !== null &&
+      (!state.configuration || configuredSecrets.length)
+    ) {
+      try {
+        existingSession = await client.beta.agents.sessions.retrieve(remoteId, {
+          signal,
+        });
+      } catch (error) {
+        throw externalFailure(
+          `Cannot inspect Codex session for agent ${id}`,
+          error,
+        );
+      }
+      if (existingSession.agent?.instructions)
+        throw new Error(
+          `Agent ${id} has a hosted session with old custom instructions; create a new session and database to clear them`,
+        );
+    }
 
     if (agent.agent.type === 'gpt-api' && configuredSecrets.length) {
       if (remoteId !== null) {
-        let session;
-        try {
-          session = await client.beta.agents.sessions.retrieve(remoteId, {
-            signal,
-          });
-        } catch (error) {
-          throw externalFailure(
-            `Cannot inspect Codex session for agent ${id}`,
-            error,
-          );
-        }
-        const environment = session.environment;
+        const environment = existingSession!.environment;
         const missingDomains =
           environment.type === 'openai_hosted'
             ? allowedDomains.filter(
@@ -141,7 +152,7 @@ export async function initializeOpenAIIdentities(
         if (
           state.vault?.attached !== true ||
           !state.vault.id ||
-          !session.vault_ids.includes(state.vault.id)
+          !existingSession!.vault_ids.includes(state.vault.id)
         )
           throw new Error(
             `Codex session for agent ${id} cannot add hosted environment-variable credentials after creation; create a new session by removing session_id and resetting or explicitly migrating its durable provider state`,
@@ -238,9 +249,6 @@ export async function initializeOpenAIIdentities(
           ...(agent.agent.type === 'gpt-api'
             ? {
                 agent: {
-                  ...(sessionInstructions
-                    ? { instructions: sessionInstructions }
-                    : {}),
                   ...(agent.agent.effort
                     ? { reasoning: { effort: agent.agent.effort } }
                     : {}),
@@ -264,9 +272,6 @@ export async function initializeOpenAIIdentities(
           {
             agent: {
               model: agent.agent.id,
-              ...(sessionInstructions
-                ? { instructions: sessionInstructions }
-                : {}),
               ...(agent.agent.effort
                 ? { reasoning: { effort: agent.agent.effort } }
                 : {}),
