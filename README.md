@@ -73,9 +73,13 @@ Template changes therefore affect future provider turns, and operators are
 responsible for reviewing those changes during an upgrade. The role template
 supersedes the former per-agent YAML `instructions` setting.
 
-Instruction-capable GPT and Codex adapters receive the role template together
-with Octagon's response contract. Kindroid's API does not expose a system
-instruction surface, so Octagon records its role but the corresponding
+The `gpt` Responses and Codex plan adapters receive the role template together
+with Octagon's response contract. New `gpt-api` hosted sessions omit custom
+instructions entirely; their role assignment remains in the database for
+future use. Octagon still validates every returned action and destination.
+Existing hosted sessions with custom instructions must be replaced because the
+Agents API cannot update those instructions. Kindroid's API does not expose a
+system instruction surface, so Octagon records its role but the corresponding
 behavior must be maintained in Kindroid's own context configuration.
 
 ```yaml

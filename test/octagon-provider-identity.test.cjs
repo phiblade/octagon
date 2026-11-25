@@ -109,8 +109,7 @@ test('new GPT and Codex identities are created once and reused durably', async (
     });
     assert.equal(codex.body.agent.model, 'gpt-6.2-astra');
     assert.deepEqual(codex.body.agent.reasoning, { effort: 'high' });
-    assert.match(codex.body.agent.instructions, /action: reply/);
-    assert.match(codex.body.agent.instructions, /^You are an engineer/);
+    assert.equal(codex.body.agent.instructions, undefined);
     assert.deepEqual(codex.body.vault_ids, ['vault_created']);
     const credential = requests.find((request) =>
       request.url.endsWith('/vaults/vault_created/credentials'),
@@ -206,7 +205,7 @@ test('existing unrestricted Codex sessions reject secrets before vault work', as
   }
 });
 
-test('a configured identity is recorded and receives the current response contract', async () => {
+test('a configured hosted identity keeps instructions empty across startup', async () => {
   const c = openaiAgents();
   const store = ledger(c);
   store.auditProviderState('host', 'gpt', 'gpt-5.1');
@@ -222,17 +221,21 @@ test('a configured identity is recorded and receives the current response contra
       store,
       {
         fetch: async (input, init) => {
-          requests.push({ url: String(input), body: JSON.parse(init.body) });
+          requests.push({
+            url: String(input),
+            body: init.body ? JSON.parse(init.body) : undefined,
+          });
           return Response.json({ id: 'sess_seeded', status: 'idle' });
         },
       },
     );
     assert.equal(store.providerState('host').remote_id, 'conv_seeded');
     assert.equal(store.providerState('guest').remote_id, 'sess_seeded');
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, 2);
     assert.match(requests[0].url, /sessions\/sess_seeded$/);
-    assert.match(requests[0].body.agent.instructions, /actions list/);
-    assert.match(requests[0].body.agent.instructions, /action: message/);
+    assert.equal(requests[0].body, undefined);
+    assert.match(requests[1].url, /sessions\/sess_seeded$/);
+    assert.equal(requests[1].body.agent.instructions, undefined);
     await initializeOpenAIIdentities(
       c,
       { host: 'sk-test', guest: 'sk-test' },
@@ -242,6 +245,28 @@ test('a configured identity is recorded and receives the current response contra
           throw new Error('Unchanged configuration should not call the API');
         },
       },
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test('existing hosted sessions with custom instructions require replacement', async () => {
+  const c = openaiAgents();
+  c.agents.host.agent.conversation_id = 'conv_seeded';
+  c.agents.guest.agent.session_id = 'sess_old';
+  c.agents.guest.secrets = [];
+  const store = ledger(c);
+  try {
+    await assert.rejects(
+      initializeOpenAIIdentities(c, { guest: 'sk-test' }, store, {
+        fetch: async () =>
+          Response.json({
+            id: 'sess_old',
+            agent: { instructions: 'Permitted agent aliases: apple, banana.' },
+          }),
+      }),
+      /old custom instructions; create a new session and database/,
     );
   } finally {
     store.close();
