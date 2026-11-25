@@ -47,6 +47,10 @@ export interface HubMessageReference {
   conversation_id: string;
 }
 
+export type PublicationDestination =
+  | { type: 'agent'; agent: string }
+  | { type: 'user'; protocol: string; user: string };
+
 /** Durable outbound text, independent of the hub that eventually publishes it. */
 export interface Publication {
   id: string;
@@ -56,7 +60,7 @@ export interface Publication {
   nonce: string;
   mention_ids: string[];
   /** Absent means reply to the conversation that produced the batch. */
-  destination?: { type: 'agent'; agent: string };
+  destination?: PublicationDestination;
   state: OperationState;
   attempts: number;
   checks: number;

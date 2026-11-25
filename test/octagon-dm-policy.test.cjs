@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   allowsDiscordDM,
   discordDirectRoute,
+  permittedDiscordRecipients,
   registeredAgentForBot,
   startupDiscordDMs,
 } = require('../dist/octagon/dm-policy');
@@ -24,6 +25,19 @@ test('DM whitelist and blacklist policies compose with blacklist precedence', ()
   assert.equal(allowsDiscordDM(c, 'host', '202'), false);
   assert.equal(allowsDiscordDM(c, 'missing', '200'), false);
   assert.equal(allowsDiscordDM(c, 'host', c.agents.host.discord_bot_id), false);
+});
+
+test('human recipients union whitelist and admitted users with blacklist veto', () => {
+  const c = config(2);
+  c.agents.host.dm_blacklist = ['201'];
+  assert.deepEqual(
+    permittedDiscordRecipients(c, 'host', [
+      '201',
+      '202',
+      c.agents.guest.discord_bot_id,
+    ]),
+    ['200', '202'],
+  );
 });
 
 test('startup opens external peers but never asks Discord for a bot-to-bot DM', () => {

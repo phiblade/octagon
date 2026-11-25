@@ -99,6 +99,7 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
   client.emit(Events.MessageCreate, discordMessage('200', '700', '1002'));
   assert.equal(bridge.scopes.length, 1);
   assert.equal(bridge.scopes[0].key, 'discord:direct:host:200');
+  assert.deepEqual(bridge.scopes[0].store.agentMessageTargets('host'), ['200']);
   await waitForImmediate();
   await bridge.stop();
 });
@@ -108,6 +109,7 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
   c.database_path = ':memory:';
   c.agents.host.dm_whitelist = ['200'];
   c.agents.guest.dm_whitelist = [c.agents.host.discord_bot_id];
+  const sent = [];
   const channel = {
     id: '700',
     recipientId: '200',
@@ -116,8 +118,24 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     isTextBased: () => true,
     isDMBased: () => true,
     isThread: () => false,
-    send: async () => {
-      throw new Error('No Discord reply expected');
+    send: async ({ content, nonce }) => {
+      sent.push(content);
+      return {
+        id: String(2000 + sent.length),
+        channelId: '700',
+        author: {
+          id: '900',
+          username: 'host',
+          globalName: null,
+        },
+        member: null,
+        content,
+        embeds: [],
+        createdTimestamp: 1,
+        editedTimestamp: null,
+        nonce,
+        inGuild: () => false,
+      };
     },
   };
   const host = new FakeDiscordClient(channel, '900');
@@ -143,7 +161,7 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
         requests.push(body);
         return new Response(
           body.ai_id === 'host'
-            ? 'actions:\n  - action: message\n    to: guest\n    text: Please inspect issue 42.\n'
+            ? "actions:\n  - action: message\n    to: guest\n    text: Please inspect issue 42.\n  - action: message\n    to: '200'\n    text: I delegated the issue.\n"
             : 'actions:\n  - action: reply\n    text: I am on it.\n',
         );
       },
@@ -171,8 +189,12 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     assert.equal(reciprocal.store.counts('host').pending, 1);
     assert.equal(reciprocal.store.nextDue('host'), 6000);
     assert.equal(requests.length, 2);
-    assert.deepEqual(parse(requests[0].message).allowed_recipients, ['guest']);
+    assert.deepEqual(parse(requests[0].message).allowed_recipients, [
+      '200',
+      'guest',
+    ]);
     assert.deepEqual(parse(requests[1].message).allowed_recipients, ['host']);
+    assert.deepEqual(sent, ['I delegated the issue.']);
     assert.deepEqual(host.createDMCalls, ['200']);
     assert.deepEqual(guest.createDMCalls, []);
   } finally {

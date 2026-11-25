@@ -27,7 +27,7 @@ interface DMEnvelope {
   messages: DMMessage[];
 }
 
-export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with an alias from the current request's allowed_recipients list in to and nonempty text to message that recipient; or action: note with nonempty text to save a private note. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
+export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with an alias or quoted Discord user ID from the current request's allowed_recipients list in to and nonempty text to message that recipient; or action: note with nonempty text to save a private note. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
 
 function singleLine(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]+/g, ' ');
@@ -207,8 +207,16 @@ function parseAction(value: unknown): DMAction | 'ignore' {
   if (typeof row.text !== 'string' || !row.text.trim())
     throw new Error('DM response text must be nonempty');
   if (row.action === 'message') {
-    if (typeof row.to !== 'string' || !/^[a-z][a-z0-9_]*$/.test(row.to))
-      throw new Error('Agent message target must be a valid alias');
+    if (
+      typeof row.to !== 'string' ||
+      !(
+        /^[a-z][a-z0-9_]*$/.test(row.to) ||
+        /^[1-9]\d{0,19}$/.test(row.to)
+      )
+    )
+      throw new Error(
+        'Message target must be an agent alias or quoted Discord user ID',
+      );
     return { action: 'message', to: row.to, text: row.text };
   }
   return { action: row.action as 'reply' | 'note', text: row.text };

@@ -32,7 +32,7 @@ function config(count = 1) {
   return c;
 }
 
-function fixture(t, c = config(), fault) {
+function fixture(t, c = config(), fault, storeOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'octagon-test-'));
   const path = join(dir, 'conversation.sqlite');
   const clock = new FakeClock();
@@ -48,7 +48,7 @@ function fixture(t, c = config(), fault) {
     () => clock.now(),
     fault,
     conversation,
-    { scope: conversation.id },
+    { scope: conversation.id, ...storeOptions },
   );
   const auditProviderStates = () => {
     for (const [id, agent] of Object.entries(c.agents)) {
@@ -87,7 +87,7 @@ function fixture(t, c = config(), fault) {
         () => clock.now(),
         fault,
         conversation,
-        { scope: conversation.id },
+        { scope: conversation.id, ...storeOptions },
       );
       auditProviderStates();
       return store;

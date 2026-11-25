@@ -38,6 +38,7 @@ test('DM store accepts only its allowlisted conversation and freezes prepared in
   assert.deepEqual(parse(batch.payload), {
     batch: batch.id,
     source: { type: 'dm', id: 'test:direct:host:200', name: 'alice' },
+    allowed_recipients: [],
     messages: [
       {
         at: '1970-01-01 00:00Z',
@@ -121,6 +122,49 @@ test('one provider result atomically prepares ordered replies, agent messages, a
   assert.equal(third.content, 'Delegation sent.');
   f.store.confirmPublication(third.id, 'reply-2');
   assert.equal(f.store.exchange(batch.id).complete, true);
+});
+
+test('expected cross-conversation echoes are already known to their author', (t) => {
+  const f = fixture(t);
+  f.store.expectOwnMessage('targeted-nonce', 'host');
+  assert.equal(
+    f.store.observe(
+      message('115', 'Outbound update.', {
+        author: agentParticipant('host'),
+        nonce: 'targeted-nonce',
+      }),
+    ),
+    'created',
+  );
+  assert.equal(f.store.counts('host').pending, 0);
+  assert.equal(f.store.nextDue('host'), null);
+});
+
+test('human message targets become durable user publications', (t) => {
+  const f = fixture(t, config(), undefined, {
+    messageRecipients: () => ['200'],
+    resolveMessageTarget: (_from, to) =>
+      to === '200'
+        ? { type: 'user', protocol: 'discord', user: to }
+        : undefined,
+  });
+  f.store.observe(message('114', 'Send me a separate update.'));
+  const batch = ready(f, 'host');
+  assert.deepEqual(parse(batch.payload).allowed_recipients, ['200']);
+  f.store.begin('batches', batch.id);
+  f.store.confirmAgent(batch.id, {
+    text: `actions:
+  - action: message
+    to: '200'
+    text: Separate update.
+`,
+  });
+
+  assert.deepEqual(f.store.nextPublication(batch.id).destination, {
+    type: 'user',
+    protocol: 'discord',
+    user: '200',
+  });
 });
 
 test('an unauthorized agent target rejects the entire provider result', (t) => {

@@ -99,6 +99,20 @@ test('DM responses accept transactional action lists and version-1 replies', () 
       ],
     },
   );
+  assert.deepEqual(
+    parseDMResponse(
+      "actions:\n  - action: message\n    to: '1064347961309540424'\n    text: Hello.\n",
+    ),
+    {
+      actions: [
+        {
+          action: 'message',
+          to: '1064347961309540424',
+          text: 'Hello.',
+        },
+      ],
+    },
+  );
   assert.deepEqual(parseDMResponse('actions: []\n'), { actions: [] });
   assert.deepEqual(parseDMResponse('action: ignore\n'), { actions: [] });
 });
@@ -116,6 +130,11 @@ test('DM responses reject ambiguous or malformed action lists', () => {
   assert.throws(() =>
     parseDMResponse(
       'actions:\n  - action: message\n    to: Bad Alias\n    text: hi\n',
+    ),
+  );
+  assert.throws(() =>
+    parseDMResponse(
+      'actions:\n  - action: message\n    to: 1064347961309540424\n    text: hi\n',
     ),
   );
   assert.throws(() => parseDMResponse('actions: []\naction: ignore\n'));
