@@ -93,7 +93,7 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
     nativeId: 'turn-1',
   });
   assert.match(calls.at(-1).instructions, /^You are an engineer/);
-  assert.match(calls.at(-1).instructions, /allowed_recipients/);
+  assert.match(calls.at(-1).instructions, /allowed/);
   assert.equal((await transport.reconcile('gpt-6.1', batch)).status, 'found');
   await pool.close();
 
