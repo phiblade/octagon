@@ -169,8 +169,8 @@ feature.
 ## Transactional action outbox
 
 A DM response is an ordered YAML `actions` list. `reply` targets the originating
-conversation, `message` targets a permitted registered agent alias, and `note`
-stores private state. An empty list acknowledges input without output. Octagon
+conversation, `message` targets a permitted agent alias or quoted Discord user
+ID, and `note` stores private state. An empty list acknowledges input without output. Octagon
 validates every action before advancing the input receipt, then commits the
 receipt, private notes, and all outbound publications in one SQLite transaction.
 
@@ -181,13 +181,14 @@ directed internal conversation and the publication ID as their idempotency key.
 A lost acknowledgment is reconciled against that internal inbox rather than
 blindly resubmitted.
 
-Every turn carries an `allowed_recipients` alias list. A registered agent is
-included when its inbound DM policy admits the sender, when it has previously
-contacted the sender, or when the sender explicitly configures its alias in
-`allowed_recipients`. An explicit blacklist remains a final veto. This dynamic
-capability list avoids stale provider-session instructions while preserving one
-admission model and Discord's unsupported bot-to-bot DM boundary. Internal
-conversations and prior contacts are durable across restart.
+Every turn carries an `allowed_recipients` list. Registered agents use aliases
+and are included when their inbound DM policy admits the sender, when they have
+previously contacted the sender, or when the sender explicitly configures their
+alias. Whitelisted and previously admitted humans use quoted Discord user IDs.
+Agent destinations route internally; human destinations open or reuse a Discord
+DM. An explicit blacklist remains the final veto. The dynamic capability list
+avoids stale provider-session instructions, and prior contacts remain durable
+across restart.
 
 DM admission is also hub-boundary policy. Each agent defines a whitelist, a
 blacklist, or both; blacklist denial takes precedence. Discord users permitted
