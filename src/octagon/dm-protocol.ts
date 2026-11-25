@@ -21,13 +21,13 @@ interface DMMessage {
 
 interface DMEnvelope {
   batch: string;
-  source: { type: 'dm'; id: string; name: string };
-  allowed_recipients: string[];
+  source: { type: 'dm' | 'room'; id: string; name: string };
+  allowed: string[];
   messages_remaining?: number;
   messages: DMMessage[];
 }
 
-export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with an alias or quoted Discord user ID from the current request's allowed_recipients list in to and nonempty text to message that recipient; or action: note with nonempty text to save a private note. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
+export const responseInstructions = `Respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with an exact destination from the current request's allowed list in to and nonempty text to send there; or action: note with nonempty text to save a private note. The allowed list is authoritative for this turn: @name addresses a registered agent, @digits a Discord user ID, #name a configured room alias, and #digits a Discord room ID. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
 
 function singleLine(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]+/g, ' ');
@@ -106,14 +106,15 @@ function envelope(
   id: string,
   channel: string,
   name: string,
-  allowedRecipients: string[],
+  allowed: string[],
   messages: DMMessage[],
+  sourceType: 'dm' | 'room',
   remaining: number,
 ): string {
   return stringifyEnvelope({
     batch: id,
-    source: { type: 'dm', id: channel, name: singleLine(name) },
-    allowed_recipients: allowedRecipients,
+    source: { type: sourceType, id: channel, name: singleLine(name) },
+    allowed,
     ...(remaining ? { messages_remaining: remaining } : {}),
     messages,
   });
@@ -127,7 +128,8 @@ export function assembleDMBatch(
   pending: StoredMessage[],
   maxChars: number,
   includeMessageIds = false,
-  allowedRecipients: string[] = [],
+  allowed: string[] = [],
+  sourceType: 'dm' | 'room' = 'dm',
 ): { payload: string; members: BatchMember[] } {
   const messages: DMMessage[] = [];
   const members: BatchMember[] = [];
@@ -140,9 +142,10 @@ export function assembleDMBatch(
         id,
         channel,
         name,
-        allowedRecipients,
+        allowed,
         [...messages, message(source, source.offset, end, includeMessageIds)],
         remaining,
+        sourceType,
       );
     };
     let end = source.content.length;
@@ -176,9 +179,10 @@ export function assembleDMBatch(
     id,
     channel,
     name,
-    allowedRecipients,
+    allowed,
     messages,
     pending.length - completed,
+    sourceType,
   );
   if (payload.length > maxChars)
     throw new Error('DM batch exceeded configured budget');
@@ -209,13 +213,10 @@ function parseAction(value: unknown): DMAction | 'ignore' {
   if (row.action === 'message') {
     if (
       typeof row.to !== 'string' ||
-      !(
-        /^[a-z][a-z0-9_]*$/.test(row.to) ||
-        /^[1-9]\d{0,19}$/.test(row.to)
-      )
+      !/^[@#](?:[a-z][a-z0-9_]*|[1-9]\d{0,19})$/.test(row.to)
     )
       throw new Error(
-        'Message target must be an agent alias or quoted Discord user ID',
+        'Message target must use @user or #room notation from allowed',
       );
     return { action: 'message', to: row.to, text: row.text };
   }
