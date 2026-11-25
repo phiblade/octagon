@@ -30,3 +30,19 @@ export function externalFailure(
 ): SafeDiagnosticError {
   return new SafeDiagnosticError(`${action}${externalErrorMetadata(error)}`);
 }
+
+
+/**
+ * Preserve actionable errors produced by Octagon and the local OS without
+ * allowing control characters to forge additional log lines.
+ */
+export function localFailure(
+  action: string,
+  error: unknown,
+): SafeDiagnosticError {
+  const raw = error instanceof Error ? error.message : '';
+  const detail =
+    raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 512) ||
+    'unknown local failure';
+  return new SafeDiagnosticError(`${action}: ${detail}`);
+}
