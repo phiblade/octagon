@@ -181,10 +181,12 @@ directed internal conversation and the publication ID as their idempotency key.
 A lost acknowledgment is reconciled against that internal inbox rather than
 blindly resubmitted.
 
-The recipient's existing DM policy authorizes an internal route: its whitelist
-or blacklist is evaluated against the sender agent's Discord bot ID. This keeps
-one admission model while avoiding Discord's unsupported bot-to-bot DM path.
-Internal conversations are registered durably and restored on startup.
+Every turn carries an `allowed_recipients` alias list. A registered agent is
+included when its inbound DM policy admits the sender or when it has previously
+contacted the sender. An explicit blacklist remains a final veto. This dynamic
+capability list avoids stale provider-session instructions while preserving one
+admission model and Discord's unsupported bot-to-bot DM boundary. Internal
+conversations and prior contacts are durable across restart.
 
 DM admission is also hub-boundary policy. Each agent defines a whitelist, a
 blacklist, or both; blacklist denial takes precedence. Discord users permitted
