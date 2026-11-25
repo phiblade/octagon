@@ -29,12 +29,12 @@ test('internal targets union current policy and prior contacts with blacklist ve
   c.agents.host.allowed = ['@visitor'];
   assert.deepEqual(permittedAgentTargets(c, 'host'), ['guest', 'visitor']);
   c.agents.host.allowed = [];
-  assert.deepEqual(permittedAgentTargets(c, 'host', ['@visitor']), [
+  assert.deepEqual(permittedAgentTargets(c, 'host', ['visitor']), [
     'guest',
     'visitor',
   ]);
   c.agents.visitor.dm_blacklist = [c.agents.host.discord_bot_id];
-  assert.deepEqual(permittedAgentTargets(c, 'host', ['@visitor']), ['guest']);
+  assert.deepEqual(permittedAgentTargets(c, 'host', ['visitor']), ['guest']);
   c.agents.guest.dm_blacklist = [c.agents.host.discord_bot_id];
   assert.deepEqual(permittedAgentTargets(c, 'host', ['guest', 'visitor']), []);
 });
