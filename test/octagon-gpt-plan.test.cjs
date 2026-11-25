@@ -8,6 +8,7 @@ const {
   OctagonGptPlanLocal,
 } = require('../dist/octagon/gpt-plan');
 const { AgentTurnTerminated, RetryLater } = require('../dist/native/types');
+const { SafeDiagnosticError } = require('../dist/octagon/diagnostics');
 const { config, fixture } = require('./helpers/octagon.cjs');
 
 function planConfig() {
@@ -126,10 +127,33 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
   await switched.close();
 });
 
+test('local startup identifies the agent and safe app-server failure', async (t) => {
+  const f = fixture(t, planConfig());
+  f.store.saveProviderState('host', '019_plan_thread');
+  const pool = new GptPlanLocalPool(f.c, f.store, {
+    signal: new AbortController().signal,
+    timeoutMs: 1000,
+    secretValues: { host: { github: 'github-secret' } },
+    createClient: () => ({
+      async resumeThread() {
+        throw new SafeDiagnosticError(
+          'Codex app-server thread/resume failed (code -32602)',
+        );
+      },
+      async close() {},
+    }),
+  });
+  await assert.rejects(
+    pool.initialize(),
+    /Cannot initialize ChatGPT-plan agent host: Codex app-server thread\/resume failed \(code -32602\)/,
+  );
+});
+
 test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async () => {
   const requests = [];
   let nextTurnId = 'turn-rpc';
   let completeTurn = true;
+  let rejectResume = false;
   let readTurns = [
     {
       id: 'turn-rpc',
@@ -180,7 +204,16 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
             },
           };
         queueMicrotask(() => {
-          child.stdout.write(`${JSON.stringify({ id: message.id, result })}\n`);
+          child.stdout.write(
+            `${JSON.stringify(
+              message.method === 'thread/resume' && rejectResume
+                ? {
+                    id: message.id,
+                    error: { code: -32602, message: 'secret from provider' },
+                  }
+                : { id: message.id, result },
+            )}\n`,
+          );
           if (message.method === 'turn/start' && completeTurn)
             child.stdout.write(
               `${JSON.stringify({
@@ -229,6 +262,19 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
     sandbox: 'danger-full-access',
     fast: true,
   });
+  rejectResume = true;
+  await assert.rejects(
+    app.resumeThread({
+      threadId: '019_rpc_thread',
+      model: 'gpt-6.1',
+      instructions: 'Be useful.',
+      workspace: '/workspace/repository',
+    }),
+    (error) =>
+      error.message === 'Codex app-server thread/resume failed (code -32602)' &&
+      !error.message.includes('secret from provider'),
+  );
+  rejectResume = false;
   const start = requests.find((request) => request.method === 'thread/start');
   assert.equal(start.params.sandbox, 'danger-full-access');
   assert.equal(start.params.serviceTier, 'priority');
