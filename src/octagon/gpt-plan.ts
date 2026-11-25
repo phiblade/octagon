@@ -10,7 +10,7 @@ import {
 } from '../native/types';
 import { dmResponseInstructionsFor } from './dm-protocol';
 import { permittedAgentTargets } from './agent-routing';
-import { OctagonConfig } from './config';
+import { AgentSandbox, OctagonConfig } from './config';
 import { externalFailure, SafeDiagnosticError } from './diagnostics';
 import { ConversationStore } from './store';
 
@@ -46,6 +46,8 @@ export interface GptPlanLocalAppServer {
     effort?: string;
     instructions: string;
     workspace: string;
+    sandbox?: AgentSandbox;
+    fast?: boolean;
   }): Promise<string>;
   resumeThread(input: {
     threadId: string;
@@ -53,6 +55,8 @@ export interface GptPlanLocalAppServer {
     effort?: string;
     instructions: string;
     workspace: string;
+    sandbox?: AgentSandbox;
+    fast?: boolean;
   }): Promise<string>;
   runTurn(
     threadId: string,
@@ -234,12 +238,15 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     model: string;
     instructions: string;
     workspace: string;
+    sandbox?: AgentSandbox;
+    fast?: boolean;
   }) {
     return {
       model: input.model,
       cwd: input.workspace,
       approvalPolicy: 'never',
-      sandbox: 'workspace-write',
+      sandbox: input.sandbox ?? 'workspace-write',
+      serviceTier: input.fast ? 'priority' : null,
       developerInstructions: input.instructions,
     };
   }
@@ -249,6 +256,8 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     effort?: string;
     instructions: string;
     workspace: string;
+    sandbox?: AgentSandbox;
+    fast?: boolean;
   }): Promise<string> {
     await this.initialized;
     const result = (await this.request(
@@ -265,6 +274,8 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     effort?: string;
     instructions: string;
     workspace: string;
+    sandbox?: AgentSandbox;
+    fast?: boolean;
   }): Promise<string> {
     await this.initialized;
     const result = (await this.request('thread/resume', {
@@ -430,6 +441,8 @@ export class GptPlanLocalPool {
           effort: agent.agent.effort,
           instructions,
           workspace,
+          sandbox: agent.agent.sandbox ?? 'workspace-write',
+          fast: agent.agent.fast ?? false,
         };
         const threadId = state.remote_id
           ? await client.resumeThread({ threadId: state.remote_id, ...input })
