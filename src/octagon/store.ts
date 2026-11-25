@@ -50,6 +50,31 @@ interface Receipt {
 
 type Tombstone = HubMessageReference;
 
+function compatibleConversationIdentity(
+  previous: Conversation | null,
+  current: Conversation | null,
+): boolean {
+  if (JSON.stringify(previous) === JSON.stringify(current)) return true;
+  if (previous?.kind !== 'room' || current?.kind !== 'room') return false;
+  const { participants: oldParticipants, ...oldRoom } = previous;
+  const { participants: newParticipants, ...newRoom } = current;
+  if (JSON.stringify(oldRoom) !== JSON.stringify(newRoom)) return false;
+  const oldIds = new Set(oldParticipants.map((participant) => participant.id));
+  return (
+    oldParticipants.every((participant) =>
+      newParticipants.some(
+        (candidate) =>
+          candidate.id === participant.id &&
+          JSON.stringify(candidate) === JSON.stringify(participant),
+      ),
+    ) &&
+    newParticipants.every(
+      (participant) =>
+        oldIds.has(participant.id) || participant.kind === 'agent',
+    )
+  );
+}
+
 export interface AgentState {
   id: string;
   /** Inclusive first message; fixed once the agent observes eligible new context. */
@@ -298,25 +323,31 @@ export class ConversationStore {
         } | null = existing ? JSON.parse(existing.identity) : null;
         if (
           previous &&
-          (JSON.stringify(previous.conversation) !==
-            JSON.stringify(conversation ?? null) ||
-            previous.agents.some(
-              (old) =>
-                !roster.some(
-                  (current) =>
-                    current[0] === old[0] &&
-                    current[2] === old[2] &&
-                    (current[1] === old[1] ||
-                      ['gpt', 'gpt-api', 'gpt-plan-local'].some(
-                        (type) =>
-                          current[1].startsWith(`${type}:`) &&
-                          old[1].startsWith(`${type}:`),
-                      )),
-                ),
-            ))
+          !compatibleConversationIdentity(
+            previous.conversation,
+            conversation ?? null,
+          )
         )
           throw new Error(
-            'Conversation/agent identity changed; explicit migration required',
+            `Conversation identity changed in ${this.scope}; explicit migration required`,
+          );
+        const changedAgent = previous?.agents.find(
+          (old) =>
+            !roster.some(
+              (current) =>
+                current[0] === old[0] &&
+                current[2] === old[2] &&
+                (current[1] === old[1] ||
+                  ['gpt', 'gpt-api', 'gpt-plan-local'].some(
+                    (type) =>
+                      current[1].startsWith(`${type}:`) &&
+                      old[1].startsWith(`${type}:`),
+                  )),
+            ),
+        );
+        if (changedAgent)
+          throw new Error(
+            `Agent ${changedAgent[0]} was removed or its provider/account identity changed in ${this.scope}; explicit migration required`,
           );
         const known = new Set(previous?.agents.map(([id]) => id));
         const joiningAfter =

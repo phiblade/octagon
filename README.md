@@ -270,6 +270,8 @@ is renamed.
 A room message is stored once as unread context for every participating agent.
 Every new message schedules a batch for each participant except its author.
 Messages arriving while an agent is busy are included at its next opportunity.
+New participants start with future room messages; existing room history remains
+attached to the original participants.
 An agent's `reply` returns to that room. An `action: message` to an allowed
 `#room` likewise reaches the other participating agents.
 Room visibility does not make arbitrary human members DM-contactable.
