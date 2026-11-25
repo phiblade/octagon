@@ -5,6 +5,8 @@ import { OctagonConfig, resolveCredentials, validateConfig } from './config';
 import { externalFailure } from './diagnostics';
 import {
   allowsDiscordDM,
+  discordDirectRoute,
+  permittedDiscordRecipients,
   registeredAgentForBot,
   startupDiscordDMs,
 } from './dm-policy';
@@ -33,6 +35,7 @@ interface Scope {
   key: string;
   store: ConversationStore;
   runtime: ConversationRuntime;
+  publication?: PublicationTransport;
   available(agent: string): boolean;
   refresh(): void;
   whenReady: Promise<void>;
@@ -120,6 +123,40 @@ export function createConversationBridge(
       from,
       [...(previousContacts.get(from) ?? [])],
     ).includes(to);
+  const admittedDiscordUsers = (agent: string) =>
+    root
+      .registeredConversations()
+      .map(discordDirectRoute)
+      .filter(
+        (route): route is NonNullable<typeof route> => route?.agent === agent,
+      )
+      .map((route) => route.userId);
+  const discordRecipients = (agent: string) =>
+    permittedDiscordRecipients(config, agent, admittedDiscordUsers(agent));
+  const canMessageDiscordUser = (agent: string, userId: string) =>
+    discordRecipients(agent).includes(userId);
+  const messageRecipients = (agent: string) =>
+    [
+      ...new Set([
+        ...permittedAgentTargets(
+          config,
+          agent,
+          [...(previousContacts.get(agent) ?? [])],
+        ),
+        ...discordRecipients(agent),
+      ]),
+    ].sort();
+  const resolveMessageTarget = (from: string, to: string) => {
+    const registered = registeredAgentForBot(config, to);
+    const agent = registered ?? (config.agents[to] ? to : undefined);
+    if (agent)
+      return canMessageAgent(from, agent)
+        ? { type: 'agent' as const, agent }
+        : undefined;
+    return /^[1-9]\d{0,19}$/.test(to) && canMessageDiscordUser(from, to)
+      ? { type: 'user' as const, protocol: 'discord', user: to }
+      : undefined;
+  };
   const fatal = () => {
     failed = true;
     void stop();
@@ -204,21 +241,75 @@ export function createConversationBridge(
       throw new PermanentFailure('Internal agent route is not permitted');
     return { status: 'unknown' as const };
   };
+  let openDiscordUser: (
+    agent: string,
+    userId: string,
+  ) => Promise<Scope | undefined>;
+  const withoutDestination = (publication: Publication): Publication => {
+    const copy = { ...publication };
+    delete copy.destination;
+    return copy;
+  };
+  const deliverDiscordUser = async (
+    sender: string,
+    userId: string,
+    publication: Publication,
+  ) => {
+    const registered = registeredAgentForBot(config, userId);
+    if (registered) return deliverInternal(sender, registered, publication);
+    if (!canMessageDiscordUser(sender, userId))
+      throw new PermanentFailure('Discord user route is not permitted');
+    const scope = await openDiscordUser(sender, userId);
+    if (!scope?.publication)
+      throw new PermanentFailure('Discord user route is unavailable');
+    return scope.publication.publish(scope.key, withoutDestination(publication));
+  };
+  const reconcileDiscordUser = async (
+    sender: string,
+    userId: string,
+    publication: Publication,
+  ) => {
+    const registered = registeredAgentForBot(config, userId);
+    if (registered) return reconcileInternal(sender, registered, publication);
+    if (!canMessageDiscordUser(sender, userId))
+      throw new PermanentFailure('Discord user route is not permitted');
+    const scope = await openDiscordUser(sender, userId);
+    if (!scope?.publication)
+      throw new PermanentFailure('Discord user route is unavailable');
+    return scope.publication.reconcile(
+      scope.key,
+      withoutDestination(publication),
+    );
+  };
   const routePublications = (
     sender: string,
     currentRecipient: string | undefined,
     current: PublicationTransport,
   ): PublicationTransport => ({
     publish(conversationId, publication) {
-      const recipient = publication.destination?.agent ?? currentRecipient;
-      return recipient
-        ? deliverInternal(sender, recipient, publication)
+      const destination = publication.destination;
+      if (destination?.type === 'agent')
+        return deliverInternal(sender, destination.agent, publication);
+      if (destination?.type === 'user') {
+        if (destination.protocol !== 'discord')
+          throw new PermanentFailure('Unsupported user-message protocol');
+        return deliverDiscordUser(sender, destination.user, publication);
+      }
+      return currentRecipient
+        ? deliverInternal(sender, currentRecipient, publication)
         : current.publish(conversationId, publication);
     },
     reconcile(conversationId, publication) {
-      const recipient = publication.destination?.agent ?? currentRecipient;
-      return recipient
-        ? reconcileInternal(sender, recipient, publication)
+      const destination = publication.destination;
+      if (destination?.type === 'agent')
+        return reconcileInternal(sender, destination.agent, publication);
+      if (destination?.type === 'user') {
+        if (destination.protocol !== 'discord')
+          throw new PermanentFailure('Unsupported user-message protocol');
+        return reconcileDiscordUser(sender, destination.user, publication);
+      }
+      return currentRecipient
+        ? reconcileInternal(sender, currentRecipient, publication)
         : current.reconcile(conversationId, publication);
     },
   });
@@ -245,7 +336,14 @@ export function createConversationBridge(
       () => clock.now(),
       undefined,
       conversation,
-      { scope: key, shared: root, canMessageAgent, agentAliases: ids },
+      {
+        scope: key,
+        shared: root,
+        canMessageAgent,
+        agentAliases: ids,
+        messageRecipients,
+        resolveMessageTarget,
+      },
     );
     const status = statuses.reporter(agent, key);
     let discord: ReturnType<typeof connectOctagonDiscord>;
@@ -297,6 +395,7 @@ export function createConversationBridge(
         key,
         store,
         runtime,
+        publication: discord.publication,
         available: (id) => discord.available(id),
         refresh: () => discord.refresh(),
         whenReady: discord.whenReady,
@@ -328,7 +427,14 @@ export function createConversationBridge(
       () => clock.now(),
       undefined,
       conversation,
-      { scope: key, shared: root, canMessageAgent, agentAliases: ids },
+      {
+        scope: key,
+        shared: root,
+        canMessageAgent,
+        agentAliases: ids,
+        messageRecipients,
+        resolveMessageTarget,
+      },
     );
     if (store.hasAgentContact(sender)) recordAgentContact(recipient, sender);
     const status = statuses.reporter(recipient, key);
@@ -389,17 +495,28 @@ export function createConversationBridge(
     }
   }
 
-  const open = async (
+  openDiscordUser = async (
     agent: string,
     userId: string,
   ): Promise<Scope | undefined> => {
     // Discord cannot create bot-to-bot DMs. Registered bot IDs are retained as
     // internal routing permissions for the agent-to-agent outbox.
     if (registeredAgentForBot(config, userId)) return undefined;
+    const existing = scopes.find(
+      (scope) => scope.key === `discord:direct:${agent}:${userId}`,
+    );
+    if (existing) return existing;
     try {
       const channel = await clients[agent].users.createDM(userId);
       if (stopped) return undefined;
-      return addDiscord(channel.id, [agent], userId);
+      const scope = addDiscord(channel.id, [agent], userId);
+      root.registerConversations([
+        ...new Set([...root.registeredConversations(), scope.key]),
+      ]);
+      scope.refresh();
+      await scope.whenReady;
+      if (running) scope.runtime.start();
+      return scope;
     } catch (error) {
       throw externalFailure(
         `Cannot open Discord DM for agent ${agent} and user ${userId}`,
@@ -578,7 +695,7 @@ export function createConversationBridge(
                 config,
                 registered,
               ))
-                await open(agent, userId);
+                await openDiscordUser(agent, userId);
               for (const { agent, message } of buffered)
                 if (
                   !message.inGuild() &&
