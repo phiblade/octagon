@@ -29,6 +29,26 @@ export function registeredAgentForBot(
   )?.[0];
 }
 
+/** Whitelisted and previously admitted humans are addressable; blacklists revoke. */
+export function permittedDiscordRecipients(
+  config: OctagonConfig,
+  agentId: string,
+  admittedUsers: string[] = [],
+): string[] {
+  const agent = config.agents[agentId];
+  if (!agent) return [];
+  return [
+    ...new Set([...(agent.dm_whitelist ?? []), ...admittedUsers]),
+  ]
+    .filter(
+      (userId) =>
+        userId !== agent.discord_bot_id &&
+        !registeredAgentForBot(config, userId) &&
+        !agent.dm_blacklist?.includes(userId),
+    )
+    .sort();
+}
+
 export function discordDirectRoute(id: string): DiscordDirectRoute | undefined {
   const match = /^discord:direct:([a-z][a-z0-9_]*):([1-9]\d{0,19})$/.exec(id);
   return match ? { agent: match[1], userId: match[2] } : undefined;
