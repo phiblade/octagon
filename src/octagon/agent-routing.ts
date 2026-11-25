@@ -29,17 +29,24 @@ export function agentDirectRoute(id: string): AgentDirectRoute | undefined {
   return match ? { recipient: match[1], sender: match[2] } : undefined;
 }
 
-/** A target's inbound DM policy authorizes messages from the sender's bot identity. */
+/**
+ * A target is reachable when its inbound policy admits the sender or it has
+ * contacted the sender before. An explicit blacklist remains a final veto.
+ */
 export function permittedAgentTargets(
   config: OctagonConfig,
   sender: string,
+  previousContacts: string[] = [],
 ): string[] {
   const botId = config.agents[sender]?.discord_bot_id;
   if (!botId) return [];
+  const contacts = new Set(previousContacts);
   return Object.keys(config.agents)
-    .filter(
-      (recipient) =>
-        recipient !== sender && allowsDiscordDM(config, recipient, botId),
-    )
+    .filter((recipient) => {
+      if (recipient === sender) return false;
+      const target = config.agents[recipient];
+      if (target.dm_blacklist?.includes(botId)) return false;
+      return allowsDiscordDM(config, recipient, botId) || contacts.has(recipient);
+    })
     .sort();
 }
