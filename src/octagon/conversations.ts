@@ -392,6 +392,7 @@ export function createConversationBridge(
       {
         scope: key,
         shared: root,
+        bootstrap: true,
         canMessageAgent,
         agentAliases: ids,
         messageRecipients,
@@ -492,6 +493,7 @@ export function createConversationBridge(
       {
         scope: key,
         shared: root,
+        bootstrap: true,
         canMessageAgent,
         agentAliases: ids,
         messageRecipients,
@@ -584,6 +586,7 @@ export function createConversationBridge(
       {
         scope: key,
         shared: root,
+        bootstrap: true,
         canMessageAgent,
         agentAliases: ids,
         messageRecipients,

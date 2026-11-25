@@ -14,6 +14,24 @@ const {
 const { ConversationStore } = require('../dist/octagon/store');
 const { config, fixture, message, ready } = require('./helpers/octagon.cjs');
 
+test('first agent turn carries one durable Octagon system message', (t) => {
+  const f = fixture(t, config(), undefined, { bootstrap: true });
+  f.store.observe(message('100', 'First request'));
+  const first = ready(f);
+  const envelope = parse(first.payload);
+  assert.equal(envelope.system.source, 'octagon:bootstrap:host');
+  assert.match(envelope.system.text, /^You are a generalist/);
+  assert.match(envelope.system.text, /actions list/);
+  assert.equal(envelope.messages[0].text, 'First request');
+
+  f.reopen();
+  assert.equal(f.store.prepare('host').payload, first.payload);
+  f.store.begin('batches', first.id);
+  f.store.confirmAgent(first.id, { text: 'actions: []' });
+  f.store.observe(message('101', 'Second request'));
+  assert.equal(parse(ready(f).payload).system, undefined);
+});
+
 test('DM store accepts only its allowlisted conversation and freezes prepared input', (t) => {
   const f = fixture(t);
   assert.equal(

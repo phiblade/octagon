@@ -75,8 +75,11 @@ supersedes the former per-agent YAML `instructions` setting.
 
 The `gpt` Responses and Codex plan adapters receive the role template together
 with Octagon's response contract. New `gpt-api` hosted sessions omit custom
-instructions entirely; their role assignment remains in the database for
-future use. Octagon still validates every returned action and destination.
+instructions entirely. On the first provider turn, the gateway includes a
+durable `system` entry sourced from `octagon:bootstrap:<agent>` with the role
+and response contract. This is an Octagon-origin message inside the normal
+provider input, not a provider-level system role. Octagon validates every
+returned action and destination.
 Existing hosted sessions with custom instructions must be replaced because the
 Agents API cannot update those instructions. Kindroid's API does not expose a
 system instruction surface, so Octagon records its role but the corresponding

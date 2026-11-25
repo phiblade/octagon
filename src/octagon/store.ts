@@ -17,6 +17,7 @@ import {
   DMAction,
   DMResponse,
   parseDMResponse,
+  bootstrapInstructions,
 } from './dm-protocol';
 import {
   Conversation,
@@ -141,6 +142,7 @@ interface SharedDatabase {
 export interface ConversationStoreOptions {
   scope?: string;
   shared?: ConversationStore;
+  bootstrap?: boolean;
   canMessageAgent?: (from: string, to: string) => boolean;
   agentAliases?: string[];
   messageRecipients?: (from: string) => string[];
@@ -156,6 +158,7 @@ export class ConversationStore {
   private path: string;
   private database: SharedDatabase;
   private scope: string;
+  private bootstrap: boolean;
   private claimed = false;
   private closed = false;
   private readonly canMessageAgent: (from: string, to: string) => boolean;
@@ -193,6 +196,7 @@ export class ConversationStore {
           : undefined;
       });
     this.scope = options.scope ?? conversation?.id ?? 'ledger';
+    this.bootstrap = options.bootstrap ?? false;
     if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
     if (options.shared) {
       if (options.shared.closed)
@@ -1118,6 +1122,16 @@ export class ConversationStore {
       const schedule = this.schedule(agent);
       const id = randomUUID();
       const state = this.state();
+      const bootstrapId = `ledger|bootstrap:${agent}`;
+      const firstTurn =
+        this.bootstrap &&
+        !this.db.prepare('SELECT 1 FROM meta WHERE id=?').get(bootstrapId);
+      const system = firstTurn
+        ? {
+            source: `octagon:bootstrap:${agent}`,
+            text: `${this.roleInstructions(agent)}\n\n${bootstrapInstructions}`,
+          }
+        : undefined;
       const assembled = assembleDMBatch(
         id,
         this.conversation!.id,
@@ -1132,6 +1146,7 @@ export class ConversationStore {
         false,
         this.agentMessageTargets(agent),
         this.conversation!.kind === 'room' ? 'room' : 'dm',
+        system,
       );
       const operation: Exchange = {
         id,
@@ -1150,6 +1165,10 @@ export class ConversationStore {
         complete: false,
       };
       this.put('batches', id, operation);
+      if (firstTurn)
+        this.db
+          .prepare('INSERT INTO meta(id,data) VALUES(?,?)')
+          .run(bootstrapId, JSON.stringify({ batch: id }));
       return operation;
     });
   }
