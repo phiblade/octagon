@@ -181,13 +181,17 @@ export class ConversationStore {
     this.messageRecipients =
       options.messageRecipients ??
       ((from) =>
-        this.agentAliases.filter((to) => this.canMessageAgent(from, to)));
+        this.agentAliases
+          .filter((to) => this.canMessageAgent(from, to))
+          .map((to) => `@${to}`));
     this.resolveMessageTarget =
       options.resolveMessageTarget ??
-      ((from, to) =>
-        this.canMessageAgent(from, to)
-          ? { type: 'agent' as const, agent: to }
-          : undefined);
+      ((from, to) => {
+        const agent = /^@[a-z][a-z0-9_]*$/.test(to) ? to.slice(1) : undefined;
+        return agent && this.canMessageAgent(from, agent)
+          ? { type: 'agent' as const, agent }
+          : undefined;
+      });
     this.scope = options.scope ?? conversation?.id ?? 'ledger';
     if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
     if (options.shared) {
