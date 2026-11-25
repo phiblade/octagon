@@ -90,14 +90,9 @@ test('internal agent delivery and prior contact survive restart', (t) => {
     );
     assert.equal(store.hasAgentContact('host'), true);
     store.close();
-    store = new ConversationStore(
-      path,
-      c,
-      () => now,
-      undefined,
-      conversation,
-      { scope: conversation.id },
-    );
+    store = new ConversationStore(path, c, () => now, undefined, conversation, {
+      scope: conversation.id,
+    });
     assert.equal(store.hasAgentContact('host'), true);
   } finally {
     store.close();

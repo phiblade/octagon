@@ -41,7 +41,12 @@ export function localFailure(
 ): SafeDiagnosticError {
   const raw = error instanceof Error ? error.message : '';
   const detail =
-    raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 512) ||
-    'unknown local failure';
+    Array.from(raw, (character) => {
+      const code = character.codePointAt(0)!;
+      return code <= 0x1f || code === 0x7f ? ' ' : character;
+    })
+      .join('')
+      .trim()
+      .slice(0, 512) || 'unknown local failure';
   return new SafeDiagnosticError(`${action}: ${detail}`);
 }

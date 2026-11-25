@@ -663,8 +663,11 @@ export function validateConfig(value: unknown): OctagonConfig {
           `agents.${id}.allowed references an unknown agent ${target}`,
         );
       if (target.startsWith('#')) {
-        const room = rooms[reference] ??
-          Object.values(rooms).find((candidate) => candidate.room_id === reference);
+        const room =
+          rooms[reference] ??
+          Object.values(rooms).find(
+            (candidate) => candidate.room_id === reference,
+          );
         if (!room)
           throw new Error(
             `agents.${id}.allowed references an unknown room ${target}`,
@@ -675,9 +678,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     for (const field of ['agent_whitelist', 'agent_blacklist'] as const)
       for (const agent of room[field] ?? [])
         if (!Object.prototype.hasOwnProperty.call(agents, agent))
-          throw new Error(
-            `rooms.${name}.${field} references an unknown agent`,
-          );
+          throw new Error(`rooms.${name}.${field} references an unknown agent`);
     const participants = keys.filter(
       (agent) =>
         !room.agent_blacklist?.includes(agent) &&

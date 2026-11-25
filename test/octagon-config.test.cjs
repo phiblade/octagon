@@ -38,10 +38,7 @@ test('configured recipient aliases reference other registered agents', () => {
   config.agents.other = other;
   config.agents.agent.allowed = ['@other'];
 
-  assert.deepEqual(
-    validateConfig(config).agents.agent.allowed,
-    ['@other'],
-  );
+  assert.deepEqual(validateConfig(config).agents.agent.allowed, ['@other']);
 
   const unknown = structuredClone(config);
   unknown.agents.agent.allowed = ['@missing'];
@@ -60,11 +57,7 @@ test('rooms and unified allowed targets validate aliases and IDs', () => {
     room_id: '701',
     agent_whitelist: ['agent'],
   };
-  config.agents.agent.allowed = [
-    '@800',
-    '#engineering',
-    '#701',
-  ];
+  config.agents.agent.allowed = ['@800', '#engineering', '#701'];
   const validated = validateConfig(config);
   assert.deepEqual(validated.agents.agent.allowed, [
     '@800',

@@ -131,11 +131,9 @@ export function createConversationBridge(
     previousContacts.set(recipient, contacts);
   };
   const canMessageAgent = (from: string, to: string) =>
-    permittedAgentTargets(
-      config,
-      from,
-      [...(previousContacts.get(from) ?? [])],
-    ).includes(to);
+    permittedAgentTargets(config, from, [
+      ...(previousContacts.get(from) ?? []),
+    ]).includes(to);
   const admittedDiscordUsers = (agent: string) =>
     root
       .registeredConversations()
@@ -148,11 +146,9 @@ export function createConversationBridge(
   const messageRecipients = (agent: string) =>
     [
       ...new Set([
-        ...permittedAgentTargets(
-          config,
-          agent,
-          [...(previousContacts.get(agent) ?? [])],
-        ).map((target) => `@${target}`),
+        ...permittedAgentTargets(config, agent, [
+          ...(previousContacts.get(agent) ?? []),
+        ]).map((target) => `@${target}`),
         ...discordRecipients(agent).map((target) => `@${target}`),
         ...permittedRoomTargets(config, agent),
       ]),
@@ -265,10 +261,6 @@ export function createConversationBridge(
       throw new PermanentFailure('Internal agent route is not permitted');
     return { status: 'unknown' as const };
   };
-  let openDiscordUser: (
-    agent: string,
-    userId: string,
-  ) => Promise<Scope | undefined>;
   const withoutDestination = (publication: Publication): Publication => {
     const copy = { ...publication };
     delete copy.destination;
@@ -287,7 +279,10 @@ export function createConversationBridge(
     if (!scope?.publication)
       throw new PermanentFailure('Discord user route is unavailable');
     scope.store.expectOwnMessage(publication.nonce, sender);
-    return scope.publication.publish(scope.key, withoutDestination(publication));
+    return scope.publication.publish(
+      scope.key,
+      withoutDestination(publication),
+    );
   };
   const reconcileDiscordUser = async (
     sender: string,
@@ -654,7 +649,7 @@ export function createConversationBridge(
     }
   }
 
-  openDiscordUser = async (
+  const openDiscordUser = async (
     agent: string,
     userId: string,
   ): Promise<Scope | undefined> => {
