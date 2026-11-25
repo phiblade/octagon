@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parseConfig, resolveCredentials } from './config';
 import { createConversationBridge } from './conversations';
+import { localFailure } from './diagnostics';
 
 export function loadOctagonConfig(path: string) {
   let source: string;
@@ -61,10 +62,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     live = createConversationBridge(config, process.env, {
       onStopping: armDeadline,
     });
-  } catch {
-    throw new Error(
-      'Cannot initialize Octagon; check database path, ownership, schema and roster compatibility',
-    );
+  } catch (error) {
+    throw localFailure('Cannot initialize Octagon', error);
   }
   const stop = () => {
     armDeadline();
