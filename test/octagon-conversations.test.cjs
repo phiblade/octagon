@@ -67,6 +67,7 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
   c.database_path = ':memory:';
   delete c.agents.host.dm_whitelist;
   c.agents.host.dm_blacklist = ['201'];
+  const sent = [];
   const channel = {
     id: '700',
     recipientId: '200',
@@ -116,8 +117,24 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     isTextBased: () => true,
     isDMBased: () => true,
     isThread: () => false,
-    send: async () => {
-      throw new Error('No Discord reply expected');
+    send: async ({ content, nonce }) => {
+      sent.push(content);
+      return {
+        id: String(2000 + sent.length),
+        channelId: '700',
+        author: {
+          id: '900',
+          username: 'host',
+          globalName: null,
+        },
+        member: null,
+        content,
+        embeds: [],
+        createdTimestamp: 1,
+        editedTimestamp: null,
+        nonce,
+        inGuild: () => false,
+      };
     },
   };
   const host = new FakeDiscordClient(channel, '900');
@@ -143,7 +160,7 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
         requests.push(body);
         return new Response(
           body.ai_id === 'host'
-            ? 'actions:\n  - action: message\n    to: guest\n    text: Please inspect issue 42.\n'
+            ? "actions:\n  - action: message\n    to: guest\n    text: Please inspect issue 42.\n  - action: message\n    to: '200'\n    text: I delegated the issue.\n"
             : 'actions:\n  - action: reply\n    text: I am on it.\n',
         );
       },
@@ -171,8 +188,12 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     assert.equal(reciprocal.store.counts('host').pending, 1);
     assert.equal(reciprocal.store.nextDue('host'), 6000);
     assert.equal(requests.length, 2);
-    assert.deepEqual(parse(requests[0].message).allowed_recipients, ['guest']);
+    assert.deepEqual(parse(requests[0].message).allowed_recipients, [
+      '200',
+      'guest',
+    ]);
     assert.deepEqual(parse(requests[1].message).allowed_recipients, ['host']);
+    assert.deepEqual(sent, ['I delegated the issue.']);
     assert.deepEqual(host.createDMCalls, ['200']);
     assert.deepEqual(guest.createDMCalls, []);
   } finally {
