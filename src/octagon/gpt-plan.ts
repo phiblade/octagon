@@ -1,5 +1,6 @@
 import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import {
   AgentReply,
@@ -75,6 +76,7 @@ export interface GptPlanLocalAppServer {
 }
 
 interface Deferred {
+  method: string;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -159,12 +161,20 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     this.process.once('error', (error: NodeJS.ErrnoException) =>
       this.fail(
         error.code === 'ENOENT'
-          ? new PermanentFailure(`Codex executable not found: ${input.command}`)
+          ? new PermanentFailure(
+              existsSync(input.workspace)
+                ? `Codex executable not found: ${input.command}`
+                : `Codex workspace not found: ${input.workspace}`,
+            )
           : new Error('Codex app-server failed'),
       ),
     );
-    this.process.once('exit', () =>
-      this.fail(new Error('Codex app-server stopped')),
+    this.process.once('exit', (code) =>
+      this.fail(
+        new SafeDiagnosticError(
+          `Codex app-server stopped${code === null ? '' : ` (exit ${code})`}`,
+        ),
+      ),
     );
     input.signal.addEventListener('abort', () => void this.close(), {
       once: true,
@@ -194,7 +204,15 @@ export class CodexAppServer implements GptPlanLocalAppServer {
       this.pending.delete(message.id);
       clearTimeout(deferred.timer);
       if (message.error)
-        deferred.reject(new Error('Codex app-server request failed'));
+        deferred.reject(
+          new SafeDiagnosticError(
+            `Codex app-server ${deferred.method} failed${
+              Number.isSafeInteger(message.error.code)
+                ? ` (code ${message.error.code})`
+                : ''
+            }`,
+          ),
+        );
       else deferred.resolve(message.result);
       return;
     }
@@ -229,10 +247,10 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error('Codex app-server request timed out'));
+        reject(new SafeDiagnosticError(`Codex app-server ${method} timed out`));
       }, this.requestTimeoutMs);
       timer.unref();
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject, timer });
       this.process.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
     });
   }
@@ -473,7 +491,9 @@ export class GptPlanLocalPool {
         error instanceof PermanentFailure ||
         error instanceof SafeDiagnosticError
       )
-        throw error;
+        throw new SafeDiagnosticError(
+          `Cannot initialize ChatGPT-plan agent ${initializing}: ${error.message}`,
+        );
       throw externalFailure(
         `Cannot initialize ChatGPT-plan agent${initializing ? ` ${initializing}` : ''}`,
         error,
