@@ -23,6 +23,7 @@ import {
   HubMessage,
   HubMessageReference,
   Publication,
+  PublicationDestination,
 } from './hub';
 
 interface Message extends HubMessage {
@@ -142,6 +143,11 @@ export interface ConversationStoreOptions {
   shared?: ConversationStore;
   canMessageAgent?: (from: string, to: string) => boolean;
   agentAliases?: string[];
+  messageRecipients?: (from: string) => string[];
+  resolveMessageTarget?: (
+    from: string,
+    to: string,
+  ) => PublicationDestination | undefined;
 }
 
 /** Durable state for one DM scope inside a shared Octagon database. */
@@ -154,6 +160,11 @@ export class ConversationStore {
   private closed = false;
   private readonly canMessageAgent: (from: string, to: string) => boolean;
   private readonly agentAliases: string[];
+  private readonly messageRecipients: (from: string) => string[];
+  private readonly resolveMessageTarget: (
+    from: string,
+    to: string,
+  ) => PublicationDestination | undefined;
 
   constructor(
     path: string,
@@ -167,6 +178,16 @@ export class ConversationStore {
       options.canMessageAgent ??
       ((from, to) => from !== to && this.config.agents[to] !== undefined);
     this.agentAliases = options.agentAliases ?? Object.keys(this.config.agents);
+    this.messageRecipients =
+      options.messageRecipients ??
+      ((from) =>
+        this.agentAliases.filter((to) => this.canMessageAgent(from, to)));
+    this.resolveMessageTarget =
+      options.resolveMessageTarget ??
+      ((from, to) =>
+        this.canMessageAgent(from, to)
+          ? { type: 'agent' as const, agent: to }
+          : undefined);
     this.scope = options.scope ?? conversation?.id ?? 'ledger';
     if (this.scope.includes('|')) throw new Error('Invalid conversation scope');
     if (options.shared) {
@@ -477,9 +498,7 @@ export class ConversationStore {
   }
 
   agentMessageTargets(agent: string): string[] {
-    return this.agentAliases.filter((target) =>
-      this.canMessageAgent(agent, target),
-    );
+    return this.messageRecipients(agent);
   }
 
   auditProviderState(
@@ -1157,9 +1176,9 @@ export class ConversationStore {
     for (const action of response.actions)
       if (
         action.action === 'message' &&
-        !this.canMessageAgent(operation.bridge_id, action.to)
+        !this.resolveMessageTarget(operation.bridge_id, action.to)
       )
-        throw new PermanentFailure('Agent message target is not permitted');
+        throw new PermanentFailure('Message target is not permitted');
     return response;
   }
 
@@ -1211,6 +1230,12 @@ export class ConversationStore {
     position: number,
   ): number {
     const text = action.text;
+    const destination =
+      action.action === 'message'
+        ? this.resolveMessageTarget(operation.bridge_id, action.to)
+        : undefined;
+    if (action.action === 'message' && !destination)
+      throw new PermanentFailure('Message target is not permitted');
     const allowed = new Set(
       this.all<Message>('messages')
         .map((message) => message.author.address?.id)
@@ -1229,9 +1254,7 @@ export class ConversationStore {
         content,
         nonce: randomUUID().replace(/-/g, '').slice(0, 25),
         mention_ids: action.action === 'reply' ? users : [],
-        ...(action.action === 'message'
-          ? { destination: { type: 'agent' as const, agent: action.to } }
-          : {}),
+        ...(destination ? { destination } : {}),
         state: 'prepared',
         attempts: 0,
         checks: 0,
