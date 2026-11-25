@@ -108,8 +108,18 @@ export function createConversationBridge(
   const wake = () => {
     if (running && !stopped) scopes.forEach((s) => s.runtime.wake());
   };
+  const previousContacts = new Map<string, Set<string>>();
+  const recordAgentContact = (recipient: string, sender: string) => {
+    const contacts = previousContacts.get(recipient) ?? new Set<string>();
+    contacts.add(sender);
+    previousContacts.set(recipient, contacts);
+  };
   const canMessageAgent = (from: string, to: string) =>
-    permittedAgentTargets(config, from).includes(to);
+    permittedAgentTargets(
+      config,
+      from,
+      [...(previousContacts.get(from) ?? [])],
+    ).includes(to);
   const fatal = () => {
     failed = true;
     void stop();
@@ -171,6 +181,7 @@ export function createConversationBridge(
       publication.content,
       clock.now(),
     );
+    recordAgentContact(recipient, sender);
     scope.runtime.wake();
     return { remoteId: internalRemoteId(scope, publication) };
   };
@@ -182,11 +193,13 @@ export function createConversationBridge(
     const scope = addInternal(recipient, sender);
     if (
       scope.store.hasAgentMessage(publication.id, sender, publication.content)
-    )
+    ) {
+      recordAgentContact(recipient, sender);
       return {
         status: 'found' as const,
         result: { remoteId: internalRemoteId(scope, publication) },
       };
+    }
     if (!canMessageAgent(sender, recipient))
       throw new PermanentFailure('Internal agent route is not permitted');
     return { status: 'unknown' as const };
@@ -317,6 +330,7 @@ export function createConversationBridge(
       conversation,
       { scope: key, shared: root, canMessageAgent, agentAliases: ids },
     );
+    if (store.hasAgentContact(sender)) recordAgentContact(recipient, sender);
     const status = statuses.reporter(recipient, key);
     try {
       const current: PublicationTransport = {
