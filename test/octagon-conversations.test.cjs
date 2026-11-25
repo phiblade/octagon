@@ -67,7 +67,6 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
   c.database_path = ':memory:';
   delete c.agents.host.dm_whitelist;
   c.agents.host.dm_blacklist = ['201'];
-  const sent = [];
   const channel = {
     id: '700',
     recipientId: '200',
@@ -109,6 +108,7 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
   c.database_path = ':memory:';
   c.agents.host.dm_whitelist = ['200'];
   c.agents.guest.dm_whitelist = [c.agents.host.discord_bot_id];
+  const sent = [];
   const channel = {
     id: '700',
     recipientId: '200',
