@@ -24,6 +24,8 @@ function planConfig() {
     id: 'gpt-6.1',
     effort: 'high',
     workspace: '/workspace/repository',
+    sandbox: 'danger-full-access',
+    fast: true,
   };
   c.agents.host.secrets = ['github'];
   return c;
@@ -65,6 +67,8 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
   assert.deepEqual(calls[0].input.secrets, { GITHUB_TOKEN: 'github-secret' });
   assert.match(calls[1].settings.instructions, /^You are an engineer/);
   assert.match(calls[1].settings.instructions, /action: reply/);
+  assert.equal(calls[1].settings.sandbox, 'danger-full-access');
+  assert.equal(calls[1].settings.fast, true);
 
   const transport = new OctagonGptPlanLocal(
     f.store,
@@ -174,11 +178,16 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
       model: 'gpt-6.1',
       instructions: 'Be useful.',
       workspace: '/workspace/repository',
+      sandbox: 'danger-full-access',
+      fast: true,
     }),
     '019_rpc_thread',
   );
   assert.equal(spawnInput.options.env.GITHUB_TOKEN, 'github-secret');
   assert.equal(spawnInput.options.env.OPENAI_API_KEY, undefined);
+  const start = requests.find((request) => request.method === 'thread/start');
+  assert.equal(start.params.sandbox, 'danger-full-access');
+  assert.equal(start.params.serviceTier, 'priority');
   assert.deepEqual(
     await app.runTurn(
       '019_rpc_thread',
