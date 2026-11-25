@@ -765,6 +765,13 @@ export class ConversationStore {
     return true;
   }
 
+  hasAgentContact(authorId: string): boolean {
+    return this.all<Message>('messages').some(
+      (message) =>
+        message.author.kind === 'agent' && message.author.id === authorId,
+    );
+  }
+
   private observeInside(
     event: HubMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
@@ -1073,6 +1080,7 @@ export class ConversationStore {
         pending,
         this.config.delivery.max_chars,
         false,
+        this.agentMessageTargets(agent),
       );
       const operation: Exchange = {
         id,

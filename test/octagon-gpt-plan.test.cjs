@@ -45,8 +45,15 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
         calls.push({ type: 'resume', settings });
         return settings.threadId;
       },
-      async runTurn(threadId, input, batchId, effort) {
-        calls.push({ type: 'turn', threadId, input, batchId, effort });
+      async runTurn(threadId, input, batchId, instructions, effort) {
+        calls.push({
+          type: 'turn',
+          threadId,
+          input,
+          batchId,
+          instructions,
+          effort,
+        });
         return { text: 'action: reply\nmessage: hello', turnId: 'turn-1' };
       },
       async findTurn() {
@@ -85,6 +92,8 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
     text: 'action: reply\nmessage: hello',
     nativeId: 'turn-1',
   });
+  assert.match(calls.at(-1).instructions, /^You are an engineer/);
+  assert.match(calls.at(-1).instructions, /allowed_recipients/);
   assert.equal((await transport.reconcile('gpt-6.1', batch)).status, 'found');
   await pool.close();
 
@@ -121,7 +130,10 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
         requests.push(message);
         if (message.id === undefined) continue;
         let result = {};
-        if (message.method === 'thread/start')
+        if (
+          message.method === 'thread/start' ||
+          message.method === 'thread/resume'
+        )
           result = { thread: { id: '019_rpc_thread' } };
         if (message.method === 'turn/start')
           result = {
@@ -185,6 +197,14 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
   );
   assert.equal(spawnInput.options.env.GITHUB_TOKEN, 'github-secret');
   assert.equal(spawnInput.options.env.OPENAI_API_KEY, undefined);
+  await app.resumeThread({
+    threadId: '019_rpc_thread',
+    model: 'gpt-6.1',
+    instructions: 'Be useful.',
+    workspace: '/workspace/repository',
+    sandbox: 'danger-full-access',
+    fast: true,
+  });
   const start = requests.find((request) => request.method === 'thread/start');
   assert.equal(start.params.sandbox, 'danger-full-access');
   assert.equal(start.params.serviceTier, 'priority');
@@ -193,11 +213,14 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
       '019_rpc_thread',
       'type: dm',
       'batch-rpc',
+      'Current instructions.',
       'high',
       AbortSignal.timeout(1000),
     ),
     { text: 'action: ignore', turnId: 'turn-rpc' },
   );
+  const turn = requests.find((request) => request.method === 'turn/start');
+  assert.equal(turn.params.developerInstructions, 'Current instructions.');
   assert.deepEqual(await app.findTurn('019_rpc_thread', 'batch-rpc'), {
     text: 'action: ignore',
     turnId: 'turn-rpc',

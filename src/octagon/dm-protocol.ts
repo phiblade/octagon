@@ -22,19 +22,12 @@ interface DMMessage {
 interface DMEnvelope {
   batch: string;
   source: { type: 'dm'; id: string; name: string };
+  allowed_recipients: string[];
   messages_remaining?: number;
   messages: DMMessage[];
 }
 
-export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with a configured agent alias in to and nonempty text to message that agent; or action: note with nonempty text to save a private note. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
-
-export function dmResponseInstructionsFor(targets: string[]): string {
-  return `${dmResponseInstructions} ${
-    targets.length
-      ? `Permitted agent aliases: ${targets.join(', ')}.`
-      : 'No agent-message targets are permitted.'
-  }`;
-}
+export const dmResponseInstructions = `For direct messages, respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with an alias from the current request's allowed_recipients list in to and nonempty text to message that recipient; or action: note with nonempty text to save a private note. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
 
 function singleLine(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]+/g, ' ');
@@ -113,12 +106,14 @@ function envelope(
   id: string,
   channel: string,
   name: string,
+  allowedRecipients: string[],
   messages: DMMessage[],
   remaining: number,
 ): string {
   return stringifyEnvelope({
     batch: id,
     source: { type: 'dm', id: channel, name: singleLine(name) },
+    allowed_recipients: allowedRecipients,
     ...(remaining ? { messages_remaining: remaining } : {}),
     messages,
   });
@@ -132,6 +127,7 @@ export function assembleDMBatch(
   pending: StoredMessage[],
   maxChars: number,
   includeMessageIds = false,
+  allowedRecipients: string[] = [],
 ): { payload: string; members: BatchMember[] } {
   const messages: DMMessage[] = [];
   const members: BatchMember[] = [];
@@ -144,6 +140,7 @@ export function assembleDMBatch(
         id,
         channel,
         name,
+        allowedRecipients,
         [...messages, message(source, source.offset, end, includeMessageIds)],
         remaining,
       );
@@ -179,6 +176,7 @@ export function assembleDMBatch(
     id,
     channel,
     name,
+    allowedRecipients,
     messages,
     pending.length - completed,
   );

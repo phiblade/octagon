@@ -27,10 +27,13 @@ test('DM batches use compact indented YAML without decorative blank lines', () =
     'Riley',
     [stored('100', 'Are you around?'), stored('101', 'One\n\nTwo')],
     4000,
+    false,
+    ['guest'],
   );
   assert.deepEqual(parse(result.payload), {
     batch: 'batch-1',
     source: { type: 'dm', id: '900200', name: 'Riley' },
+    allowed_recipients: ['guest'],
     messages: [
       {
         at: '2026-11-23 09:30Z',

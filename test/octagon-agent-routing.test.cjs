@@ -1,5 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { parse } = require('yaml');
 const {
   agentDirectConversation,
@@ -19,23 +22,30 @@ test('internal agent conversations have stable directed identities', () => {
   assert.equal(agentDirectRoute('discord:direct:guest:host'), undefined);
 });
 
-test('internal targets use the recipient DM policy against the sender bot', () => {
+test('internal targets union current policy and prior contacts with blacklist veto', () => {
   const c = config(3);
   c.agents.guest.dm_whitelist = [c.agents.host.discord_bot_id];
-  delete c.agents.visitor.dm_whitelist;
-  c.agents.visitor.dm_blacklist = [c.agents.host.discord_bot_id];
   assert.deepEqual(permittedAgentTargets(c, 'host'), ['guest']);
+  assert.deepEqual(permittedAgentTargets(c, 'host', ['visitor']), [
+    'guest',
+    'visitor',
+  ]);
+  c.agents.visitor.dm_blacklist = [c.agents.host.discord_bot_id];
+  assert.deepEqual(permittedAgentTargets(c, 'host', ['visitor']), ['guest']);
   c.agents.guest.dm_blacklist = [c.agents.host.discord_bot_id];
-  assert.deepEqual(permittedAgentTargets(c, 'host'), []);
+  assert.deepEqual(permittedAgentTargets(c, 'host', ['guest', 'visitor']), []);
 });
 
-test('internal agent delivery is idempotent and wakes only the recipient', () => {
+test('internal agent delivery and prior contact survive restart', (t) => {
   const c = config(2);
   c.agents = { guest: c.agents.guest };
   let now = 0;
   const conversation = agentDirectConversation('guest', 'host');
-  const store = new ConversationStore(
-    ':memory:',
+  const directory = mkdtempSync(join(tmpdir(), 'octagon-contact-test-'));
+  const path = join(directory, 'octagon.sqlite');
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let store = new ConversationStore(
+    path,
     c,
     () => now,
     undefined,
@@ -75,6 +85,17 @@ test('internal agent delivery is idempotent and wakes only the recipient', () =>
     assert.throws(() =>
       store.receiveAgentMessage('publication-1', 'host', 'Changed text.', 0),
     );
+    assert.equal(store.hasAgentContact('host'), true);
+    store.close();
+    store = new ConversationStore(
+      path,
+      c,
+      () => now,
+      undefined,
+      conversation,
+      { scope: conversation.id },
+    );
+    assert.equal(store.hasAgentContact('host'), true);
   } finally {
     store.close();
   }

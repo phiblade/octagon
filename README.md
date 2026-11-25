@@ -198,8 +198,9 @@ listed IDs. When both exist, an ID must pass both checks and the blacklist wins.
 IDs belonging to another registered Octagon bot are treated as internal
 agent-to-agent permissions. Octagon never asks Discord to create an unsupported
 bot-to-bot DM. An agent may address another by alias when the recipient's DM
-policy permits the sender bot's Discord ID; Octagon routes that message through
-a durable internal conversation instead.
+policy permits the sender bot's Discord ID or that recipient has previously
+contacted it. An explicit blacklist remains a final veto. Octagon routes the
+message through a durable internal conversation instead.
 
 ```sh
 npm run check:octagon
@@ -232,6 +233,8 @@ source:
   type: dm
   id: discord:direct:agent:123456789012345678
   name: Ada
+allowed_recipients:
+  - banana
 messages:
   - at: 2026-11-24 01:23Z
     from: Ada
@@ -254,8 +257,9 @@ actions:
 
 The whole list is validated and committed at once. External deliveries then
 run in order, each with independent durable retry and reconciliation state.
-`reply` addresses the originating conversation, `message` addresses a permitted
-registered agent alias without using a Discord bot-to-bot DM, and `note` stores
+`reply` addresses the originating conversation, `message` addresses an alias from
+the current turn's `allowed_recipients` list without using a Discord bot-to-bot
+DM, and `note` stores
 private agent text without publishing it. Use `actions: []` to acknowledge the
 input without output. The version-1 single-action mapping remains readable for
 in-flight responses during rollout. Kindroid also temporarily accepts a raw

@@ -8,8 +8,7 @@ import {
   PermanentFailure,
   Reconciliation,
 } from '../native/types';
-import { dmResponseInstructionsFor } from './dm-protocol';
-import { permittedAgentTargets } from './agent-routing';
+import { dmResponseInstructions } from './dm-protocol';
 import { AgentSandbox, OctagonConfig } from './config';
 import { externalFailure, SafeDiagnosticError } from './diagnostics';
 import { ConversationStore } from './store';
@@ -62,6 +61,7 @@ export interface GptPlanLocalAppServer {
     threadId: string,
     input: string,
     batchId: string,
+    instructions: string,
     effort: string | undefined,
     signal: AbortSignal,
   ): Promise<{ text: string; turnId: string }>;
@@ -119,6 +119,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
   private readonly events = new EventEmitter();
   private readonly pending = new Map<number, Deferred>();
   private readonly completed = new Map<string, Turn>();
+  private readonly configuredThreads = new Set<string>();
   private nextId = 1;
   private initialized: Promise<void>;
   private closed = false;
@@ -265,6 +266,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
       this.threadParams(input),
     )) as ThreadResult;
     if (!result?.thread?.id) throw new Error('Codex returned no thread ID');
+    this.configuredThreads.add(result.thread.id);
     return result.thread.id;
   }
 
@@ -285,6 +287,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     })) as ThreadResult;
     if (result?.thread?.id !== input.threadId)
       throw new Error('Codex resumed a different thread');
+    this.configuredThreads.delete(input.threadId);
     return result.thread.id;
   }
 
@@ -330,6 +333,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     threadId: string,
     input: string,
     batchId: string,
+    instructions: string,
     effort: string | undefined,
     signal: AbortSignal,
   ): Promise<{ text: string; turnId: string }> {
@@ -338,9 +342,13 @@ export class CodexAppServer implements GptPlanLocalAppServer {
       threadId,
       clientUserMessageId: batchId,
       input: [{ type: 'text', text: input, text_elements: [] }],
+      ...(!this.configuredThreads.has(threadId)
+        ? { developerInstructions: instructions }
+        : {}),
       ...(effort ? { effort } : {}),
     })) as { turn?: Turn };
     if (!response?.turn?.id) throw new Error('Codex returned no turn ID');
+    this.configuredThreads.add(threadId);
     return this.result(await this.waitForTurn(response.turn.id, signal));
   }
 
@@ -432,7 +440,7 @@ export class GptPlanLocalPool {
         this.clients.set(id, client);
         const instructions = [
           this.store.roleInstructions(id),
-          dmResponseInstructionsFor(permittedAgentTargets(this.config, id)),
+          dmResponseInstructions,
         ]
           .filter((value): value is string => value !== undefined)
           .join('\n\n');
@@ -513,10 +521,15 @@ export class OctagonGptPlanLocal implements AgentTransport {
     this.check(agentId, batch);
     const timeout = AbortSignal.timeout(this.timeoutMs);
     try {
+      const instructions = [
+        this.store.roleInstructions(this.id),
+        dmResponseInstructions,
+      ].join('\n\n');
       const result = await this.client.runTurn(
         this.threadId,
         batch.payload,
         batch.id,
+        instructions,
         this.store.config.agents[this.id].agent.effort,
         timeout,
       );
