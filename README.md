@@ -59,6 +59,10 @@ the ChatGPT product are not API model targets.
 The optional provider-neutral `effort` setting accepts `none`, `minimal`,
 `low`, `medium`, `high`, `xhigh`, or `max`. OpenAI agents apply it as model
 reasoning effort; a provider that cannot honor the setting may ignore it.
+For `gpt-plan-local`, optional `fast: true` requests Codex's Fast/priority
+service tier for the persistent thread. Availability and the actual speed
+multiplier depend on the model and account, and Fast consumes included usage
+more quickly.
 
 Every agent selects one bundled working role: `generalist`, `coordinator`,
 `engineer`, or `researcher`. Octagon stores the templates and each agent's
@@ -125,6 +129,10 @@ agents:
       id: gpt-6.1
       effort: high
       workspace: ../project
+      # Safe default is workspace-write. This opt-in grants the worker the
+      # full filesystem and network authority of the Octagon process.
+      sandbox: danger-full-access
+      fast: true
       # thread_id: 019...  # Optional; otherwise created once.
     secrets: [github]
     discord_bot_id: '902'
@@ -164,11 +172,15 @@ For both plan modes, install the Codex CLI and run `codex login` once as the
 same operating-system user that runs Octagon. `gpt-plan-local` starts one Codex
 app-server process per agent, persists its thread ID, and resumes the thread
 after restart. Its workspace is local (or mounted into a self-hosted VM).
-Octagon runs it with workspace-write sandboxing and no interactive approvals;
-other Codex configuration still applies. Configured secrets are passed only to
-that local agent process under `expose_as`; unlike hosted vault credentials,
-`allowed_hosts` cannot be enforced on a local environment variable. Use a
-narrowly scoped token and a restricted worker account or VM.
+Octagon uses `workspace-write` sandboxing by default and never opens interactive
+approval prompts. That safe default can edit ordinary workspace files but may
+block Git metadata and network access. A trusted worker may opt into
+`sandbox: danger-full-access`, which gives its Codex process the filesystem and
+network authority of the operating-system user running Octagon. Use that mode
+only with a dedicated worker account or VM and narrowly scoped credentials.
+Configured secrets are passed only to that local agent process under
+`expose_as`; unlike hosted vault credentials, `allowed_hosts` cannot be enforced
+on a local environment variable.
 
 `gpt-plan-cloud` requires a published Codex Cloud environment. Octagon submits
 each DM batch with `codex cloud exec`, durably records the returned task ID,
