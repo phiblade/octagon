@@ -123,6 +123,22 @@ test('one provider result atomically prepares ordered replies, agent messages, a
   assert.equal(f.store.exchange(batch.id).complete, true);
 });
 
+test('expected cross-conversation echoes are already known to their author', (t) => {
+  const f = fixture(t);
+  f.store.expectOwnMessage('targeted-nonce', 'host');
+  assert.equal(
+    f.store.observe(
+      message('115', 'Outbound update.', {
+        author: agentParticipant('host'),
+        nonce: 'targeted-nonce',
+      }),
+    ),
+    'created',
+  );
+  assert.equal(f.store.counts('host').pending, 0);
+  assert.equal(f.store.nextDue('host'), null);
+});
+
 test('human message targets become durable user publications', (t) => {
   const f = fixture(t, config(), undefined, {
     messageRecipients: () => ['200'],
