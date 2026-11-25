@@ -63,6 +63,7 @@ export interface AgentConfig {
   role: RoleId;
   dm_whitelist?: string[];
   dm_blacklist?: string[];
+  allowed_recipients: string[];
   agent: AgentTargetConfig;
   account: string;
   discord_bot_id: string;
@@ -324,6 +325,7 @@ export function validateConfig(value: unknown): OctagonConfig {
         'dm_whitelist',
         'dm_blacklist',
         'dm_users',
+        'allowed_recipients',
         'secrets',
       ]);
       if (row.dm_users !== undefined)
@@ -478,6 +480,21 @@ export function validateConfig(value: unknown): OctagonConfig {
               300,
             )
           : undefined;
+      const rawRecipients = row.allowed_recipients ?? [];
+      if (!Array.isArray(rawRecipients))
+        throw new Error(`agents.${key}.allowed_recipients must be a list`);
+      const allowedRecipients = rawRecipients.map((value) => {
+        const recipient = string(
+          value,
+          `agents.${key}.allowed_recipients`,
+        );
+        alias(recipient);
+        return recipient;
+      });
+      if (new Set(allowedRecipients).size !== allowedRecipients.length)
+        throw new Error(
+          `agents.${key}.allowed_recipients contains duplicates`,
+        );
       const rawSecrets = row.secrets ?? [];
       if (!Array.isArray(rawSecrets))
         throw new Error(`agents.${key}.secrets must be a list`);
@@ -556,12 +573,24 @@ export function validateConfig(value: unknown): OctagonConfig {
             `agents.${key}.discord_bot_token_env`,
           ),
           secrets: agentSecrets,
+          allowed_recipients: allowedRecipients,
         },
       ];
     }),
   );
   const keys = Object.keys(agents);
   if (!keys.length) throw new Error('Configure at least one agent');
+  for (const [id, agent] of Object.entries(agents))
+    for (const recipient of agent.allowed_recipients) {
+      if (recipient === id)
+        throw new Error(
+          `agents.${id}.allowed_recipients cannot include itself`,
+        );
+      if (!Object.prototype.hasOwnProperty.call(agents, recipient))
+        throw new Error(
+          `agents.${id}.allowed_recipients references an unknown agent`,
+        );
+    }
   if (
     new Set(Object.values(agents).map((agent) => agent.discord_bot_id)).size !==
     keys.length
