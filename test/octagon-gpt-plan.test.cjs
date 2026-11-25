@@ -45,8 +45,15 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
         calls.push({ type: 'resume', settings });
         return settings.threadId;
       },
-      async runTurn(threadId, input, batchId, effort) {
-        calls.push({ type: 'turn', threadId, input, batchId, effort });
+      async runTurn(threadId, input, batchId, instructions, effort) {
+        calls.push({
+          type: 'turn',
+          threadId,
+          input,
+          batchId,
+          instructions,
+          effort,
+        });
         return { text: 'action: reply\nmessage: hello', turnId: 'turn-1' };
       },
       async findTurn() {
@@ -85,6 +92,8 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
     text: 'action: reply\nmessage: hello',
     nativeId: 'turn-1',
   });
+  assert.match(calls.at(-1).instructions, /^You are an engineer/);
+  assert.match(calls.at(-1).instructions, /allowed_recipients/);
   assert.equal((await transport.reconcile('gpt-6.1', batch)).status, 'found');
   await pool.close();
 
@@ -193,11 +202,14 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
       '019_rpc_thread',
       'type: dm',
       'batch-rpc',
+      'Current instructions.',
       'high',
       AbortSignal.timeout(1000),
     ),
     { text: 'action: ignore', turnId: 'turn-rpc' },
   );
+  const turn = requests.find((request) => request.method === 'turn/start');
+  assert.equal(turn.params.developerInstructions, undefined);
   assert.deepEqual(await app.findTurn('019_rpc_thread', 'batch-rpc'), {
     text: 'action: ignore',
     turnId: 'turn-rpc',
