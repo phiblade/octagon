@@ -1,5 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { parse } = require('yaml');
 const {
   agentParticipant,
@@ -79,6 +82,70 @@ test('Discord room messages wake every participant except their author', () => {
   });
   assert.equal(agent.author.id, 'guest');
   assert.deepEqual(agent.wake_agents, ['host']);
+});
+
+test('a new room agent joins without resetting existing room history', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'octagon-room-join-'));
+  const path = join(dir, 'octagon.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const binding = (c) => ({
+    room: 'engineering',
+    serverId: '700',
+    channelId: '701',
+    agents: Object.fromEntries(
+      Object.entries(c.agents).map(([id, agent]) => [
+        id,
+        { botId: agent.discord_bot_id },
+      ]),
+    ),
+  });
+  const event = (conversation, sequence) => ({
+    id: `discord:message:${sequence}`,
+    sequence,
+    conversation_id: conversation.id,
+    author: humanParticipant('discord', '200', 'Human'),
+    text: `Message ${sequence}`,
+    timestamp: Number(sequence),
+    revision: 0,
+    source: { protocol: 'discord', id: sequence },
+  });
+  const before = configured();
+  before.rooms.engineering = {
+    protocol: 'discord',
+    server_id: '700',
+    room_id: '701',
+    agent_blacklist: [],
+  };
+  const original = discordRoomConversation(binding(before));
+  let store = new ConversationStore(path, before, () => 0, undefined, original);
+  assert.equal(store.observe(event(original, '1000')), 'created');
+  store.close();
+
+  const after = config(3);
+  after.rooms.engineering = before.rooms.engineering;
+  const expanded = discordRoomConversation(binding(after));
+  store = new ConversationStore(path, after, () => 0, undefined, expanded);
+  assert.equal(store.pending('visitor').length, 0);
+  assert.equal(store.observe(event(expanded, '1001')), 'created');
+  assert.deepEqual(
+    store.pending('visitor').map((message) => message.content),
+    ['Message 1001'],
+  );
+  store.close();
+
+  const changed = binding(after);
+  changed.agents.host.botId = '999';
+  assert.throws(
+    () =>
+      new ConversationStore(
+        path,
+        after,
+        () => 0,
+        undefined,
+        discordRoomConversation(changed),
+      ),
+    /Conversation identity changed in discord:room:engineering:701/,
+  );
 });
 
 test('room messages batch for every participating agent', () => {
