@@ -36,7 +36,7 @@ export type Log = (
   detail: Record<string, string | number>,
 ) => void;
 
-/** Independent durable DM delivery loops in one Node process. */
+/** Independent durable conversation delivery loops in one Node process. */
 export class ConversationRuntime {
   private workers: Worker[];
   private release: () => void;
@@ -343,7 +343,7 @@ class Worker {
     op = this.store.exchange(op.id);
     this.status(
       'working',
-      uncertain ? 'Checking previous work' : 'Processing a direct message',
+      uncertain ? 'Checking previous work' : 'Processing a message',
     );
     this.log(uncertain ? 'agent_reconcile' : 'agent_send', {
       agent: this.id,
