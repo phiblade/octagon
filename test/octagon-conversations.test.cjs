@@ -201,3 +201,121 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     await bridge.stop();
   }
 });
+
+
+test('configured rooms store broadcasts passively and wake mentioned agents', async () => {
+  const c = config();
+  c.database_path = ':memory:';
+  delete c.agents.host.dm_whitelist;
+  c.agents.host.dm_blacklist = [];
+  c.rooms.engineering = {
+    protocol: 'discord',
+    server_id: '700',
+    room_id: '701',
+    agent_whitelist: ['host'],
+  };
+  const sent = [];
+  const channel = {
+    id: '701',
+    guildId: '700',
+    name: 'engineering',
+    messages: { fetch: async () => new Map() },
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isThread: () => false,
+    permissionsFor: () => ({ has: () => true }),
+    send: async ({ content, nonce }) => {
+      sent.push(content);
+      return {
+        id: String(3000 + sent.length),
+        channelId: '701',
+        guildId: '700',
+        author: {
+          id: '900',
+          username: 'host',
+          globalName: null,
+        },
+        member: null,
+        content,
+        embeds: [],
+        mentions: { users: new Map() },
+        createdTimestamp: 1,
+        editedTimestamp: null,
+        nonce,
+        inGuild: () => true,
+      };
+    },
+  };
+  const client = new FakeDiscordClient(channel, '900');
+  const clock = new FakeClock();
+  const requests = [];
+  const bridge = createConversationBridge(
+    c,
+    {
+      KINDROID_API_KEY: 'kindroid-test-key',
+      HOST_DISCORD_BOT_TOKEN: 'discord-test-token',
+    },
+    {
+      clients: { host: client },
+      clock,
+      log: () => {},
+      fetch: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        requests.push(body);
+        return new Response('actions:\n  - action: reply\n    text: Seen.\n');
+      },
+    },
+  );
+  const roomMessage = (id, mentioned = false) => ({
+    id,
+    channelId: '701',
+    guildId: '700',
+    author: {
+      id: '200',
+      username: 'human',
+      globalName: null,
+    },
+    member: null,
+    content: mentioned ? '<@900> please inspect this' : 'General update',
+    embeds: [],
+    mentions: {
+      users: mentioned
+        ? new Map([['900', { id: '900' }]])
+        : new Map(),
+    },
+    createdTimestamp: 1,
+    editedTimestamp: null,
+    nonce: null,
+    partial: false,
+    inGuild: () => true,
+  });
+
+  try {
+    await bridge.start();
+    const room = bridge.scopes.find(
+      (scope) => scope.key === 'discord:room:engineering:701',
+    );
+    assert.ok(room);
+
+    client.emit(Events.MessageCreate, roomMessage('1001'));
+    assert.equal(room.store.counts('host').pending, 1);
+    assert.equal(room.store.nextDue('host'), null);
+
+    client.emit(Events.MessageCreate, roomMessage('1002', true));
+    assert.equal(room.store.nextDue('host'), 2000);
+    clock.advance(2000);
+    await Promise.all(bridge.scopes.map((scope) => scope.runtime.settled()));
+
+    assert.equal(requests.length, 1);
+    const payload = parse(requests[0].message);
+    assert.equal(payload.source.type, 'room');
+    assert.deepEqual(payload.messages.map((message) => message.text), [
+      'General update',
+      '<@900> please inspect this',
+    ]);
+    assert.deepEqual(payload.allowed, ['#701', '#engineering']);
+    assert.deepEqual(sent, ['Seen.']);
+  } finally {
+    await bridge.stop();
+  }
+});
