@@ -26,6 +26,16 @@ export interface DirectConversation {
   participants: [Participant, Participant];
 }
 
+export interface RoomConversation {
+  id: string;
+  kind: 'room';
+  hub: Hub;
+  name: string;
+  participants: Participant[];
+}
+
+export type Conversation = DirectConversation | RoomConversation;
+
 /** A normalized event accepted by the durable coordination core. */
 export interface HubMessage {
   /** Opaque and unique within the conversation. */
@@ -38,6 +48,8 @@ export interface HubMessage {
   timestamp: number;
   revision: number;
   nonce?: string;
+  /** Undefined wakes every local participant; an empty list is passive. */
+  wake_agents?: string[];
   source: HubAddress;
 }
 
@@ -49,7 +61,8 @@ export interface HubMessageReference {
 
 export type PublicationDestination =
   | { type: 'agent'; agent: string }
-  | { type: 'user'; protocol: string; user: string };
+  | { type: 'user'; protocol: string; user: string }
+  | { type: 'room'; room: string };
 
 /** Durable outbound text, independent of the hub that eventually publishes it. */
 export interface Publication {
@@ -136,5 +149,31 @@ export function directConversation(
     kind: 'direct',
     hub,
     participants: [local, peer],
+  };
+}
+
+
+export function roomConversation(
+  hub: Hub,
+  name: string,
+  participants: Participant[],
+  stableKey: string,
+): RoomConversation {
+  for (const value of [hub.protocol, hub.account, stableKey])
+    if (!value || value.includes('|'))
+      throw new Error('Invalid room-conversation identity');
+  if (!name || participants.length === 0)
+    throw new Error('A room conversation requires a name and participants');
+  if (
+    new Set(participants.map((participant) => participant.id)).size !==
+    participants.length
+  )
+    throw new Error('A room conversation contains duplicate participants');
+  return {
+    id: `${hub.protocol}:room:${hub.account}:${stableKey}`,
+    kind: 'room',
+    hub,
+    name,
+    participants,
   };
 }
