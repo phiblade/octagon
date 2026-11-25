@@ -791,6 +791,12 @@ export class ConversationStore {
     );
   }
 
+  expectOwnMessage(nonce: string, agent: string): void {
+    if (!nonce || !this.config.agents[agent])
+      throw new Error('Invalid expected agent message');
+    this.tx(() => this.put('meta', `expected:${nonce}`, agent));
+  }
+
   private observeInside(
     event: HubMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
@@ -798,10 +804,16 @@ export class ConversationStore {
       event.author.kind === 'agent' ? event.author.id : undefined;
     let knownTo: string | null = null;
     if (ownAgent && event.nonce) {
+      const expected = this.get<string>('meta', `expected:${event.nonce}`);
+      if (expected === ownAgent) {
+        knownTo = ownAgent;
+        this.remove('meta', `expected:${event.nonce}`);
+      }
       const publication = this.all<Publication>('publications').find(
         (entry) => !entry.destination && entry.nonce === event.nonce,
       );
       if (
+        !knownTo &&
         publication &&
         this.exchange(publication.batch_id).bridge_id === ownAgent &&
         publication.attempts > 0 &&
