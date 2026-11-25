@@ -28,6 +28,9 @@ test('bundled role templates and foreign-key assignments are durable and live', 
   for (const template of Object.values(roleTemplates)) {
     assert.ok(template.length > 800);
     assert.match(template, /does not|do not|Never/);
+    assert.match(template, /current turn's `allowed` list/);
+    assert.match(template, /@digits/);
+    assert.match(template, /#digits/);
   }
 
   c.agents.guest.role = 'engineer';
