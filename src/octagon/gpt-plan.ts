@@ -287,6 +287,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     })) as ThreadResult;
     if (result?.thread?.id !== input.threadId)
       throw new Error('Codex resumed a different thread');
+    this.configuredThreads.delete(input.threadId);
     return result.thread.id;
   }
 
