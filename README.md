@@ -309,10 +309,11 @@ npm run format:check
 ```
 
 Automated checks use mocked networks. Live Discord/provider operation should be
-treated as experimental until a fresh DM-only trial has been completed.
+treated as experimental until fresh DM and configured-room trials have been
+completed.
 
 During that trial, Discord shows each bot as available, working, blocked, or in
-need of attention. Status is global per agent across its DMs. The runtime owns
+need of attention. Status is global per agent across its DMs and rooms. The runtime owns
 the phase; provider streaming may add more specific work detail later.
 
 The inherited single-agent connector remains available as `npm run
