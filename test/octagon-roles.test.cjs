@@ -4,6 +4,7 @@ const { mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { validateConfig } = require('../dist/octagon/config');
 const { roleIds, roleTemplates } = require('../dist/octagon/roles');
 const { ConversationStore } = require('../dist/octagon/store');
 const { config } = require('./helpers/octagon.cjs');
@@ -23,6 +24,7 @@ test('bundled role templates and foreign-key assignments are durable and live', 
     'generalist',
     'coordinator',
     'engineer',
+    'reviewer',
     'researcher',
   ]);
   for (const template of Object.values(roleTemplates)) {
@@ -42,8 +44,10 @@ test('bundled role templates and foreign-key assignments are durable and live', 
   let db = new DatabaseSync(path);
   assert.equal(
     db.prepare('SELECT count(*) AS count FROM role_templates').get().count,
-    4,
+    5,
   );
+  // Existing databases may predate this bundled role.
+  db.prepare("DELETE FROM role_templates WHERE id='reviewer'").run();
   db.prepare(
     "UPDATE role_templates SET instructions='stale' WHERE id='engineer'",
   ).run();
@@ -59,7 +63,13 @@ test('bundled role templates and foreign-key assignments are durable and live', 
   );
   db.close();
 
+  c.agents.guest.role = 'reviewer';
+  assert.equal(validateConfig(c).agents.guest.role, 'reviewer');
   store = new ConversationStore(path, c, () => 0);
+  assert.equal(store.role('guest').role, 'reviewer');
+  assert.equal(store.roleInstructions('guest'), roleTemplates.reviewer);
+  c.agents.guest.role = 'engineer';
+  store.syncRoles(c);
   assert.equal(store.roleInstructions('guest'), roleTemplates.engineer);
   store.close();
 });

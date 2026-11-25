@@ -74,7 +74,8 @@ multiplier depend on the model and account, and Fast consumes included usage
 more quickly.
 
 Every agent selects one bundled working role: `generalist`, `coordinator`,
-`engineer`, or `researcher`. Octagon stores the templates and each agent's
+`engineer`, `reviewer`, or `researcher`. The `reviewer` role focuses on
+actionable, evidence-backed code review findings. Octagon stores the templates and each agent's
 foreign-key assignment in SQLite. The configured assignment is authoritative
 on startup, and bundled template text is updated in place when Octagon ships a
 revision; there are deliberately no instruction snapshots or drift checks.
