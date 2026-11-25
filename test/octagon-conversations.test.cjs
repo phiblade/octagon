@@ -201,7 +201,7 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
   }
 });
 
-test('configured rooms store broadcasts passively and wake mentioned agents', async () => {
+test('configured rooms batch messages and wake participants', async () => {
   const c = config();
   c.database_path = ':memory:';
   delete c.agents.host.dm_whitelist;
@@ -295,7 +295,7 @@ test('configured rooms store broadcasts passively and wake mentioned agents', as
 
     client.emit(Events.MessageCreate, roomMessage('1001'));
     assert.equal(room.store.counts('host').pending, 1);
-    assert.equal(room.store.nextDue('host'), null);
+    assert.equal(room.store.nextDue('host'), 2000);
 
     client.emit(Events.MessageCreate, roomMessage('1002', true));
     assert.equal(room.store.nextDue('host'), 2000);
@@ -311,6 +311,99 @@ test('configured rooms store broadcasts passively and wake mentioned agents', as
     );
     assert.deepEqual(payload.allowed, ['#701', '#engineering']);
     assert.deepEqual(sent, ['Seen.']);
+  } finally {
+    await bridge.stop();
+  }
+});
+
+test('room events from any member bot reach every agent once', async () => {
+  const c = config(2);
+  c.database_path = ':memory:';
+  for (const agent of Object.values(c.agents)) {
+    delete agent.dm_whitelist;
+    agent.dm_blacklist = [];
+  }
+  c.rooms.engineering = {
+    protocol: 'discord',
+    server_id: '700',
+    room_id: '701',
+    agent_blacklist: [],
+  };
+  const channel = {
+    id: '701',
+    guildId: '700',
+    name: 'engineering',
+    messages: { fetch: async () => new Map() },
+    send: async () => {
+      throw new Error('No room reply expected');
+    },
+    isTextBased: () => true,
+    isDMBased: () => false,
+    isThread: () => false,
+    permissionsFor: () => ({ has: () => true }),
+  };
+  const host = new FakeDiscordClient(channel, '900');
+  const guest = new FakeDiscordClient(channel, '901');
+  const clock = new FakeClock();
+  const requests = [];
+  const bridge = createConversationBridge(
+    c,
+    {
+      KINDROID_API_KEY: 'kindroid-test-key',
+      HOST_DISCORD_BOT_TOKEN: 'host-discord-token',
+      GUEST_DISCORD_BOT_TOKEN: 'guest-discord-token',
+    },
+    {
+      clients: { host, guest },
+      clock,
+      log: () => {},
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(init.body));
+        return new Response('actions: []\n');
+      },
+    },
+  );
+  const event = (id) => ({
+    id,
+    channelId: '701',
+    guildId: '700',
+    author: { id: '200', username: 'human', globalName: null },
+    member: null,
+    content: id === '1001' ? 'First update' : 'Second update',
+    embeds: [],
+    mentions: { users: new Map() },
+    createdTimestamp: 1,
+    editedTimestamp: null,
+    nonce: null,
+    partial: false,
+    inGuild: () => true,
+  });
+
+  try {
+    await bridge.start();
+    const room = bridge.scopes.find(
+      (scope) => scope.key === 'discord:room:engineering:701',
+    );
+    assert.ok(room);
+    host.emit(Events.MessageCreate, event('1001'));
+    guest.emit(Events.MessageCreate, event('1001'));
+    host.emit(Events.MessageCreate, event('1002'));
+    assert.equal(room.store.counts('host').pending, 2);
+    assert.equal(room.store.counts('guest').pending, 2);
+    assert.equal(room.store.nextDue('host'), 2000);
+    assert.equal(room.store.nextDue('guest'), 2000);
+
+    clock.advance(2000);
+    await Promise.all(bridge.scopes.map((scope) => scope.runtime.settled()));
+    assert.equal(requests.length, 2);
+    for (const request of requests) {
+      const payload = parse(request.message);
+      assert.equal(payload.source.type, 'room');
+      assert.deepEqual(
+        payload.messages.map((message) => message.text),
+        ['First update', 'Second update'],
+      );
+    }
   } finally {
     await bridge.stop();
   }

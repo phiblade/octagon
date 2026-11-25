@@ -67,16 +67,16 @@ context configuration.
 
 ## Rooms
 
-Rooms are secondary, passive team broadcasts. Each configured Discord room
+Rooms are secondary, batched team broadcasts. Each configured Discord room
 has a stable Octagon alias, a native server/channel address, and an agent
 whitelist, blacklist, or both. One durable shared scope stores each announcement
-once and gives every participating agent an unread receipt. Receipt alone does
-not wake an agent. A Discord mention is normalized into an explicit wake target;
-that agent then receives all of its unread room context in order.
+once and gives every participating agent an unread receipt. Each new message
+schedules a batch for every participant except its author. Messages received
+while an agent is busy remain unread until its next opportunity.
 
 A reply returns to the originating room. A message action may target a permitted
 room by `#alias` or `#Discord-room-ID`; the publication uses the sender's bot
-and becomes passive unread context for the other participants. Room visibility
+and reaches the other participants in their next room batch. Room visibility
 does not automatically authorize private DMs to human room members.
 
 The retired room prototype used queue priority, staged timing curves,
@@ -212,7 +212,7 @@ bot-to-bot DM. Room membership remains independent from DM contact permission.
    OpenAI.
 2. Add durable run records, provider-declared capabilities, asynchronous events,
    and steering for worker-style providers.
-3. Manually validate passive room ingestion, mention wakes, and broadcasts.
+3. Manually validate batched room ingestion and broadcasts.
 4. Add top-level teams that derive reciprocal user and room permissions.
 5. Add further hub adapters against the normalized conversation, message,
    history, and publication contracts.

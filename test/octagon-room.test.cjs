@@ -41,7 +41,7 @@ test('room policy exposes stable aliases and native IDs', () => {
   assert.equal(allowsRoom(c, 'engineering', 'guest'), false);
 });
 
-test('Discord room messages map bot mentions to explicit wake targets', () => {
+test('Discord room messages wake every participant except their author', () => {
   const binding = {
     room: 'engineering',
     serverId: '700',
@@ -64,7 +64,7 @@ test('Discord room messages map bot mentions to explicit wake targets', () => {
     mentionedUserIds: ['900'],
   });
   assert.equal(message.author.kind, 'human');
-  assert.deepEqual(message.wake_agents, ['host']);
+  assert.deepEqual(message.wake_agents, ['guest', 'host']);
 
   const agent = discordRoomHubMessage(conversation, binding, {
     id: '1001',
@@ -78,10 +78,10 @@ test('Discord room messages map bot mentions to explicit wake targets', () => {
     mentionedUserIds: [],
   });
   assert.equal(agent.author.id, 'guest');
-  assert.deepEqual(agent.wake_agents, []);
+  assert.deepEqual(agent.wake_agents, ['host']);
 });
 
-test('passive room messages remain unread until an agent is mentioned', () => {
+test('room messages batch for every participating agent', () => {
   const c = configured();
   let now = 0;
   const conversation = roomConversation(
@@ -116,13 +116,13 @@ test('passive room messages remain unread until an agent is mentioned', () => {
       text: 'General announcement',
       timestamp: 0,
       revision: 0,
-      wake_agents: [],
+      wake_agents: ['host', 'guest'],
       source: { protocol: 'discord', id: '1000' },
     });
     assert.equal(store.counts('host').pending, 1);
     assert.equal(store.counts('guest').pending, 1);
-    assert.equal(store.nextDue('host'), null);
-    assert.equal(store.nextDue('guest'), null);
+    assert.equal(store.nextDue('host'), 2000);
+    assert.equal(store.nextDue('guest'), 2000);
 
     store.observe({
       id: 'discord:message:1001',
@@ -132,10 +132,10 @@ test('passive room messages remain unread until an agent is mentioned', () => {
       text: '<@900> please inspect this',
       timestamp: 1,
       revision: 0,
-      wake_agents: ['host'],
+      wake_agents: ['host', 'guest'],
       source: { protocol: 'discord', id: '1001' },
     });
-    assert.equal(store.nextDue('guest'), null);
+    assert.equal(store.nextDue('guest'), 2000);
     assert.equal(store.nextDue('host'), 2000);
     now = 2000;
     const batch = store.prepare('host');
@@ -153,6 +153,71 @@ test('passive room messages remain unread until an agent is mentioned', () => {
       type: 'room',
       room: 'engineering',
     });
+
+    const guestBatch = store.prepare('guest');
+    store.begin('batches', guestBatch.id);
+    now = 2500;
+    store.observe({
+      id: 'discord:message:1002',
+      sequence: '1002',
+      conversation_id: conversation.id,
+      author: humanParticipant('discord', '200', 'Human'),
+      text: 'Update while guest is working',
+      timestamp: now,
+      revision: 0,
+      wake_agents: ['host', 'guest'],
+      source: { protocol: 'discord', id: '1002' },
+    });
+    store.confirmAgent(guestBatch.id, { text: 'actions: []\n' });
+    assert.equal(store.nextDue('guest'), 4500);
+    now = 4500;
+    assert.deepEqual(
+      parse(store.prepare('guest').payload).messages.map(
+        (message) => message.text,
+      ),
+      ['Update while guest is working'],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test('a bot echo observed before its nonce is acknowledged is not sent back to it', () => {
+  const c = configured();
+  const conversation = discordRoomConversation({
+    room: 'engineering',
+    serverId: '700',
+    channelId: '701',
+    agents: { host: { botId: '900' }, guest: { botId: '901' } },
+  });
+  const store = new ConversationStore(
+    ':memory:',
+    c,
+    () => 0,
+    undefined,
+    conversation,
+  );
+  try {
+    store.expectOwnMessage('guest-nonce', 'guest');
+    const event = {
+      id: 'discord:message:1000',
+      sequence: '1000',
+      conversation_id: conversation.id,
+      author: agentParticipant('guest', 'Guest', {
+        protocol: 'discord',
+        id: '901',
+      }),
+      text: 'Team update',
+      timestamp: 0,
+      revision: 0,
+      wake_agents: ['host'],
+      source: { protocol: 'discord', id: '1000' },
+    };
+    store.observe(event);
+    assert.equal(store.counts('guest').pending, 1);
+    store.observe({ ...event, nonce: 'guest-nonce' });
+    assert.equal(store.counts('guest').pending, 0);
+    assert.equal(store.counts('host').pending, 1);
   } finally {
     store.close();
   }
