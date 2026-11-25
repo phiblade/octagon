@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { setImmediate: waitForImmediate } = require('node:timers/promises');
 const { Events } = require('discord.js');
+const { parse } = require('yaml');
 const { createConversationBridge } = require('../dist/octagon/conversations');
 const { FakeClock } = require('../dist/native/fakes');
 const { config } = require('./helpers/octagon.cjs');
@@ -105,7 +106,7 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
 test('agent outbox messages route internally without Discord bot DMs', async () => {
   const c = config(2);
   c.database_path = ':memory:';
-  c.agents.host.dm_whitelist = ['200', c.agents.guest.discord_bot_id];
+  c.agents.host.dm_whitelist = ['200'];
   c.agents.guest.dm_whitelist = [c.agents.host.discord_bot_id];
   const channel = {
     id: '700',
@@ -170,6 +171,8 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     assert.equal(reciprocal.store.counts('host').pending, 1);
     assert.equal(reciprocal.store.nextDue('host'), 6000);
     assert.equal(requests.length, 2);
+    assert.deepEqual(parse(requests[0].message).allowed_recipients, ['guest']);
+    assert.deepEqual(parse(requests[1].message).allowed_recipients, ['host']);
     assert.deepEqual(host.createDMCalls, ['200']);
     assert.deepEqual(guest.createDMCalls, []);
   } finally {
