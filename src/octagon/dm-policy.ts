@@ -37,7 +37,16 @@ export function permittedDiscordRecipients(
 ): string[] {
   const agent = config.agents[agentId];
   if (!agent) return [];
-  return [...new Set([...(agent.dm_whitelist ?? []), ...admittedUsers])]
+  const configured = agent.allowed
+    .filter((target) => /^@\d+$/.test(target))
+    .map((target) => target.slice(1));
+  return [
+    ...new Set([
+      ...(agent.dm_whitelist ?? []),
+      ...admittedUsers,
+      ...configured,
+    ]),
+  ]
     .filter(
       (userId) =>
         userId !== agent.discord_bot_id &&
