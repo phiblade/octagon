@@ -8,8 +8,7 @@ import {
   PermanentFailure,
   Reconciliation,
 } from '../native/types';
-import { dmResponseInstructionsFor } from './dm-protocol';
-import { permittedAgentTargets } from './agent-routing';
+import { dmResponseInstructions } from './dm-protocol';
 import { AgentSandbox, OctagonConfig } from './config';
 import { externalFailure, SafeDiagnosticError } from './diagnostics';
 import { ConversationStore } from './store';
@@ -432,7 +431,7 @@ export class GptPlanLocalPool {
         this.clients.set(id, client);
         const instructions = [
           this.store.roleInstructions(id),
-          dmResponseInstructionsFor(permittedAgentTargets(this.config, id)),
+          dmResponseInstructions,
         ]
           .filter((value): value is string => value !== undefined)
           .join('\n\n');
