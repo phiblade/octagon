@@ -40,7 +40,9 @@ export function discordMessage(message: Message): IncomingMessage {
     isDM: !message.inGuild(),
     nonce: message.nonce == null ? undefined : String(message.nonce),
     serverId: message.guildId ?? undefined,
-    mentionedUserIds: [...message.mentions.users.keys()],
+    mentionedUserIds: [
+      ...(message.mentions?.users?.keys() ?? []),
+    ],
   };
 }
 
