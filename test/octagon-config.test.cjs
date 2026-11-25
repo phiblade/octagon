@@ -134,10 +134,7 @@ test('ChatGPT plan local and cloud targets use Codex login instead of an API key
   };
   const validated = validateConfig(config);
   assert.equal(validated.agents.agent.agent.type, 'gpt-plan-local');
-  assert.equal(
-    validated.agents.agent.agent.sandbox,
-    'danger-full-access',
-  );
+  assert.equal(validated.agents.agent.agent.sandbox, 'danger-full-access');
   assert.equal(validated.agents.agent.agent.fast, true);
   assert.equal(validated.accounts.plan.api_key_env, undefined);
   assert.equal(
