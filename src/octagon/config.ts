@@ -389,7 +389,9 @@ export function validateConfig(value: unknown): OctagonConfig {
       if (
         sandbox !== undefined &&
         (type !== 'gpt-plan-local' ||
-          !['workspace-write', 'danger-full-access'].includes(sandbox as string))
+          !['workspace-write', 'danger-full-access'].includes(
+            sandbox as string,
+          ))
       )
         throw new Error(
           `agents.${key}.agent.sandbox requires a gpt-plan-local sandbox mode`,
