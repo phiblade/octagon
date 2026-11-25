@@ -126,7 +126,6 @@ function discordPublication(publication: Publication) {
 }
 
 async function checkDiscordRoom(
-  store: ConversationStore,
   binding: DiscordRoomBinding,
   agent: string,
   client: Client,
@@ -208,7 +207,6 @@ export function connectOctagonDiscordRoom(
     {
       async fetch(before) {
         const channel = await checkDiscordRoom(
-          store,
           binding,
           reader,
           clients[reader],
@@ -306,7 +304,7 @@ export function connectOctagonDiscordRoom(
     const revision = revisions.get(agent);
     timers.get(agent)?.();
     timers.delete(agent);
-    void checkDiscordRoom(store, binding, agent, client)
+    void checkDiscordRoom(binding, agent, client)
       .then(() => {
         if (
           stopped ||
