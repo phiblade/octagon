@@ -484,10 +484,7 @@ export function validateConfig(value: unknown): OctagonConfig {
       if (!Array.isArray(rawRecipients))
         throw new Error(`agents.${key}.allowed_recipients must be a list`);
       const allowedRecipients = rawRecipients.map((value) => {
-        const recipient = string(
-          value,
-          `agents.${key}.allowed_recipients`,
-        );
+        const recipient = string(value, `agents.${key}.allowed_recipients`);
         alias(recipient);
         return recipient;
       });
