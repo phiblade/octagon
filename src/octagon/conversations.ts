@@ -515,9 +515,11 @@ export function createConversationBridge(
       root.registerConversations([
         ...new Set([...root.registeredConversations(), scope.key]),
       ]);
-      scope.refresh();
-      await scope.whenReady;
-      if (running) scope.runtime.start();
+      if (running) {
+        scope.refresh();
+        await scope.whenReady;
+        scope.runtime.start();
+      }
       return scope;
     } catch (error) {
       throw externalFailure(
