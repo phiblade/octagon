@@ -278,7 +278,7 @@ actions:
   - action: reply
     text: I am looking at it now.
   - action: message
-    to: banana
+    to: '@banana'
     text: Please inspect the failing workflow.
   - action: note
     text: Check back after Banana responds.
