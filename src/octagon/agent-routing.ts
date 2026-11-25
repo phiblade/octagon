@@ -30,8 +30,8 @@ export function agentDirectRoute(id: string): AgentDirectRoute | undefined {
 }
 
 /**
- * A target is reachable when its inbound policy admits the sender or it has
- * contacted the sender before. An explicit blacklist remains a final veto.
+ * A target is reachable when configured, when its inbound policy admits the
+ * sender, or when it contacted the sender before. A blacklist remains a veto.
  */
 export function permittedAgentTargets(
   config: OctagonConfig,
@@ -41,12 +41,17 @@ export function permittedAgentTargets(
   const botId = config.agents[sender]?.discord_bot_id;
   if (!botId) return [];
   const contacts = new Set(previousContacts);
+  const configured = new Set(config.agents[sender].allowed_recipients);
   return Object.keys(config.agents)
     .filter((recipient) => {
       if (recipient === sender) return false;
       const target = config.agents[recipient];
       if (target.dm_blacklist?.includes(botId)) return false;
-      return allowsDiscordDM(config, recipient, botId) || contacts.has(recipient);
+      return (
+        allowsDiscordDM(config, recipient, botId) ||
+        contacts.has(recipient) ||
+        configured.has(recipient)
+      );
     })
     .sort();
 }

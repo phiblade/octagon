@@ -26,6 +26,9 @@ test('internal targets union current policy and prior contacts with blacklist ve
   const c = config(3);
   c.agents.guest.dm_whitelist = [c.agents.host.discord_bot_id];
   assert.deepEqual(permittedAgentTargets(c, 'host'), ['guest']);
+  c.agents.host.allowed_recipients = ['visitor'];
+  assert.deepEqual(permittedAgentTargets(c, 'host'), ['guest', 'visitor']);
+  c.agents.host.allowed_recipients = [];
   assert.deepEqual(permittedAgentTargets(c, 'host', ['visitor']), [
     'guest',
     'visitor',

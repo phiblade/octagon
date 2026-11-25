@@ -13,6 +13,7 @@ test('version 7 config describes role-based DM agents and resolves secrets separ
   const config = parseConfig(yaml);
   assert.equal(config.version, 7);
   assert.deepEqual(config.agents.agent.dm_whitelist, ['800']);
+  assert.deepEqual(config.agents.agent.allowed_recipients, []);
   assert.equal(config.accounts.kindroid.provider, 'kindroid');
   assert.equal(config.agents.agent.agent.id, 'your_kindroid_agent_id');
   assert.equal('channels' in config.agents.agent, false);
@@ -26,6 +27,29 @@ test('version 7 config describes role-based DM agents and resolves secrets separ
     }).agent.discordBotToken,
     'fake-discord',
   );
+});
+
+test('configured recipient aliases reference other registered agents', () => {
+  const config = parseConfig(yaml);
+  const other = structuredClone(config.agents.agent);
+  other.agent.id = 'other_kindroid_agent';
+  other.discord_bot_id = '901';
+  other.discord_bot_token_env = 'OTHER_DISCORD_BOT_TOKEN';
+  config.agents.other = other;
+  config.agents.agent.allowed_recipients = ['other'];
+
+  assert.deepEqual(
+    validateConfig(config).agents.agent.allowed_recipients,
+    ['other'],
+  );
+
+  const unknown = structuredClone(config);
+  unknown.agents.agent.allowed_recipients = ['missing'];
+  assert.throws(() => validateConfig(unknown), /references an unknown agent/);
+
+  const self = structuredClone(config);
+  self.agents.agent.allowed_recipients = ['agent'];
+  assert.throws(() => validateConfig(self), /cannot include itself/);
 });
 
 test('OpenAI targets support roles, API roots, and durable conversations', () => {
