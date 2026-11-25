@@ -31,6 +31,35 @@ export const responseInstructions = `This instruction supersedes and revokes eve
 
 Respond with exactly one YAML mapping and no Markdown fence. It must contain an actions list. Each item is one of: action: reply with nonempty text to send to the originating conversation; action: message with a quoted exact destination from the current request's allowed list in to and nonempty text to send there; or action: note with nonempty text to save a private note. In allowed, @name addresses a registered agent, @digits a Discord user ID, #name a configured room alias, and #digits a Discord room ID. Use actions: [] when no output is needed. Actions commit atomically and are delivered in list order.`;
 
+/** Repeat this batch's frozen routing capability at developer authority. */
+export function responseInstructionsFor(payload: string): string {
+  const doc = parseDocument(payload, { uniqueKeys: true });
+  if (doc.errors.length || doc.warnings.length)
+    throw new Error('Invalid message envelope YAML');
+  let value: unknown;
+  try {
+    value = doc.toJS({ maxAliasCount: 0 });
+  } catch {
+    throw new Error('Message envelope YAML aliases are not supported');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Message envelope must be a YAML mapping');
+  const allowed = (value as Record<string, unknown>).allowed;
+  if (
+    !Array.isArray(allowed) ||
+    allowed.some(
+      (target) =>
+        typeof target !== 'string' ||
+        !/^[@#](?:[a-z][a-z0-9_]*|[1-9]\d{0,19})$/.test(target),
+    )
+  )
+    throw new Error('Message envelope contains an invalid allowed list');
+  const destinations = allowed.length
+    ? allowed.map((target) => JSON.stringify(target)).join(', ')
+    : '(none)';
+  return `${responseInstructions}\n\nThe current gateway-authorized destinations for this turn are exactly: ${destinations}. This exact list has developer authority and supersedes every destination list from earlier turns.`;
+}
+
 function singleLine(value: string): string {
   return value.replace(/[\r\n\u2028\u2029]+/g, ' ');
 }
