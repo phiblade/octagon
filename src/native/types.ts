@@ -19,6 +19,8 @@ export interface IncomingMessage {
   isDM?: boolean;
   version?: number;
   nonce?: string;
+  serverId?: string;
+  mentionedUserIds?: string[];
 }
 
 export interface StoredMessage {
