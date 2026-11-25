@@ -123,6 +123,33 @@ test('one provider result atomically prepares ordered replies, agent messages, a
   assert.equal(f.store.exchange(batch.id).complete, true);
 });
 
+test('human message targets become durable user publications', (t) => {
+  const f = fixture(t, config(), undefined, {
+    messageRecipients: () => ['200'],
+    resolveMessageTarget: (_from, to) =>
+      to === '200'
+        ? { type: 'user', protocol: 'discord', user: to }
+        : undefined,
+  });
+  f.store.observe(message('114', 'Send me a separate update.'));
+  const batch = ready(f, 'host');
+  assert.deepEqual(parse(batch.payload).allowed_recipients, ['200']);
+  f.store.begin('batches', batch.id);
+  f.store.confirmAgent(batch.id, {
+    text: `actions:
+  - action: message
+    to: '200'
+    text: Separate update.
+`,
+  });
+
+  assert.deepEqual(f.store.nextPublication(batch.id).destination, {
+    type: 'user',
+    protocol: 'discord',
+    user: '200',
+  });
+});
+
 test('an unauthorized agent target rejects the entire provider result', (t) => {
   const f = fixture(t, config(2));
   f.store.observe(message('111', 'Do not partially commit.'));
