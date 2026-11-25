@@ -92,7 +92,7 @@ test('DM responses accept transactional action lists and version-1 replies', () 
         { action: 'reply', text: 'Hello there.' },
         {
           action: 'message',
-          to: 'worker_two',
+          to: '@worker_two',
           text: 'Please inspect this.',
         },
         { action: 'note', text: 'Remember the lantern.' },
