@@ -262,6 +262,7 @@ export function createConversationBridge(
     const scope = await openDiscordUser(sender, userId);
     if (!scope?.publication)
       throw new PermanentFailure('Discord user route is unavailable');
+    scope.store.expectOwnMessage(publication.nonce, sender);
     return scope.publication.publish(scope.key, withoutDestination(publication));
   };
   const reconcileDiscordUser = async (
@@ -276,6 +277,7 @@ export function createConversationBridge(
     const scope = await openDiscordUser(sender, userId);
     if (!scope?.publication)
       throw new PermanentFailure('Discord user route is unavailable');
+    scope.store.expectOwnMessage(publication.nonce, sender);
     return scope.publication.reconcile(
       scope.key,
       withoutDestination(publication),
