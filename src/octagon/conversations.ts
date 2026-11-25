@@ -685,8 +685,6 @@ export function createConversationBridge(
       );
     }
   };
-  for (const room of Object.keys(config.rooms)) addRoom(room);
-
   // Buffer events during channel discovery so fresh-DM boundaries aren't lost.
   const buffered: {
     agent: string;
@@ -823,6 +821,7 @@ export function createConversationBridge(
           );
           await gptPlanLocal.initialize();
           await gptPlanCloud.initialize();
+          for (const room of Object.keys(config.rooms)) addRoom(room);
           const deadline = new Promise<never>((_, reject) => {
             cancel = clock.schedule(
               config.runtime.discord_ready_timeout_ms,
