@@ -182,8 +182,9 @@ A lost acknowledgment is reconciled against that internal inbox rather than
 blindly resubmitted.
 
 Every turn carries an `allowed_recipients` alias list. A registered agent is
-included when its inbound DM policy admits the sender or when it has previously
-contacted the sender. An explicit blacklist remains a final veto. This dynamic
+included when its inbound DM policy admits the sender, when it has previously
+contacted the sender, or when the sender explicitly configures its alias in
+`allowed_recipients`. An explicit blacklist remains a final veto. This dynamic
 capability list avoids stale provider-session instructions while preserving one
 admission model and Discord's unsupported bot-to-bot DM boundary. Internal
 conversations and prior contacts are durable across restart.
