@@ -17,6 +17,11 @@ import {
   DiscordDirectBinding,
   discordDirectConversation,
 } from './discord';
+import {
+  connectOctagonDiscordRoom,
+  DiscordRoomBinding,
+  discordRoomConversation,
+} from './discord-room';
 import { createAgentBinding } from './provider';
 import {
   agentDirectConversation,
@@ -24,6 +29,12 @@ import {
   permittedAgentTargets,
 } from './agent-routing';
 import { initializeOpenAIIdentities } from './openai-identity';
+import {
+  allowsRoom,
+  permittedRoomTargets,
+  resolveRoom,
+  roomParticipants,
+} from './room-policy';
 import { GptPlanCloudPool } from './gpt-plan-cloud';
 import { GptPlanLocalPool } from './gpt-plan';
 import { Log, ConversationRuntime } from './runtime';
@@ -36,6 +47,7 @@ interface Scope {
   store: ConversationStore;
   runtime: ConversationRuntime;
   publication?: PublicationTransport;
+  publications?: Record<string, PublicationTransport>;
   available(agent: string): boolean;
   refresh(): void;
   whenReady: Promise<void>;
@@ -67,6 +79,7 @@ export function createConversationBridge(
   const discordStatus = createDiscordStatusTransport(clients, log);
   const statuses = new AgentStatusCoordinator(discordStatus);
   const scopes: Scope[] = [];
+  const roomScopes = new Map<string, Scope>();
   const abort = new AbortController();
   let running = false,
     stopped = false,
@@ -139,20 +152,34 @@ export function createConversationBridge(
           config,
           agent,
           [...(previousContacts.get(agent) ?? [])],
-        ),
-        ...discordRecipients(agent),
+        ).map((target) => `@${target}`),
+        ...discordRecipients(agent).map((target) => `@${target}`),
+        ...permittedRoomTargets(config, agent),
       ]),
     ].sort();
   const resolveMessageTarget = (from: string, to: string) => {
-    const registered = registeredAgentForBot(config, to);
-    const agent = registered ?? (config.agents[to] ? to : undefined);
-    if (agent)
-      return canMessageAgent(from, agent)
-        ? { type: 'agent' as const, agent }
+    if (!messageRecipients(from).includes(to)) return undefined;
+    const reference = to.slice(1);
+    if (to.startsWith('@')) {
+      const registered = registeredAgentForBot(config, reference);
+      const agent =
+        registered ?? (config.agents[reference] ? reference : undefined);
+      if (agent)
+        return canMessageAgent(from, agent)
+          ? { type: 'agent' as const, agent }
+          : undefined;
+      return /^[1-9]\d{0,19}$/.test(reference) &&
+        canMessageDiscordUser(from, reference)
+        ? { type: 'user' as const, protocol: 'discord', user: reference }
         : undefined;
-    return /^[1-9]\d{0,19}$/.test(to) && canMessageDiscordUser(from, to)
-      ? { type: 'user' as const, protocol: 'discord', user: to }
-      : undefined;
+    }
+    if (to.startsWith('#')) {
+      const room = resolveRoom(config, reference);
+      return room && allowsRoom(config, room, from)
+        ? { type: 'room' as const, room }
+        : undefined;
+    }
+    return undefined;
   };
   const fatal = () => {
     failed = true;
@@ -280,6 +307,34 @@ export function createConversationBridge(
       withoutDestination(publication),
     );
   };
+  const deliverRoom = async (
+    sender: string,
+    roomId: string,
+    publication: Publication,
+  ) => {
+    if (!allowsRoom(config, roomId, sender))
+      throw new PermanentFailure('Room route is not permitted');
+    const scope = roomScopes.get(roomId);
+    const transport = scope?.publications?.[sender];
+    if (!scope || !transport)
+      throw new PermanentFailure('Room route is unavailable');
+    scope.store.expectOwnMessage(publication.nonce, sender);
+    return transport.publish(scope.key, withoutDestination(publication));
+  };
+  const reconcileRoom = async (
+    sender: string,
+    roomId: string,
+    publication: Publication,
+  ) => {
+    if (!allowsRoom(config, roomId, sender))
+      throw new PermanentFailure('Room route is not permitted');
+    const scope = roomScopes.get(roomId);
+    const transport = scope?.publications?.[sender];
+    if (!scope || !transport)
+      throw new PermanentFailure('Room route is unavailable');
+    scope.store.expectOwnMessage(publication.nonce, sender);
+    return transport.reconcile(scope.key, withoutDestination(publication));
+  };
   const routePublications = (
     sender: string,
     currentRecipient: string | undefined,
@@ -294,6 +349,8 @@ export function createConversationBridge(
           throw new PermanentFailure('Unsupported user-message protocol');
         return deliverDiscordUser(sender, destination.user, publication);
       }
+      if (destination?.type === 'room')
+        return deliverRoom(sender, destination.room, publication);
       return currentRecipient
         ? deliverInternal(sender, currentRecipient, publication)
         : current.publish(conversationId, publication);
@@ -307,6 +364,8 @@ export function createConversationBridge(
           throw new PermanentFailure('Unsupported user-message protocol');
         return reconcileDiscordUser(sender, destination.user, publication);
       }
+      if (destination?.type === 'room')
+        return reconcileRoom(sender, destination.room, publication);
       return currentRecipient
         ? reconcileInternal(sender, currentRecipient, publication)
         : current.reconcile(conversationId, publication);
@@ -408,6 +467,107 @@ export function createConversationBridge(
       throw e;
     }
   };
+
+  function addRoom(roomId: string): Scope {
+    const existing = roomScopes.get(roomId);
+    if (existing) return existing;
+    const selected = roomParticipants(config, roomId);
+    const settings = config.rooms[roomId];
+    if (!settings || !selected.length)
+      throw new Error('Invalid configured room');
+    const binding: DiscordRoomBinding = {
+      room: roomId,
+      serverId: settings.server_id,
+      channelId: settings.room_id,
+      agents: Object.fromEntries(
+        selected.map((agent) => [
+          agent,
+          { botId: config.agents[agent].discord_bot_id },
+        ]),
+      ),
+    };
+    const conversation = discordRoomConversation(binding);
+    const key = conversation.id;
+    const store = new ConversationStore(
+      config.database_path,
+      scopedConfig(selected),
+      () => clock.now(),
+      undefined,
+      conversation,
+      {
+        scope: key,
+        shared: root,
+        canMessageAgent,
+        agentAliases: ids,
+        messageRecipients,
+        resolveMessageTarget,
+      },
+    );
+    const reporters = Object.fromEntries(
+      selected.map((agent) => [agent, statuses.reporter(agent, key)]),
+    );
+    try {
+      const discord = connectOctagonDiscordRoom(store, binding, wake, {
+        clients,
+        clock,
+        log: scopeLog(key),
+        onFatal: fatal,
+        status: discordStatus,
+      });
+      const runtime = new ConversationRuntime(
+        store,
+        Object.fromEntries(
+          selected.map((agent) => [
+            agent,
+            {
+              ...createAgentBinding(
+                store,
+                agent,
+                credentials[agent].providerApiKey,
+                {
+                  fetch: options.fetch,
+                  now: () => clock.now(),
+                  timeoutMs: config.runtime.provider_timeout_ms,
+                  signal: abort.signal,
+                  gptPlanLocal,
+                  gptPlanCloud,
+                },
+                root,
+              ),
+              publication: routePublications(
+                agent,
+                undefined,
+                discord.publications[agent],
+              ),
+              status: reporters[agent],
+              available: () => running && discord.available(agent),
+              canGenerate: () => canGenerate(agent, store),
+            },
+          ]),
+        ),
+        clock,
+        scopeLog(key),
+        wake,
+      );
+      const scope: Scope = {
+        key,
+        store,
+        runtime,
+        publications: discord.publications,
+        available: (agent) => discord.available(agent),
+        refresh: () => discord.refresh(),
+        whenReady: discord.whenReady,
+        stop: () => discord.stop(),
+      };
+      scopes.push(scope);
+      roomScopes.set(roomId, scope);
+      return scope;
+    } catch (error) {
+      Object.values(reporters).forEach((reporter) => reporter.close());
+      store.close();
+      throw error;
+    }
+  }
 
   function addInternal(recipient: string, sender: string): Scope {
     if (
@@ -525,6 +685,8 @@ export function createConversationBridge(
       );
     }
   };
+  for (const room of Object.keys(config.rooms)) addRoom(room);
+
   // Buffer events during channel discovery so fresh-DM boundaries aren't lost.
   const buffered: {
     agent: string;
