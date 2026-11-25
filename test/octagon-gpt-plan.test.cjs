@@ -7,6 +7,7 @@ const {
   GptPlanLocalPool,
   OctagonGptPlanLocal,
 } = require('../dist/octagon/gpt-plan');
+const { AgentTurnTerminated, RetryLater } = require('../dist/native/types');
 const { config, fixture } = require('./helpers/octagon.cjs');
 
 function planConfig() {
@@ -34,6 +35,7 @@ function planConfig() {
 test('gpt-plan-local starts and durably resumes one app-server thread', async (t) => {
   const f = fixture(t, planConfig());
   const calls = [];
+  let lookupError;
   const createClient = (input) => {
     calls.push({ type: 'client', input });
     return {
@@ -57,6 +59,7 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
         return { text: 'action: reply\nmessage: hello', turnId: 'turn-1' };
       },
       async findTurn() {
+        if (lookupError) throw lookupError;
         return { text: 'action: reply\nmessage: hello', turnId: 'turn-1' };
       },
       async close() {},
@@ -95,6 +98,13 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
   assert.match(calls.at(-1).instructions, /^You are an engineer/);
   assert.match(calls.at(-1).instructions, /allowed/);
   assert.equal((await transport.reconcile('gpt-6.1', batch)).status, 'found');
+  lookupError = new RetryLater('Codex turn is still running', 15000);
+  await assert.rejects(transport.reconcile('gpt-6.1', batch), RetryLater);
+  lookupError = new AgentTurnTerminated('interrupted');
+  await assert.rejects(
+    transport.reconcile('gpt-6.1', batch),
+    AgentTurnTerminated,
+  );
   await pool.close();
 
   f.reopen();
@@ -107,6 +117,16 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
 
 test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async () => {
   const requests = [];
+  let readTurns = [
+    {
+      id: 'turn-rpc',
+      status: 'completed',
+      items: [
+        { type: 'userMessage', clientId: 'batch-rpc' },
+        { type: 'agentMessage', text: 'action: ignore' },
+      ],
+    },
+  ];
   let spawnInput;
   const spawnProcess = (command, args, options) => {
     spawnInput = { command, args, options };
@@ -143,16 +163,7 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
           result = {
             thread: {
               id: '019_rpc_thread',
-              turns: [
-                {
-                  id: 'turn-rpc',
-                  status: 'completed',
-                  items: [
-                    { type: 'userMessage', clientId: 'batch-rpc' },
-                    { type: 'agentMessage', text: 'action: ignore' },
-                  ],
-                },
-              ],
+              turns: readTurns,
             },
           };
         queueMicrotask(() => {
@@ -224,6 +235,37 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
   assert.deepEqual(await app.findTurn('019_rpc_thread', 'batch-rpc'), {
     text: 'action: ignore',
     turnId: 'turn-rpc',
+  });
+  readTurns = [
+    {
+      id: 'turn-rpc',
+      status: 'inProgress',
+      items: [{ type: 'userMessage', clientId: 'batch-rpc' }],
+    },
+  ];
+  await assert.rejects(app.findTurn('019_rpc_thread', 'batch-rpc'), RetryLater);
+  readTurns[0].status = 'interrupted';
+  await assert.rejects(
+    app.findTurn('019_rpc_thread', 'batch-rpc'),
+    AgentTurnTerminated,
+  );
+  readTurns[0].status = 'failed';
+  await assert.rejects(
+    app.findTurn('019_rpc_thread', 'batch-rpc'),
+    (error) =>
+      error instanceof AgentTurnTerminated && error.reason === 'failed',
+  );
+  readTurns.push({
+    id: 'turn-retry',
+    status: 'completed',
+    items: [
+      { type: 'userMessage', clientId: 'batch-rpc' },
+      { type: 'agentMessage', text: 'actions: []' },
+    ],
+  });
+  assert.deepEqual(await app.findTurn('019_rpc_thread', 'batch-rpc'), {
+    text: 'actions: []',
+    turnId: 'turn-retry',
   });
   assert.ok(requests.some((request) => request.method === 'initialized'));
   await app.close();

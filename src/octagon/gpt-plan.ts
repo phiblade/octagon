@@ -3,10 +3,12 @@ import { EventEmitter } from 'node:events';
 import { createInterface } from 'node:readline';
 import {
   AgentReply,
+  AgentTurnTerminated,
   AgentTransport,
   Batch,
   PermanentFailure,
   Reconciliation,
+  RetryLater,
 } from '../native/types';
 import { responseInstructions } from './dm-protocol';
 import { AgentSandbox, OctagonConfig } from './config';
@@ -320,6 +322,8 @@ export class CodexAppServer implements GptPlanLocalAppServer {
   }
 
   private result(turn: Turn): { text: string; turnId: string } {
+    if (turn.status === 'interrupted' || turn.status === 'failed')
+      throw new AgentTurnTerminated(turn.status);
     if (turn.status !== 'completed')
       throw new PermanentFailure('GPT plan turn did not complete');
     const message = [...turn.items]
@@ -361,12 +365,16 @@ export class CodexAppServer implements GptPlanLocalAppServer {
       threadId,
       includeTurns: true,
     })) as ThreadResult;
-    const turn = result.thread.turns?.find((candidate) =>
-      candidate.items.some(
-        (item) => item.type === 'userMessage' && item.clientId === batchId,
-      ),
-    );
-    return turn?.status === 'completed' ? this.result(turn) : undefined;
+    const turn = [...(result.thread.turns ?? [])]
+      .reverse()
+      .find((candidate) =>
+        candidate.items.some(
+          (item) => item.type === 'userMessage' && item.clientId === batchId,
+        ),
+      );
+    if (turn?.status === 'inProgress')
+      throw new RetryLater('Codex turn is still running', 15000);
+    return turn ? this.result(turn) : undefined;
   }
 
   async close(): Promise<void> {
@@ -555,7 +563,9 @@ export class OctagonGptPlanLocal implements AgentTransport {
             result: { text: result.text, nativeId: result.turnId },
           }
         : { status: 'unknown' };
-    } catch {
+    } catch (error) {
+      if (error instanceof AgentTurnTerminated || error instanceof RetryLater)
+        throw error;
       return { status: 'unknown' };
     }
   }

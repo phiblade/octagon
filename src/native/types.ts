@@ -120,5 +120,12 @@ export class RejectedRequest extends Error {
 
 export class PermanentFailure extends Error {}
 
+/** A provider reported that an accepted turn ended without a final response. */
+export class AgentTurnTerminated extends PermanentFailure {
+  constructor(public readonly reason: 'interrupted' | 'failed') {
+    super(`Provider turn ${reason}`);
+  }
+}
+
 /** Local rate/catch-up scheduling; no remote outcome inference. */
 export class RetryLater extends RejectedRequest {}
