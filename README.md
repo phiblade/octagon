@@ -198,9 +198,10 @@ listed IDs. When both exist, an ID must pass both checks and the blacklist wins.
 IDs belonging to another registered Octagon bot are treated as internal
 agent-to-agent permissions. Octagon never asks Discord to create an unsupported
 bot-to-bot DM. An agent may address another by alias when the recipient's DM
-policy permits the sender bot's Discord ID or that recipient has previously
-contacted it. An explicit blacklist remains a final veto. Octagon routes the
-message through a durable internal conversation instead.
+policy permits the sender bot's Discord ID, that recipient has previously
+contacted it, or the sender lists the recipient alias in `allowed_recipients`.
+An explicit blacklist remains a final veto. Octagon routes the message through
+a durable internal conversation instead.
 
 ```sh
 npm run check:octagon
