@@ -229,7 +229,9 @@ file. Database paths are relative to the YAML file. Defaults are
 `octagon.yaml`, `.env`, and `data/octagon.sqlite`.
 
 Configuration version 7 replaces per-agent `instructions` with required
-bundled `role` assignments. It also retains the version 6 split of `gpt-plan`
+bundled `role` assignments. The former per-agent `allowed_recipients`
+setting is now `allowed`, and its entries require explicit `@` or `#`
+prefixes. It also retains the version 6 split of `gpt-plan`
 into `gpt-plan-local` and `gpt-plan-cloud`. The database remains at schema 7,
 but changing an existing agent between provider types still requires an
 explicit provider-state migration or a fresh database. There is no database
