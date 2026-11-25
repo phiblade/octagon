@@ -189,6 +189,11 @@ capability list avoids stale provider-session instructions while preserving one
 admission model and Discord's unsupported bot-to-bot DM boundary. Internal
 conversations and prior contacts are durable across restart.
 
+A future top-level YAML `teams` section should expand each team's membership
+into reciprocal configured `allowed_recipients` entries automatically. Manual
+per-agent recipients remain useful for exceptions, and an explicit recipient
+blacklist remains the final veto.
+
 DM admission is also hub-boundary policy. Each agent defines a whitelist, a
 blacklist, or both; blacklist denial takes precedence. Discord users permitted
 by a blacklist-only policy are discovered lazily on their first inbound DM,
