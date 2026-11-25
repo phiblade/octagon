@@ -9,6 +9,8 @@ export type AgentType =
 export type AgentEffort =
   'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
+export type AgentSandbox = 'workspace-write' | 'danger-full-access';
+
 export interface ProviderAccountConfig {
   provider: ProviderType;
   api_key_env?: string;
@@ -34,6 +36,10 @@ export interface AgentTargetConfig {
   id: string;
   /** Provider-neutral reasoning effort; unsupported providers may ignore it. */
   effort?: AgentEffort;
+  /** Local Codex filesystem/network authority. */
+  sandbox?: AgentSandbox;
+  /** Request the Codex Fast service tier for a local thread. */
+  fast?: boolean;
   /** Optional durable OpenAI Conversations API conversation identifier. */
   conversation_id?: string;
   /** Optional durable OpenAI Agents API session identifier. */
@@ -331,6 +337,8 @@ export function validateConfig(value: unknown): OctagonConfig {
         'type',
         'id',
         'effort',
+        'sandbox',
+        'fast',
         'conversation_id',
         'session_id',
         'thread_id',
@@ -377,6 +385,25 @@ export function validateConfig(value: unknown): OctagonConfig {
         )
       )
         throw new Error(`agents.${key}.agent.effort is unknown`);
+      const sandbox = target.sandbox;
+      if (
+        sandbox !== undefined &&
+        (type !== 'gpt-plan-local' ||
+          !['workspace-write', 'danger-full-access'].includes(
+            sandbox as string,
+          ))
+      )
+        throw new Error(
+          `agents.${key}.agent.sandbox requires a gpt-plan-local sandbox mode`,
+        );
+      const fast = target.fast;
+      if (
+        fast !== undefined &&
+        (type !== 'gpt-plan-local' || typeof fast !== 'boolean')
+      )
+        throw new Error(
+          `agents.${key}.agent.fast must be a boolean for gpt-plan-local`,
+        );
       if (!isRoleId(row.role)) throw new Error(`agents.${key}.role is unknown`);
       const conversationId = target.conversation_id;
       if (
@@ -499,6 +526,10 @@ export function validateConfig(value: unknown): OctagonConfig {
                 ? (environment as string)
                 : string(target.id, `agents.${key}.agent.id`),
             ...(effort === undefined ? {} : { effort: effort as AgentEffort }),
+            ...(sandbox === undefined
+              ? {}
+              : { sandbox: sandbox as AgentSandbox }),
+            ...(fast === undefined ? {} : { fast }),
             ...(conversationId === undefined
               ? {}
               : { conversation_id: conversationId }),

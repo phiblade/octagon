@@ -128,10 +128,14 @@ test('ChatGPT plan local and cloud targets use Codex login instead of an API key
     id: 'gpt-6.1',
     effort: 'high',
     workspace: './worker',
+    sandbox: 'danger-full-access',
+    fast: true,
     thread_id: '019abc_worker',
   };
   const validated = validateConfig(config);
   assert.equal(validated.agents.agent.agent.type, 'gpt-plan-local');
+  assert.equal(validated.agents.agent.agent.sandbox, 'danger-full-access');
+  assert.equal(validated.agents.agent.agent.fast, true);
   assert.equal(validated.accounts.plan.api_key_env, undefined);
   assert.equal(
     resolveCredentials(validated, {
@@ -146,6 +150,12 @@ test('ChatGPT plan local and cloud targets use Codex login instead of an API key
   const mismatch = structuredClone(config);
   mismatch.agents.agent.agent.type = 'gpt-api';
   assert.throws(() => validateConfig(mismatch), /does not match/);
+  const invalidSandbox = structuredClone(config);
+  invalidSandbox.agents.agent.agent.sandbox = 'unrestricted';
+  assert.throws(() => validateConfig(invalidSandbox), /sandbox mode/);
+  const invalidFast = structuredClone(config);
+  invalidFast.agents.agent.agent.fast = 'yes';
+  assert.throws(() => validateConfig(invalidFast), /must be a boolean/);
 
   const cloud = structuredClone(config);
   cloud.agents.agent.agent = {
@@ -166,6 +176,12 @@ test('ChatGPT plan local and cloud targets use Codex login instead of an API key
     validateConfig(validateConfig(cloud)).agents.agent.agent,
     cloudTarget,
   );
+  const cloudWithSandbox = structuredClone(cloud);
+  cloudWithSandbox.agents.agent.agent.sandbox = 'danger-full-access';
+  assert.throws(() => validateConfig(cloudWithSandbox), /gpt-plan-local/);
+  const cloudWithFast = structuredClone(cloud);
+  cloudWithFast.agents.agent.agent.fast = true;
+  assert.throws(() => validateConfig(cloudWithFast), /gpt-plan-local/);
   const cloudWithId = structuredClone(cloud);
   cloudWithId.agents.agent.agent.id = 'gpt-6-sol';
   assert.throws(() => validateConfig(cloudWithId), /id is not supported/);

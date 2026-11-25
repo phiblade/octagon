@@ -38,6 +38,9 @@ agents:
       id: your_kindroid_agent_id
       # Optional common reasoning effort; unsupported providers may ignore it.
       # effort: high
+      # gpt-plan-local only; danger-full-access grants user-level authority.
+      # sandbox: workspace-write
+      # fast: false
     discord_bot_id: '900'
     discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
     # gpt-api or gpt-plan-local only: secrets: [github]
