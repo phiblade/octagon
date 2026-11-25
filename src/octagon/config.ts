@@ -423,7 +423,7 @@ export function validateConfig(value: unknown): OctagonConfig {
       const attempts = target.attempts;
       const pollSeconds = target.poll_seconds;
       if (type === 'gpt-plan-cloud') {
-        if (target.id !== undefined)
+        if (target.id !== undefined && target.id !== environment)
           throw new Error(
             `agents.${key}.agent.id is not supported by gpt-plan-cloud; configure environment instead`,
           );
