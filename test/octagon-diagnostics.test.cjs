@@ -22,7 +22,6 @@ test('external failures expose safe routing metadata but not provider text', () 
   assert.doesNotMatch(error.message, /private upstream/);
 });
 
-
 test('local failures preserve useful detail without allowing log injection', () => {
   const error = localFailure(
     'Cannot initialize Octagon',
