@@ -200,6 +200,8 @@ On restart, a still-running local Codex turn is polled without exhausting the
 reconciliation check limit. An interrupted or failed turn is reported as such
 and remains blocked for operator review; Octagon does not replay work that may
 have changed the workspace.
+Stopping Octagon releases an active local Codex turn waiter promptly so the
+process can close within its configured shutdown grace period.
 
 `gpt-plan-cloud` requires a published Codex Cloud environment. Octagon submits
 each DM batch with `codex cloud exec`, durably records the returned task ID,

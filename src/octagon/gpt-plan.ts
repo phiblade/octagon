@@ -296,6 +296,8 @@ export class CodexAppServer implements GptPlanLocalAppServer {
   private waitForTurn(turnId: string, signal: AbortSignal): Promise<Turn> {
     const existing = this.completed.get(turnId);
     if (existing) return Promise.resolve(existing);
+    if (this.closed)
+      return Promise.reject(new Error('Codex app-server stopped'));
     return new Promise((resolve, reject) => {
       const complete = (params: { turn?: Turn }) => {
         if (params.turn?.id !== turnId) return;
@@ -379,12 +381,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
 
   async close(): Promise<void> {
     if (this.closed) return;
-    this.closed = true;
-    for (const deferred of this.pending.values()) {
-      clearTimeout(deferred.timer);
-      deferred.reject(new Error('Codex app-server stopped'));
-    }
-    this.pending.clear();
+    this.fail(new Error('Codex app-server stopped'));
     this.process.kill('SIGTERM');
   }
 }

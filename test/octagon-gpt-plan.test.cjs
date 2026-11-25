@@ -117,6 +117,8 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
 
 test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async () => {
   const requests = [];
+  let nextTurnId = 'turn-rpc';
+  let completeTurn = true;
   let readTurns = [
     {
       id: 'turn-rpc',
@@ -157,7 +159,7 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
           result = { thread: { id: '019_rpc_thread' } };
         if (message.method === 'turn/start')
           result = {
-            turn: { id: 'turn-rpc', status: 'inProgress', items: [] },
+            turn: { id: nextTurnId, status: 'inProgress', items: [] },
           };
         if (message.method === 'thread/read')
           result = {
@@ -168,14 +170,14 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
           };
         queueMicrotask(() => {
           child.stdout.write(`${JSON.stringify({ id: message.id, result })}\n`);
-          if (message.method === 'turn/start')
+          if (message.method === 'turn/start' && completeTurn)
             child.stdout.write(
               `${JSON.stringify({
                 method: 'turn/completed',
                 params: {
                   threadId: '019_rpc_thread',
                   turn: {
-                    id: 'turn-rpc',
+                    id: nextTurnId,
                     status: 'completed',
                     items: [{ type: 'agentMessage', text: 'action: ignore' }],
                   },
@@ -268,5 +270,17 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
     turnId: 'turn-retry',
   });
   assert.ok(requests.some((request) => request.method === 'initialized'));
+  nextTurnId = 'turn-pending';
+  completeTurn = false;
+  const pending = app.runTurn(
+    '019_rpc_thread',
+    'type: dm',
+    'batch-pending',
+    'Current instructions.',
+    'high',
+    AbortSignal.timeout(5000),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
   await app.close();
+  await assert.rejects(pending, /Codex app-server stopped/);
 });
