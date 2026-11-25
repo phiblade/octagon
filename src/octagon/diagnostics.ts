@@ -31,7 +31,6 @@ export function externalFailure(
   return new SafeDiagnosticError(`${action}${externalErrorMetadata(error)}`);
 }
 
-
 /**
  * Preserve actionable errors produced by Octagon and the local OS without
  * allowing control characters to forge additional log lines.
