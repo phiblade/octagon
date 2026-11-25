@@ -8,7 +8,7 @@ import {
   PermanentFailure,
   Reconciliation,
 } from '../native/types';
-import { dmResponseInstructions } from './dm-protocol';
+import { responseInstructions } from './dm-protocol';
 import { AgentSandbox, OctagonConfig } from './config';
 import { externalFailure, SafeDiagnosticError } from './diagnostics';
 import { ConversationStore } from './store';
@@ -440,7 +440,7 @@ export class GptPlanLocalPool {
         this.clients.set(id, client);
         const instructions = [
           this.store.roleInstructions(id),
-          dmResponseInstructions,
+          responseInstructions,
         ]
           .filter((value): value is string => value !== undefined)
           .join('\n\n');
@@ -523,7 +523,7 @@ export class OctagonGptPlanLocal implements AgentTransport {
     try {
       const instructions = [
         this.store.roleInstructions(this.id),
-        dmResponseInstructions,
+        responseInstructions,
       ].join('\n\n');
       const result = await this.client.runTurn(
         this.threadId,
