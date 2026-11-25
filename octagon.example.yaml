@@ -47,6 +47,8 @@ agents:
     # Numeric Discord user or registered agent-bot IDs. Define whitelist,
     # blacklist, or both. Agent-bot IDs authorize internal agent messages.
     dm_whitelist: ['800']
+    # Registered agent aliases this agent may contact proactively.
+    # allowed_recipients: [other_agent]
 
 delivery:
   max_chars: 4000
