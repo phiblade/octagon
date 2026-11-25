@@ -52,6 +52,36 @@ test('configured recipient aliases reference other registered agents', () => {
   assert.throws(() => validateConfig(self), /cannot include itself/);
 });
 
+test('rooms and unified allowed targets validate aliases and IDs', () => {
+  const config = parseConfig(yaml);
+  config.rooms.engineering = {
+    protocol: 'discord',
+    server_id: '700',
+    room_id: '701',
+    agent_whitelist: ['agent'],
+  };
+  config.agents.agent.allowed = [
+    '@800',
+    '#engineering',
+    '#701',
+  ];
+  const validated = validateConfig(config);
+  assert.deepEqual(validated.agents.agent.allowed, [
+    '@800',
+    '#engineering',
+    '#701',
+  ]);
+  assert.equal(validated.rooms.engineering.room_id, '701');
+
+  const unknown = structuredClone(config);
+  unknown.agents.agent.allowed = ['#missing'];
+  assert.throws(() => validateConfig(unknown), /unknown room/);
+
+  const bare = structuredClone(config);
+  bare.agents.agent.allowed = ['800'];
+  assert.throws(() => validateConfig(bare), /must be @agent/);
+});
+
 test('OpenAI targets support roles, API roots, and durable conversations', () => {
   const config = parseConfig(yaml);
   config.accounts.openai = {
