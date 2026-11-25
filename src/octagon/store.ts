@@ -19,7 +19,7 @@ import {
   parseDMResponse,
 } from './dm-protocol';
 import {
-  DirectConversation,
+  Conversation,
   HubMessage,
   HubMessageReference,
   Publication,
@@ -171,7 +171,7 @@ export class ConversationStore {
     readonly config: OctagonConfig,
     private readonly now: () => number,
     private readonly fault?: Fault,
-    readonly conversation?: DirectConversation,
+    readonly conversation?: Conversation,
     options: ConversationStoreOptions = {},
   ) {
     this.canMessageAgent =
@@ -285,7 +285,7 @@ export class ConversationStore {
         this.syncRolesInTransaction(config);
         const existing = this.get<ConversationState>('meta', 'state');
         const previous: {
-          conversation: DirectConversation | null;
+          conversation: Conversation | null;
           agents: string[][];
         } | null = existing ? JSON.parse(existing.identity) : null;
         if (
@@ -699,20 +699,31 @@ export class ConversationStore {
     const participant = this.conversation.participants.find(
       (candidate) => candidate.id === event.author.id,
     );
-    if (!participant) return false;
+    if (!participant && this.conversation.kind === 'direct') return false;
+    if (
+      !participant &&
+      (event.author.kind !== 'human' ||
+        event.author.address?.protocol !== this.conversation.hub.protocol)
+    )
+      return false;
     if (
       !event.id ||
       !/^\d+$/.test(event.sequence) ||
       event.source.protocol !== this.conversation.hub.protocol ||
       !event.source.id ||
       !event.author.id ||
-      event.author.kind !== participant.kind ||
-      event.author.address?.protocol !== participant.address?.protocol ||
-      event.author.address?.id !== participant.address?.id ||
+      (participant !== undefined &&
+        (event.author.kind !== participant.kind ||
+          event.author.address?.protocol !== participant.address?.protocol ||
+          event.author.address?.id !== participant.address?.id)) ||
       typeof event.author.display_name !== 'string' ||
       typeof event.text !== 'string' ||
       !Number.isFinite(event.timestamp) ||
       Math.abs(event.timestamp) > 8.64e15 ||
+      (event.wake_agents !== undefined &&
+        (!Array.isArray(event.wake_agents) ||
+          new Set(event.wake_agents).size !== event.wake_agents.length ||
+          event.wake_agents.some((agent) => !this.config.agents[agent]))) ||
       !Number.isSafeInteger(event.revision) ||
       event.revision < 0 ||
       event.revision > 8.64e15
@@ -915,7 +926,10 @@ export class ConversationStore {
 
   private activate(message: Message): void {
     if (message.activated) return;
+    const wakeAgents =
+      message.wake_agents ?? Object.keys(this.config.agents);
     for (const agent of Object.keys(this.config.agents)) {
+      if (!wakeAgents.includes(agent)) continue;
       if (!this.get<Receipt>('receipts', this.receiptId(agent, message.id)))
         continue;
       if (message.known_to === agent) continue;
@@ -1105,13 +1119,16 @@ export class ConversationStore {
         id,
         this.conversation!.id,
         state.label ??
-          this.conversation!.participants.find(
-            (participant) => participant.id !== agent,
-          )!.display_name,
+          (this.conversation!.kind === 'room'
+            ? this.conversation!.name
+            : this.conversation!.participants.find(
+                (participant) => participant.id !== agent,
+              )!.display_name),
         pending,
         this.config.delivery.max_chars,
         false,
         this.agentMessageTargets(agent),
+        this.conversation!.kind,
       );
       const operation: Exchange = {
         id,
