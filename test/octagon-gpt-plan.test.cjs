@@ -130,7 +130,10 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
         requests.push(message);
         if (message.id === undefined) continue;
         let result = {};
-        if (message.method === 'thread/start')
+        if (
+          message.method === 'thread/start' ||
+          message.method === 'thread/resume'
+        )
           result = { thread: { id: '019_rpc_thread' } };
         if (message.method === 'turn/start')
           result = {
@@ -194,6 +197,14 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
   );
   assert.equal(spawnInput.options.env.GITHUB_TOKEN, 'github-secret');
   assert.equal(spawnInput.options.env.OPENAI_API_KEY, undefined);
+  await app.resumeThread({
+    threadId: '019_rpc_thread',
+    model: 'gpt-6.1',
+    instructions: 'Be useful.',
+    workspace: '/workspace/repository',
+    sandbox: 'danger-full-access',
+    fast: true,
+  });
   const start = requests.find((request) => request.method === 'thread/start');
   assert.equal(start.params.sandbox, 'danger-full-access');
   assert.equal(start.params.serviceTier, 'priority');
@@ -209,7 +220,7 @@ test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async (
     { text: 'action: ignore', turnId: 'turn-rpc' },
   );
   const turn = requests.find((request) => request.method === 'turn/start');
-  assert.equal(turn.params.developerInstructions, undefined);
+  assert.equal(turn.params.developerInstructions, 'Current instructions.');
   assert.deepEqual(await app.findTurn('019_rpc_thread', 'batch-rpc'), {
     text: 'action: ignore',
     turnId: 'turn-rpc',
