@@ -58,12 +58,21 @@ export interface AgentTargetConfig {
   poll_seconds?: number;
 }
 
+export interface RoomConfig {
+  protocol: 'discord';
+  server_id: string;
+  room_id: string;
+  agent_whitelist?: string[];
+  agent_blacklist?: string[];
+}
+
 export interface AgentConfig {
   /** Bundled working-role template applied to instruction-capable providers. */
   role: RoleId;
   dm_whitelist?: string[];
   dm_blacklist?: string[];
-  allowed_recipients: string[];
+  /** Explicit outbound destinations using @user and #room notation. */
+  allowed: string[];
   agent: AgentTargetConfig;
   account: string;
   discord_bot_id: string;
@@ -77,6 +86,7 @@ export interface OctagonConfig {
   dm_delay_seconds: number;
   accounts: Record<string, ProviderAccountConfig>;
   secrets: Record<string, SecretConfig>;
+  rooms: Record<string, RoomConfig>;
   agents: Record<string, AgentConfig>;
   runtime: {
     provider_timeout_ms: number;
@@ -148,6 +158,15 @@ function alias(value: string): void {
     throw new Error('Configuration aliases must be lowercase identifiers');
 }
 
+function destination(value: unknown, path: string): string {
+  const result = string(value, path);
+  if (!/^[@#](?:[a-z][a-z0-9_]*|[1-9]\d{0,19})$/.test(result))
+    throw new Error(
+      `${path} must be @agent, @Discord-user-ID, #room, or #Discord-room-ID`,
+    );
+  return result;
+}
+
 function envName(value: unknown, path: string): string {
   const result = string(value, path);
   if (!/^[A-Z][A-Z0-9_]*$/.test(result))
@@ -214,6 +233,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     'dm_delay_seconds',
     'accounts',
     'secrets',
+    'rooms',
     'agents',
     'delivery',
     'runtime',
@@ -313,6 +333,57 @@ export function validateConfig(value: unknown): OctagonConfig {
       },
     ),
   );
+  const rooms: Record<string, RoomConfig> = Object.fromEntries(
+    Object.entries(object(root.rooms ?? {}, 'rooms')).map(([key, value]) => {
+      alias(key);
+      const row = object(value, `rooms.${key}`, [
+        'protocol',
+        'server_id',
+        'room_id',
+        'agent_whitelist',
+        'agent_blacklist',
+      ]);
+      if (row.protocol !== 'discord')
+        throw new Error(`rooms.${key}.protocol must be discord`);
+      if (
+        row.agent_whitelist === undefined &&
+        row.agent_blacklist === undefined
+      )
+        throw new Error(
+          `rooms.${key} must define agent_whitelist, agent_blacklist, or both`,
+        );
+      const policy = Object.fromEntries(
+        (['agent_whitelist', 'agent_blacklist'] as const).flatMap((field) => {
+          const raw = row[field];
+          if (raw === undefined) return [];
+          if (!Array.isArray(raw))
+            throw new Error(`rooms.${key}.${field} must be a list`);
+          const entries = raw.map((value) => {
+            const result = string(value, `rooms.${key}.${field}`);
+            alias(result);
+            return result;
+          });
+          if (new Set(entries).size !== entries.length)
+            throw new Error(`rooms.${key}.${field} contains duplicates`);
+          return [[field, entries]];
+        }),
+      ) as Pick<RoomConfig, 'agent_whitelist' | 'agent_blacklist'>;
+      return [
+        key,
+        {
+          ...policy,
+          protocol: 'discord' as const,
+          server_id: id(row.server_id, `rooms.${key}.server_id`),
+          room_id: id(row.room_id, `rooms.${key}.room_id`),
+        },
+      ];
+    }),
+  );
+  const roomAddresses = Object.values(rooms).map(
+    (room) => `${room.protocol}:${room.server_id}:${room.room_id}`,
+  );
+  if (new Set(roomAddresses).size !== roomAddresses.length)
+    throw new Error('Duplicate room address');
   const agents: Record<string, AgentConfig> = Object.fromEntries(
     Object.entries(object(root.agents, 'agents')).map(([key, value]) => {
       alias(key);
@@ -325,9 +396,14 @@ export function validateConfig(value: unknown): OctagonConfig {
         'dm_whitelist',
         'dm_blacklist',
         'dm_users',
+        'allowed',
         'allowed_recipients',
         'secrets',
       ]);
+      if (row.allowed_recipients !== undefined)
+        throw new Error(
+          `agents.${key}.allowed_recipients was replaced by allowed`,
+        );
       if (row.dm_users !== undefined)
         throw new Error(
           `agents.${key}.dm_users was replaced by dm_whitelist and dm_blacklist`,
@@ -480,18 +556,14 @@ export function validateConfig(value: unknown): OctagonConfig {
               300,
             )
           : undefined;
-      const rawRecipients = row.allowed_recipients ?? [];
-      if (!Array.isArray(rawRecipients))
-        throw new Error(`agents.${key}.allowed_recipients must be a list`);
-      const allowedRecipients = rawRecipients.map((value) => {
-        const recipient = string(value, `agents.${key}.allowed_recipients`);
-        alias(recipient);
-        return recipient;
-      });
-      if (new Set(allowedRecipients).size !== allowedRecipients.length)
-        throw new Error(
-          `agents.${key}.allowed_recipients contains duplicates`,
-        );
+      const rawAllowed = row.allowed ?? [];
+      if (!Array.isArray(rawAllowed))
+        throw new Error(`agents.${key}.allowed must be a list`);
+      const allowed = rawAllowed.map((value) =>
+        destination(value, `agents.${key}.allowed`),
+      );
+      if (new Set(allowed).size !== allowed.length)
+        throw new Error(`agents.${key}.allowed contains duplicates`);
       const rawSecrets = row.secrets ?? [];
       if (!Array.isArray(rawSecrets))
         throw new Error(`agents.${key}.secrets must be a list`);
@@ -570,7 +642,7 @@ export function validateConfig(value: unknown): OctagonConfig {
             `agents.${key}.discord_bot_token_env`,
           ),
           secrets: agentSecrets,
-          allowed_recipients: allowedRecipients,
+          allowed,
         },
       ];
     }),
@@ -578,16 +650,43 @@ export function validateConfig(value: unknown): OctagonConfig {
   const keys = Object.keys(agents);
   if (!keys.length) throw new Error('Configure at least one agent');
   for (const [id, agent] of Object.entries(agents))
-    for (const recipient of agent.allowed_recipients) {
-      if (recipient === id)
+    for (const target of agent.allowed) {
+      const reference = target.slice(1);
+      if (target === `@${id}`)
+        throw new Error(`agents.${id}.allowed cannot include itself`);
+      if (
+        target.startsWith('@') &&
+        !/^\d+$/.test(reference) &&
+        !Object.prototype.hasOwnProperty.call(agents, reference)
+      )
         throw new Error(
-          `agents.${id}.allowed_recipients cannot include itself`,
+          `agents.${id}.allowed references an unknown agent ${target}`,
         );
-      if (!Object.prototype.hasOwnProperty.call(agents, recipient))
-        throw new Error(
-          `agents.${id}.allowed_recipients references an unknown agent`,
-        );
+      if (target.startsWith('#')) {
+        const room = rooms[reference] ??
+          Object.values(rooms).find((candidate) => candidate.room_id === reference);
+        if (!room)
+          throw new Error(
+            `agents.${id}.allowed references an unknown room ${target}`,
+          );
+      }
     }
+  for (const [name, room] of Object.entries(rooms)) {
+    for (const field of ['agent_whitelist', 'agent_blacklist'] as const)
+      for (const agent of room[field] ?? [])
+        if (!Object.prototype.hasOwnProperty.call(agents, agent))
+          throw new Error(
+            `rooms.${name}.${field} references an unknown agent`,
+          );
+    const participants = keys.filter(
+      (agent) =>
+        !room.agent_blacklist?.includes(agent) &&
+        (room.agent_whitelist === undefined ||
+          room.agent_whitelist.includes(agent)),
+    );
+    if (!participants.length)
+      throw new Error(`rooms.${name} has no participating agents`);
+  }
   if (
     new Set(Object.values(agents).map((agent) => agent.discord_bot_id)).size !==
     keys.length
@@ -639,6 +738,7 @@ export function validateConfig(value: unknown): OctagonConfig {
     dm_delay_seconds: number(root.dm_delay_seconds ?? 2, 'dm_delay_seconds'),
     accounts,
     secrets,
+    rooms,
     agents,
     runtime: {
       provider_timeout_ms: integer(
