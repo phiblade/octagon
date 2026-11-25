@@ -441,71 +441,68 @@ export function connectOctagonDiscordRoom(
     ),
   );
 
-  const publications: Record<string, PublicationTransport> =
-    Object.fromEntries(
-      ids.map((agent) => {
-        const posting = new DiscordPosting(
-          {
-            config: () => ({
-              channelId: binding.channelId,
-              botId: binding.agents[agent].botId,
-            }),
-            ingest: (_id, message) => {
-              const result = store.observe(
-                discordRoomHubMessage(
-                  store.conversation as RoomConversation,
-                  binding,
-                  message,
-                ),
-              );
-              wake();
-              return result;
-            },
-            discordReceipt: (nonce) => store.publicationReceipt(nonce),
-          },
-          agent,
-          clients[agent],
-        );
-        const publication: PublicationTransport = {
-          async publish(conversationId, outgoing) {
-            if (conversationId !== store.conversation!.id)
-              throw new PermanentFailure(
-                'Refusing to publish outside the room',
-              );
-            if (outgoing.destination)
-              throw new PermanentFailure(
-                'Refusing to publish an unresolved target through Discord',
-              );
-            const result = await posting.post(
-              binding.channelId,
-              discordPublication(outgoing),
+  const publications: Record<string, PublicationTransport> = Object.fromEntries(
+    ids.map((agent) => {
+      const posting = new DiscordPosting(
+        {
+          config: () => ({
+            channelId: binding.channelId,
+            botId: binding.agents[agent].botId,
+          }),
+          ingest: (_id, message) => {
+            const result = store.observe(
+              discordRoomHubMessage(
+                store.conversation as RoomConversation,
+                binding,
+                message,
+              ),
             );
-            return { remoteId: result.messageId };
+            wake();
+            return result;
           },
-          async reconcile(conversationId, outgoing) {
-            if (conversationId !== store.conversation!.id)
-              throw new PermanentFailure(
-                'Refusing to reconcile outside the room',
-              );
-            if (outgoing.destination)
-              throw new PermanentFailure(
-                'Refusing to reconcile an unresolved target through Discord',
-              );
-            const result = await posting.reconcile(
-              binding.channelId,
-              discordPublication(outgoing),
+          discordReceipt: (nonce) => store.publicationReceipt(nonce),
+        },
+        agent,
+        clients[agent],
+      );
+      const publication: PublicationTransport = {
+        async publish(conversationId, outgoing) {
+          if (conversationId !== store.conversation!.id)
+            throw new PermanentFailure('Refusing to publish outside the room');
+          if (outgoing.destination)
+            throw new PermanentFailure(
+              'Refusing to publish an unresolved target through Discord',
             );
-            return result.status === 'found'
-              ? {
-                  status: 'found' as const,
-                  result: { remoteId: result.result.messageId },
-                }
-              : result;
-          },
-        };
-        return [agent, publication];
-      }),
-    );
+          const result = await posting.post(
+            binding.channelId,
+            discordPublication(outgoing),
+          );
+          return { remoteId: result.messageId };
+        },
+        async reconcile(conversationId, outgoing) {
+          if (conversationId !== store.conversation!.id)
+            throw new PermanentFailure(
+              'Refusing to reconcile outside the room',
+            );
+          if (outgoing.destination)
+            throw new PermanentFailure(
+              'Refusing to reconcile an unresolved target through Discord',
+            );
+          const result = await posting.reconcile(
+            binding.channelId,
+            discordPublication(outgoing),
+          );
+          return result.status === 'found'
+            ? {
+                status: 'found' as const,
+                result: { remoteId: result.result.messageId },
+              }
+            : result;
+        },
+      };
+      return [agent, publication];
+    }),
+  );
 
   return {
     publications,

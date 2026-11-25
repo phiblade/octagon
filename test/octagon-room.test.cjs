@@ -36,10 +36,7 @@ test('room policy exposes stable aliases and native IDs', () => {
   assert.deepEqual(roomParticipants(c, 'engineering'), ['guest', 'host']);
   assert.equal(resolveRoom(c, 'engineering'), 'engineering');
   assert.equal(resolveRoom(c, '701'), 'engineering');
-  assert.deepEqual(permittedRoomTargets(c, 'host'), [
-    '#701',
-    '#engineering',
-  ]);
+  assert.deepEqual(permittedRoomTargets(c, 'host'), ['#701', '#engineering']);
   c.rooms.engineering.agent_blacklist = ['guest'];
   assert.equal(allowsRoom(c, 'engineering', 'guest'), false);
 });

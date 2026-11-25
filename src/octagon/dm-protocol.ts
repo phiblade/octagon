@@ -174,7 +174,8 @@ export function assembleDMBatch(
     if (end === source.content.length) completed++;
     else break;
   }
-  if (!members.length) throw new Error('Cannot assemble an empty message batch');
+  if (!members.length)
+    throw new Error('Cannot assemble an empty message batch');
   const payload = envelope(
     id,
     channel,

@@ -9,8 +9,7 @@ export function allowsRoom(
   if (!room || !config.agents[agentId]) return false;
   if (room.agent_blacklist?.includes(agentId)) return false;
   return (
-    room.agent_whitelist === undefined ||
-    room.agent_whitelist.includes(agentId)
+    room.agent_whitelist === undefined || room.agent_whitelist.includes(agentId)
   );
 }
 

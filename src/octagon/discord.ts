@@ -240,7 +240,11 @@ export function connectOctagonDiscord(
     reader = ids[0];
   if (ids.length !== 1 || reader !== binding.agent)
     throw new Error('Discord direct binding must select exactly one agent');
-  if (store.conversation?.id !== discordDirectConversation(binding).id)
+  const conversation = store.conversation;
+  if (
+    conversation?.kind !== 'direct' ||
+    conversation.id !== discordDirectConversation(binding).id
+  )
     throw new Error('Discord binding does not match the conversation');
   const clients =
     options.clients ??
@@ -274,11 +278,7 @@ export function connectOctagonDiscord(
           cache: false,
         });
         return [...messages.values()].map((message) =>
-          discordHubMessage(
-            store.conversation!,
-            binding,
-            discordMessage(message),
-          ),
+          discordHubMessage(conversation, binding, discordMessage(message)),
         );
       },
     },
@@ -419,11 +419,7 @@ export function connectOctagonDiscord(
     if (message.channelId === binding.channelId)
       guard(() =>
         intake.create(
-          discordHubMessage(
-            store.conversation!,
-            binding,
-            discordMessage(message),
-          ),
+          discordHubMessage(conversation, binding, discordMessage(message)),
         ),
       );
   });
@@ -432,11 +428,7 @@ export function connectOctagonDiscord(
     if (!message.partial) {
       guard(() =>
         intake.edit(
-          discordHubMessage(
-            store.conversation!,
-            binding,
-            discordMessage(message),
-          ),
+          discordHubMessage(conversation, binding, discordMessage(message)),
         ),
       );
       return;
@@ -455,11 +447,7 @@ export function connectOctagonDiscord(
           if (stopped) return;
           guard(() =>
             intake.edit(
-              discordHubMessage(
-                store.conversation!,
-                binding,
-                discordMessage(full),
-              ),
+              discordHubMessage(conversation, binding, discordMessage(full)),
             ),
           );
           finish();
@@ -469,7 +457,7 @@ export function connectOctagonDiscord(
           if (error?.code === 10008) {
             guard(() =>
               intake.delete([
-                discordMessageReference(store.conversation!, message.id),
+                discordMessageReference(conversation, message.id),
               ]),
             );
             finish();
@@ -490,14 +478,14 @@ export function connectOctagonDiscord(
   });
   on(client, Events.MessageDelete, (message) =>
     guard(() =>
-      intake.delete([discordMessageReference(store.conversation!, message.id)]),
+      intake.delete([discordMessageReference(conversation, message.id)]),
     ),
   );
   on(client, Events.MessageBulkDelete, (messages) =>
     guard(() =>
       intake.delete(
         [...messages.keys()].map((id) =>
-          discordMessageReference(store.conversation!, id),
+          discordMessageReference(conversation, id),
         ),
       ),
     ),
@@ -511,7 +499,7 @@ export function connectOctagonDiscord(
       }),
       ingest: (_id, message) => {
         const result = store.observe(
-          discordHubMessage(store.conversation!, binding, message),
+          discordHubMessage(conversation, binding, message),
         );
         wake();
         return result;
@@ -523,7 +511,7 @@ export function connectOctagonDiscord(
   );
   const publication: PublicationTransport = {
     async publish(conversationId, outgoing) {
-      if (conversationId !== store.conversation!.id)
+      if (conversationId !== conversation.id)
         throw new PermanentFailure(
           'Refusing to publish outside the conversation',
         );
@@ -538,7 +526,7 @@ export function connectOctagonDiscord(
       return { remoteId: result.messageId };
     },
     async reconcile(conversationId, outgoing) {
-      if (conversationId !== store.conversation!.id)
+      if (conversationId !== conversation.id)
         throw new PermanentFailure(
           'Refusing to reconcile outside the conversation',
         );

@@ -930,8 +930,7 @@ export class ConversationStore {
 
   private activate(message: Message): void {
     if (message.activated) return;
-    const wakeAgents =
-      message.wake_agents ?? Object.keys(this.config.agents);
+    const wakeAgents = message.wake_agents ?? Object.keys(this.config.agents);
     for (const agent of Object.keys(this.config.agents)) {
       if (!wakeAgents.includes(agent)) continue;
       if (!this.get<Receipt>('receipts', this.receiptId(agent, message.id)))
@@ -1132,7 +1131,7 @@ export class ConversationStore {
         this.config.delivery.max_chars,
         false,
         this.agentMessageTargets(agent),
-        this.conversation!.kind,
+        this.conversation!.kind === 'room' ? 'room' : 'dm',
       );
       const operation: Exchange = {
         id,

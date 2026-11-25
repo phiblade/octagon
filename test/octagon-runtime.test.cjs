@@ -40,7 +40,7 @@ test('DM runtime debounces, calls the provider, and durably posts its reply', as
       statuses.map(({ phase, detail }) => ({ phase, detail })),
       [
         { phase: 'idle', detail: undefined },
-        { phase: 'working', detail: 'Processing a direct message' },
+        { phase: 'working', detail: 'Processing a message' },
         { phase: 'idle', detail: undefined },
         { phase: 'idle', detail: undefined },
       ],

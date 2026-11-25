@@ -64,10 +64,7 @@ export async function initializeOpenAIIdentities(
     const configuredSecrets = agent.secrets;
     const sessionInstructions =
       agent.agent.type === 'gpt-api'
-        ? [
-            store.roleInstructions(id),
-            responseInstructions,
-          ]
+        ? [store.roleInstructions(id), responseInstructions]
             .filter((value): value is string => value !== undefined)
             .join('\n\n')
         : undefined;

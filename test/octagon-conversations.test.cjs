@@ -99,7 +99,9 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
   client.emit(Events.MessageCreate, discordMessage('200', '700', '1002'));
   assert.equal(bridge.scopes.length, 1);
   assert.equal(bridge.scopes[0].key, 'discord:direct:host:200');
-  assert.deepEqual(bridge.scopes[0].store.agentMessageTargets('host'), ['200']);
+  assert.deepEqual(bridge.scopes[0].store.agentMessageTargets('host'), [
+    '@200',
+  ]);
   await waitForImmediate();
   await bridge.stop();
 });
@@ -189,10 +191,7 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     assert.equal(reciprocal.store.counts('host').pending, 1);
     assert.equal(reciprocal.store.nextDue('host'), 6000);
     assert.equal(requests.length, 2);
-    assert.deepEqual(parse(requests[0].message).allowed, [
-      '@200',
-      '@guest',
-    ]);
+    assert.deepEqual(parse(requests[0].message).allowed, ['@200', '@guest']);
     assert.deepEqual(parse(requests[1].message).allowed, ['@host']);
     assert.deepEqual(sent, ['I delegated the issue.']);
     assert.deepEqual(host.createDMCalls, ['200']);
@@ -201,7 +200,6 @@ test('agent outbox messages route internally without Discord bot DMs', async () 
     await bridge.stop();
   }
 });
-
 
 test('configured rooms store broadcasts passively and wake mentioned agents', async () => {
   const c = config();
@@ -279,9 +277,7 @@ test('configured rooms store broadcasts passively and wake mentioned agents', as
     content: mentioned ? '<@900> please inspect this' : 'General update',
     embeds: [],
     mentions: {
-      users: mentioned
-        ? new Map([['900', { id: '900' }]])
-        : new Map(),
+      users: mentioned ? new Map([['900', { id: '900' }]]) : new Map(),
     },
     createdTimestamp: 1,
     editedTimestamp: null,
@@ -309,10 +305,10 @@ test('configured rooms store broadcasts passively and wake mentioned agents', as
     assert.equal(requests.length, 1);
     const payload = parse(requests[0].message);
     assert.equal(payload.source.type, 'room');
-    assert.deepEqual(payload.messages.map((message) => message.text), [
-      'General update',
-      '<@900> please inspect this',
-    ]);
+    assert.deepEqual(
+      payload.messages.map((message) => message.text),
+      ['General update', '<@900> please inspect this'],
+    );
     assert.deepEqual(payload.allowed, ['#701', '#engineering']);
     assert.deepEqual(sent, ['Seen.']);
   } finally {

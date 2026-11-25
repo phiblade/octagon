@@ -237,7 +237,6 @@ but changing an existing agent between provider types still requires an
 explicit provider-state migration or a fresh database. There is no database
 migration from the retired room prototype.
 
-
 ## Rooms
 
 Rooms are configured statically by stable aliases. Each room defines its
