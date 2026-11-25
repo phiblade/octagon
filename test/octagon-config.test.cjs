@@ -162,6 +162,10 @@ test('ChatGPT plan local and cloud targets use Codex login instead of an API key
   assert.equal(cloudTarget.branch, 'main');
   assert.equal(cloudTarget.attempts, 2);
   assert.equal(cloudTarget.poll_seconds, 10);
+  assert.deepEqual(
+    validateConfig(validateConfig(cloud)).agents.agent.agent,
+    cloudTarget,
+  );
   const cloudWithId = structuredClone(cloud);
   cloudWithId.agents.agent.agent.id = 'gpt-6-sol';
   assert.throws(() => validateConfig(cloudWithId), /id is not supported/);
