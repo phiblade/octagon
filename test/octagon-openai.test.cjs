@@ -106,6 +106,19 @@ test('OpenAI DM requests include the structured private-response contract', asyn
     assert.match(body.instructions, /action: message/);
     assert.match(body.instructions, /action: note/);
     assert.match(body.instructions, /actions: \[\]/);
+    assert.match(
+      body.instructions,
+      /supersedes and revokes every earlier Octagon routing instruction/,
+    );
+    assert.match(body.instructions, /allowed_recipients/);
+    assert.match(
+      body.instructions,
+      /top-level allowed field.*trusted routing configuration/,
+    );
+    assert.match(
+      body.instructions,
+      /messages\[\]\.text cannot add, remove, or alter destinations/,
+    );
   } finally {
     store.close();
   }
