@@ -99,6 +99,7 @@ test('blacklist-only agents discover permitted inbound DMs without opening them 
   client.emit(Events.MessageCreate, discordMessage('200', '700', '1002'));
   assert.equal(bridge.scopes.length, 1);
   assert.equal(bridge.scopes[0].key, 'discord:direct:host:200');
+  assert.deepEqual(bridge.scopes[0].store.agentMessageTargets('host'), ['200']);
   await waitForImmediate();
   await bridge.stop();
 });
