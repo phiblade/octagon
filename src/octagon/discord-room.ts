@@ -259,13 +259,7 @@ export function connectOctagonDiscordRoom(
       );
   };
   const recover = () => {
-    if (
-      stopped ||
-      initialized ||
-      pendingEdits ||
-      !ready.has(reader)
-    )
-      return;
+    if (stopped || initialized || pendingEdits || !ready.has(reader)) return;
     initialized = true;
     void intake
       .ready()
@@ -306,11 +300,7 @@ export function connectOctagonDiscordRoom(
     timers.delete(agent);
     void checkDiscordRoom(binding, agent, client)
       .then(() => {
-        if (
-          stopped ||
-          revisions.get(agent) !== revision ||
-          !client.isReady()
-        )
+        if (stopped || revisions.get(agent) !== revision || !client.isReady())
           return;
         ready.add(agent);
         options.status?.refresh(agent);
