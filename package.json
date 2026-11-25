@@ -21,7 +21,8 @@
     "test:octagon": "npm run build && node --test test/octagon-*.test.cjs",
     "start:octagon": "npm start",
     "start:native": "npm run build && node dist/index.js",
-    "check:octagon": "npm run build && node dist/octagon/main.js --check"
+    "check:octagon": "npm run build && node dist/octagon/main.js --check",
+    "requeue:turn": "npm run build && node scripts/requeue-turn.cjs"
   },
   "keywords": [
     "discord",
