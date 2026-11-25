@@ -196,6 +196,10 @@ only with a dedicated worker account or VM and narrowly scoped credentials.
 Configured secrets are passed only to that local agent process under
 `expose_as`; unlike hosted vault credentials, `allowed_hosts` cannot be enforced
 on a local environment variable.
+On restart, a still-running local Codex turn is polled without exhausting the
+reconciliation check limit. An interrupted or failed turn is reported as such
+and remains blocked for operator review; Octagon does not replay work that may
+have changed the workspace.
 
 `gpt-plan-cloud` requires a published Codex Cloud environment. Octagon submits
 each DM batch with `codex cloud exec`, durably records the returned task ID,

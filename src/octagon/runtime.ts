@@ -1,6 +1,7 @@
 import {
   Clock,
   AgentReply,
+  AgentTurnTerminated,
   AgentTransport,
   PermanentFailure,
   RejectedRequest,
@@ -135,14 +136,26 @@ class Worker {
 
   start(): void {
     const active = this.store.active(this.id);
+    const terminatedTurn =
+      active?.error === 'Provider turn interrupted' ||
+      active?.error === 'Provider turn failed';
     if (active?.state === 'in_flight' || active?.state === 'uncertain')
-      this.status('blocked', 'Provider outcome unknown');
+      this.status(
+        active.error === 'Provider turn still running' ? 'working' : 'blocked',
+        active.error === 'Provider turn still running'
+          ? 'Awaiting provider turn'
+          : 'Provider outcome unknown',
+      );
     else if (active?.state === 'blocked')
       this.status(
-        active.error === 'Permanent provider rejection' ? 'error' : 'blocked',
-        active.error === 'Permanent provider rejection'
-          ? 'Provider request failed'
-          : 'Provider outcome unknown',
+        active.error === 'Permanent provider rejection' || terminatedTurn
+          ? 'error'
+          : 'blocked',
+        terminatedTurn
+          ? (active.error ?? 'Provider outcome unknown')
+          : active.error === 'Permanent provider rejection'
+            ? 'Provider request failed'
+            : 'Provider outcome unknown',
       );
     else if (active?.state === 'confirmed') {
       const publication = this.store.nextPublication(active.id);
@@ -303,26 +316,27 @@ class Worker {
         this.store.config.agents[this.id].account,
         at,
       );
-    this.store.defer(
-      kind,
-      op.id,
-      state,
-      at,
-      error instanceof PermanentFailure
-        ? 'Permanent provider rejection'
-        : state === 'prepared'
-          ? 'Request rejected before acceptance'
-          : 'Remote outcome unknown',
-      reconciling && !throttled,
-    );
+    let reason = 'Remote outcome unknown';
+    if (error instanceof AgentTurnTerminated) reason = error.message;
+    else if (error instanceof PermanentFailure)
+      reason = 'Permanent provider rejection';
+    else if (reconciling && error instanceof RetryLater)
+      reason = 'Provider turn still running';
+    else if (state === 'prepared')
+      reason = 'Request rejected before acceptance';
+    this.store.defer(kind, op.id, state, at, reason, reconciling && !throttled);
     this.log(state, { agent: this.id, kind, id: op.id, retry_at: at });
-    if (error instanceof PermanentFailure)
+    if (error instanceof AgentTurnTerminated)
+      this.status('error', error.message);
+    else if (error instanceof PermanentFailure)
       this.status(
         'error',
         kind === 'batches'
           ? 'Provider request failed'
           : 'Reply delivery failed',
       );
+    else if (reconciling && error instanceof RetryLater)
+      this.status('working', 'Awaiting provider turn');
     else if (state === 'uncertain' || state === 'blocked')
       this.status(
         'blocked',
