@@ -765,6 +765,13 @@ export class ConversationStore {
     return true;
   }
 
+  hasAgentContact(authorId: string): boolean {
+    return this.all<Message>('messages').some(
+      (message) =>
+        message.author.kind === 'agent' && message.author.id === authorId,
+    );
+  }
+
   private observeInside(
     event: HubMessage,
   ): 'ignored' | 'duplicate' | 'edited' | 'created' {
