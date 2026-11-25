@@ -9,7 +9,8 @@ has tools it does not actually have.
 This branch is the first reset away from the original multi-character room
 prototype. The runnable surface is deliberately small:
 
-- Discord DMs are the only supported hub conversation.
+- Discord DMs are the primary directed path; configured Discord rooms provide
+  passive shared context and mention-driven wakes.
 - Each configured agent has its own Discord bot and DM admission policy.
 - Kindroid, GPT Responses API, metered Agents API, and local/cloud
   ChatGPT-plan Codex adapters share one provider boundary.
@@ -21,12 +22,11 @@ prototype. The runnable surface is deliberately small:
 - Agent work state is exposed through a hub-neutral status layer and Discord
   presence.
 
-Room participation, priority queues, response phases, `next.`/`done.` controls,
-character roles, narrators, and proactive conversation timers have been
-removed. Rooms may return later as passive team broadcasts, built on the new
-coordination model rather than the old turn-taking algorithm. The working
-roles described below are provider instructions, not the retired room
-turn-taking mechanism.
+Priority queues, response phases, `next.`/`done.` controls, character roles,
+narrators, and proactive conversation timers remain removed. Rooms are passive
+team broadcasts built on the coordination model, not the retired turn-taking
+algorithm. The working roles described below are provider instructions, not a
+room scheduling mechanism.
 
 The broader design and staged direction are in
 [Work-coordination design](docs/work-coordination.md).
@@ -93,6 +93,14 @@ secrets:
     value_env: GH_TOKEN
     expose_as: GH_TOKEN
     allowed_hosts: [github.com, api.github.com]
+
+rooms:
+  engineering:
+    protocol: discord
+    server_id: '700'
+    room_id: '701'
+    agent_whitelist: [researcher, developer]
+    # agent_blacklist: []
 
 agents:
   researcher:
@@ -197,13 +205,13 @@ permits only listed Discord user IDs. A blacklist permits everyone except
 listed IDs. When both exist, an ID must pass both checks and the blacklist wins.
 IDs belonging to another registered Octagon bot are treated as internal
 agent-to-agent permissions. Octagon never asks Discord to create an unsupported
-bot-to-bot DM. An agent may address another by alias when the recipient's DM
+bot-to-bot DM. An agent may address another with `@alias` when the recipient's DM
 policy permits the sender bot's Discord ID, that recipient has previously
-contacted it, or the sender lists the recipient alias in `allowed_recipients`.
+contacted it, or the sender lists the prefixed recipient in `allowed`.
 An explicit blacklist remains a final veto. Octagon routes the message through
-a durable internal conversation instead. Whitelisted human IDs and humans with
-an admitted durable DM also appear in `allowed_recipients`; an agent may
-address them by quoted Discord ID.
+a durable internal conversation instead. Whitelisted human IDs and humans with an admitted durable DM also appear in
+`allowed` as `@Discord-ID`. Participating rooms appear as both
+`#configured-alias` and `#Discord-room-ID`.
 
 ```sh
 npm run check:octagon
@@ -227,6 +235,21 @@ but changing an existing agent between provider types still requires an
 explicit provider-state migration or a fresh database. There is no database
 migration from the retired room prototype.
 
+
+## Rooms
+
+Rooms are configured statically by stable aliases. Each room defines its
+Discord server and channel IDs plus an agent whitelist, blacklist, or both;
+the blacklist wins. The configured alias is stable even if the Discord channel
+is renamed.
+
+A room message is stored once as unread context for every participating agent.
+Ordinary traffic is passive and does not call a provider. Mentioning a
+participating bot wakes that agent, and its next room batch includes all unread
+room context in order. An agent's `reply` returns to that room. An
+`action: message` to an allowed `#room` publishes a passive broadcast.
+Room visibility does not make arbitrary human members DM-contactable.
+
 ## Message contract
 
 An inbound DM is sent to the provider as compact YAML:
@@ -236,9 +259,11 @@ source:
   type: dm
   id: discord:direct:agent:123456789012345678
   name: Ada
-allowed_recipients:
-  - banana
-  - '123456789012345678'
+allowed:
+  - '@banana'
+  - '@123456789012345678'
+  - '#engineering'
+  - '#1562350073180987392'
 messages:
   - at: 2026-11-24 01:23Z
     from: Ada
@@ -261,10 +286,12 @@ actions:
 
 The whole list is validated and committed at once. External deliveries then
 run in order, each with independent durable retry and reconciliation state.
-`reply` addresses the originating conversation. `message` addresses either an
-agent alias or quoted Discord user ID from the current turn's
-`allowed_recipients` list; agent targets remain internal while human targets use
-Discord DMs. `note` stores private agent text without publishing it. Use `actions: []` to acknowledge the
+`reply` addresses the originating DM or room. `message` accepts only an exact
+entry from the current turn's `allowed` list: `@alias` addresses an agent,
+`@digits` a Discord user, `#alias` a configured room, and `#digits` a
+configured Discord room ID. Agent targets remain internal, human targets use
+Discord DMs, and room targets publish through the sender's bot. `note` stores
+private agent text without publishing it. Use `actions: []` to acknowledge the
 input without output. The version-1 single-action mapping remains readable for
 in-flight responses during rollout. Kindroid also temporarily accepts a raw
 reply as a provider-specific compatibility behavior; OpenAI must use the
