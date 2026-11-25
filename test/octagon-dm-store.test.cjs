@@ -38,6 +38,7 @@ test('DM store accepts only its allowlisted conversation and freezes prepared in
   assert.deepEqual(parse(batch.payload), {
     batch: batch.id,
     source: { type: 'dm', id: 'test:direct:host:200', name: 'alice' },
+    allowed_recipients: [],
     messages: [
       {
         at: '1970-01-01 00:00Z',
