@@ -19,6 +19,15 @@ accounts:
   #   provider: openai-plan
   #   # codex_command: /absolute/path/to/codex
 
+# Optional shared rooms use stable aliases. Define a whitelist, blacklist, or
+# both; a blacklist wins.
+# rooms:
+#   engineering:
+#     protocol: discord
+#     server_id: '700'
+#     room_id: '701'
+#     agent_whitelist: [agent]
+#
 # Secrets stay in .env. gpt-api uses hosted write-only vault credentials;
 # gpt-plan-local exposes them to its local Codex worker environment.
 # secrets:
@@ -47,8 +56,9 @@ agents:
     # Numeric Discord user or registered agent-bot IDs. Define whitelist,
     # blacklist, or both. Agent-bot IDs authorize internal agent messages.
     dm_whitelist: ['800']
-    # Registered agent aliases this agent may contact proactively.
-    # allowed_recipients: [other_agent]
+    # Explicit proactive targets use @user and #room notation. Dynamic policy
+    # targets are added to each turn's generated allowed list automatically.
+    # allowed: ['@other_agent', '@800', '#engineering', '#701']
 
 delivery:
   max_chars: 4000

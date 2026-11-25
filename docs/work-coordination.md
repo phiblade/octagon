@@ -67,16 +67,22 @@ context configuration.
 
 ## Rooms
 
-Rooms are secondary. The likely coordination semantics are passive team
-broadcasts: store an announcement once and fan it out as unread context to
-subscribed agents. Receipt alone should not wake every agent. An explicit
-mention, assignment, or policy may create a directed message and wake the
-target.
+Rooms are secondary, passive team broadcasts. Each configured Discord room
+has a stable Octagon alias, a native server/channel address, and an agent
+whitelist, blacklist, or both. One durable shared scope stores each announcement
+once and gives every participating agent an unread receipt. Receipt alone does
+not wake an agent. A Discord mention is normalized into an explicit wake target;
+that agent then receives all of its unread room context in order.
+
+A reply returns to the originating room. A message action may target a permitted
+room by `#alias` or `#Discord-room-ID`; the publication uses the sender's bot
+and becomes passive unread context for the other participants. Room visibility
+does not automatically authorize private DMs to human room members.
 
 The retired room prototype used queue priority, staged timing curves,
 settlement/reflection opportunities, special response controls, conversational
 roles, and proactive pushback. Those mechanisms coordinated a character
-conversation and do not belong in the work hub. They have been removed rather
+conversation and do not belong in the work hub. They remain removed rather
 than carried forward as accidental architecture.
 
 ## Responsibility boundaries
@@ -168,9 +174,10 @@ feature.
 
 ## Transactional action outbox
 
-A DM response is an ordered YAML `actions` list. `reply` targets the originating
-conversation, `message` targets a permitted agent alias or quoted Discord user
-ID, and `note` stores private state. An empty list acknowledges input without output. Octagon
+A provider response is an ordered YAML `actions` list. `reply` targets the
+originating DM or room, `message` targets an exact entry in the turn's
+`allowed` list, and `note` stores private state. `@alias` and `@digits`
+identify agent/user destinations; `#alias` and `#digits` identify rooms. An empty list acknowledges input without output. Octagon
 validates every action before advancing the input receipt, then commits the
 receipt, private notes, and all outbound publications in one SQLite transaction.
 
@@ -181,12 +188,14 @@ directed internal conversation and the publication ID as their idempotency key.
 A lost acknowledgment is reconciled against that internal inbox rather than
 blindly resubmitted.
 
-Every turn carries an `allowed_recipients` list. Registered agents use aliases
+Every turn carries one authoritative `allowed` list. Registered agents use
+`@aliases`
 and are included when their inbound DM policy admits the sender, when they have
 previously contacted the sender, or when the sender explicitly configures their
-alias. Whitelisted and previously admitted humans use quoted Discord user IDs.
-Agent destinations route internally; human destinations open or reuse a Discord
-DM. An explicit blacklist remains the final veto. The dynamic capability list
+alias. Whitelisted and previously admitted humans use `@Discord-ID`. Participating
+rooms use both `#configured-alias` and `#Discord-room-ID`. Agent destinations
+route internally; human destinations open or reuse a Discord DM; room
+destinations publish through the sender's configured bot. An explicit blacklist remains the final veto. The dynamic capability list
 avoids stale provider-session instructions, and prior contacts remain durable
 across restart.
 
@@ -195,7 +204,7 @@ blacklist, or both; blacklist denial takes precedence. Discord users permitted
 by a blacklist-only policy are discovered lazily on their first inbound DM,
 while durable permitted conversations are reopened on restart. A configured ID
 that belongs to another Octagon bot is an internal agent route, not a Discord
-bot-to-bot DM. Rooms can later provide a separate shared broadcast transport.
+bot-to-bot DM. Room membership remains independent from DM contact permission.
 
 ## Next stages
 
@@ -203,7 +212,7 @@ bot-to-bot DM. Rooms can later provide a separate shared broadcast transport.
    OpenAI.
 2. Add durable run records, provider-declared capabilities, asynchronous events,
    and steering for worker-style providers.
-3. Add passive rooms/broadcast subscriptions without restoring conversational
-   turn-taking.
-4. Add further hub adapters against the normalized conversation, message,
+3. Manually validate passive room ingestion, mention wakes, and broadcasts.
+4. Add top-level teams that derive reciprocal user and room permissions.
+5. Add further hub adapters against the normalized conversation, message,
    history, and publication contracts.

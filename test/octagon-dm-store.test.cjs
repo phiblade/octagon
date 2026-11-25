@@ -38,7 +38,7 @@ test('DM store accepts only its allowlisted conversation and freezes prepared in
   assert.deepEqual(parse(batch.payload), {
     batch: batch.id,
     source: { type: 'dm', id: 'test:direct:host:200', name: 'alice' },
-    allowed_recipients: [],
+    allowed: [],
     messages: [
       {
         at: '1970-01-01 00:00Z',
@@ -91,7 +91,7 @@ test('one provider result atomically prepares ordered replies, agent messages, a
   - action: reply
     text: Starting now.
   - action: message
-    to: guest
+    to: '@guest'
     text: Please inspect issue 42.
   - action: note
     text: Follow up tomorrow.
@@ -102,7 +102,7 @@ test('one provider result atomically prepares ordered replies, agent messages, a
 
   assert.deepEqual(f.store.exchange(batch.id).response_actions, [
     'reply',
-    'message:guest',
+    'message:@guest',
     'note',
     'reply',
   ]);
@@ -142,20 +142,20 @@ test('expected cross-conversation echoes are already known to their author', (t)
 
 test('human message targets become durable user publications', (t) => {
   const f = fixture(t, config(), undefined, {
-    messageRecipients: () => ['200'],
+    messageRecipients: () => ['@200'],
     resolveMessageTarget: (_from, to) =>
-      to === '200'
-        ? { type: 'user', protocol: 'discord', user: to }
+      to === '@200'
+        ? { type: 'user', protocol: 'discord', user: to.slice(1) }
         : undefined,
   });
   f.store.observe(message('114', 'Send me a separate update.'));
   const batch = ready(f, 'host');
-  assert.deepEqual(parse(batch.payload).allowed_recipients, ['200']);
+  assert.deepEqual(parse(batch.payload).allowed, ['@200']);
   f.store.begin('batches', batch.id);
   f.store.confirmAgent(batch.id, {
     text: `actions:
   - action: message
-    to: '200'
+    to: '@200'
     text: Separate update.
 `,
   });
@@ -179,7 +179,7 @@ test('an unauthorized agent target rejects the entire provider result', (t) => {
   - action: note
     text: This must roll back.
   - action: message
-    to: missing_agent
+    to: '@missing_agent'
     text: This target is invalid.
 `,
       }),
@@ -195,7 +195,7 @@ test('multi-action confirmation is atomic across both transaction fault boundari
   - action: note
     text: Durable private state.
   - action: message
-    to: guest
+    to: '@guest'
     text: Durable delegated work.
 `;
   for (const faultPoint of ['before_commit', 'after_commit']) {

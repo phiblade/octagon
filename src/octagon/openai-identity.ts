@@ -1,4 +1,4 @@
-import { dmResponseInstructions } from './dm-protocol';
+import { responseInstructions } from './dm-protocol';
 import { OctagonConfig } from './config';
 import { externalFailure } from './diagnostics';
 import {
@@ -66,7 +66,7 @@ export async function initializeOpenAIIdentities(
       agent.agent.type === 'gpt-api'
         ? [
             store.roleInstructions(id),
-            dmResponseInstructions,
+            responseInstructions,
           ]
             .filter((value): value is string => value !== undefined)
             .join('\n\n')

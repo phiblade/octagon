@@ -28,12 +28,12 @@ test('DM batches use compact indented YAML without decorative blank lines', () =
     [stored('100', 'Are you around?'), stored('101', 'One\n\nTwo')],
     4000,
     false,
-    ['guest'],
+    ['@guest'],
   );
   assert.deepEqual(parse(result.payload), {
     batch: 'batch-1',
     source: { type: 'dm', id: '900200', name: 'Riley' },
-    allowed_recipients: ['guest'],
+    allowed: ['@guest'],
     messages: [
       {
         at: '2026-11-23 09:30Z',
@@ -82,7 +82,7 @@ test('DM responses accept transactional action lists and version-1 replies', () 
   - action: reply
     text: Hello there.
   - action: message
-    to: worker_two
+    to: '@worker_two'
     text: Please inspect this.
   - action: note
     text: Remember the lantern.
@@ -92,7 +92,7 @@ test('DM responses accept transactional action lists and version-1 replies', () 
         { action: 'reply', text: 'Hello there.' },
         {
           action: 'message',
-          to: 'worker_two',
+          to: '@worker_two',
           text: 'Please inspect this.',
         },
         { action: 'note', text: 'Remember the lantern.' },
@@ -101,14 +101,28 @@ test('DM responses accept transactional action lists and version-1 replies', () 
   );
   assert.deepEqual(
     parseDMResponse(
-      "actions:\n  - action: message\n    to: '1064347961309540424'\n    text: Hello.\n",
+      "actions:\n  - action: message\n    to: '@1064347961309540424'\n    text: Hello.\n",
     ),
     {
       actions: [
         {
           action: 'message',
-          to: '1064347961309540424',
+          to: '@1064347961309540424',
           text: 'Hello.',
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    parseDMResponse(
+      "actions:\n  - action: message\n    to: '#engineering'\n    text: Broadcast.\n",
+    ),
+    {
+      actions: [
+        {
+          action: 'message',
+          to: '#engineering',
+          text: 'Broadcast.',
         },
       ],
     },
@@ -130,6 +144,11 @@ test('DM responses reject ambiguous or malformed action lists', () => {
   assert.throws(() =>
     parseDMResponse(
       'actions:\n  - action: message\n    to: Bad Alias\n    text: hi\n',
+    ),
+  );
+  assert.throws(() =>
+    parseDMResponse(
+      'actions:\n  - action: message\n    to: worker_two\n    text: hi\n',
     ),
   );
   assert.throws(() =>

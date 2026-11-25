@@ -187,6 +187,8 @@ function discordPublication(publication: Publication): Chunk {
 export function createDiscordClient(): Client {
   return new Client({
     intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.DirectMessages,
     ],

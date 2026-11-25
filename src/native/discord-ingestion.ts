@@ -39,6 +39,8 @@ export function discordMessage(message: Message): IncomingMessage {
     version: message.editedTimestamp ?? 0,
     isDM: !message.inGuild(),
     nonce: message.nonce == null ? undefined : String(message.nonce),
+    serverId: message.guildId ?? undefined,
+    mentionedUserIds: [...(message.mentions?.users?.keys() ?? [])],
   };
 }
 

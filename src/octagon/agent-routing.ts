@@ -41,7 +41,11 @@ export function permittedAgentTargets(
   const botId = config.agents[sender]?.discord_bot_id;
   if (!botId) return [];
   const contacts = new Set(previousContacts);
-  const configured = new Set(config.agents[sender].allowed_recipients);
+  const configured = new Set(
+    config.agents[sender].allowed
+      .filter((target) => /^@[a-z]/.test(target))
+      .map((target) => target.slice(1)),
+  );
   return Object.keys(config.agents)
     .filter((recipient) => {
       if (recipient === sender) return false;
