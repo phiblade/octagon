@@ -850,8 +850,12 @@ export class ConversationStore {
     if (this.get('tombstones', event.id)) return 'duplicate';
     const existing = this.get<Message>('messages', event.id);
     if (existing) {
-      if (existing.deleted || event.revision <= existing.revision)
+      if (existing.deleted) return 'duplicate';
+      if (event.revision <= existing.revision) {
+        if (knownTo && existing.known_to !== knownTo)
+          this.acknowledgeOwnMessage(existing.id, knownTo);
         return 'duplicate';
+      }
       if (
         existing.sequence !== event.sequence ||
         existing.author.id !== event.author.id ||

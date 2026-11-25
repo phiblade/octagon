@@ -71,13 +71,8 @@ export function discordRoomHubMessage(
         display_name: message.speaker,
       }
     : humanParticipant('discord', message.authorId, message.speaker);
-  const mentioned = new Set(message.mentionedUserIds ?? []);
-  const wakeAgents = Object.entries(binding.agents)
-    .filter(
-      ([agent, settings]) =>
-        agent !== authorAgent && mentioned.has(settings.botId),
-    )
-    .map(([agent]) => agent)
+  const wakeAgents = Object.keys(binding.agents)
+    .filter((agent) => agent !== authorAgent)
     .sort();
   return {
     id: `discord:message:${message.id}`,
@@ -164,7 +159,7 @@ async function checkDiscordRoom(
   return channel;
 }
 
-/** One durable shared room, observed by one reader and writable by every member bot. */
+/** One durable shared room, observed live by its member bots and backfilled by one reader. */
 export function connectOctagonDiscordRoom(
   store: ConversationStore,
   binding: DiscordRoomBinding,
@@ -336,22 +331,23 @@ export function connectOctagonDiscordRoom(
     on(client, Events.ShardDisconnect, () => guard(() => disconnect(agent)));
   }
 
-  const readerClient = clients[reader];
-  on(readerClient, Events.MessageCreate, (message: Message) => {
-    if (
-      message.channelId === binding.channelId &&
-      message.guildId === binding.serverId
-    )
-      guard(() =>
-        intake.create(
-          discordRoomHubMessage(
-            store.conversation as RoomConversation,
-            binding,
-            discordMessage(message),
+  for (const agent of ids)
+    on(clients[agent], Events.MessageCreate, (message: Message) => {
+      if (
+        message.channelId === binding.channelId &&
+        message.guildId === binding.serverId
+      )
+        guard(() =>
+          intake.create(
+            discordRoomHubMessage(
+              store.conversation as RoomConversation,
+              binding,
+              discordMessage(message),
+            ),
           ),
-        ),
-      );
-  });
+        );
+    });
+  const readerClient = clients[reader];
   on(readerClient, Events.MessageUpdate, (_old, message) => {
     if (stopped || message.channelId !== binding.channelId) return;
     if (!message.partial) {

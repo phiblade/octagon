@@ -9,8 +9,8 @@ has tools it does not actually have.
 This branch is the first reset away from the original multi-character room
 prototype. The runnable surface is deliberately small:
 
-- Discord DMs are the primary directed path; configured Discord rooms provide
-  passive shared context and mention-driven wakes.
+- Discord DMs are the primary directed path; configured Discord rooms deliver
+  batched updates to participating agents.
 - Each configured agent has its own Discord bot and DM admission policy.
 - Kindroid, GPT Responses API, metered Agents API, and local/cloud
   ChatGPT-plan Codex adapters share one provider boundary.
@@ -23,10 +23,10 @@ prototype. The runnable surface is deliberately small:
   presence.
 
 Priority queues, response phases, `next.`/`done.` controls, character roles,
-narrators, and proactive conversation timers remain removed. Rooms are passive
-team broadcasts built on the coordination model, not the retired turn-taking
-algorithm. The working roles described below are provider instructions, not a
-room scheduling mechanism.
+narrators, and proactive conversation timers remain removed. Rooms deliver
+batched team updates through the coordination model without the retired
+turn-taking algorithm. The working roles described below are provider
+instructions, not a room scheduling mechanism.
 
 The broader design and staged direction are in
 [Work-coordination design](docs/work-coordination.md).
@@ -252,10 +252,10 @@ the blacklist wins. The configured alias is stable even if the Discord channel
 is renamed.
 
 A room message is stored once as unread context for every participating agent.
-Ordinary traffic is passive and does not call a provider. Mentioning a
-participating bot wakes that agent, and its next room batch includes all unread
-room context in order. An agent's `reply` returns to that room. An
-`action: message` to an allowed `#room` publishes a passive broadcast.
+Every new message schedules a batch for each participant except its author.
+Messages arriving while an agent is busy are included at its next opportunity.
+An agent's `reply` returns to that room. An `action: message` to an allowed
+`#room` likewise reaches the other participating agents.
 Room visibility does not make arbitrary human members DM-contactable.
 
 ## Message contract
