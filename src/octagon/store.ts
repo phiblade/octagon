@@ -305,7 +305,13 @@ export class ConversationStore {
                 !roster.some(
                   (current) =>
                     current[0] === old[0] &&
-                    current.every((entry, index) => entry === old[index]),
+                    current[2] === old[2] &&
+                    (current[1] === old[1] ||
+                      ['gpt', 'gpt-api', 'gpt-plan-local'].some(
+                        (type) =>
+                          current[1].startsWith(`${type}:`) &&
+                          old[1].startsWith(`${type}:`),
+                      )),
                 ),
             ))
         )
@@ -534,7 +540,11 @@ export class ConversationStore {
         this.put('provider_sessions', id, created);
         return created;
       }
-      if (existing.type !== type || existing.target !== target)
+      if (
+        existing.type !== type ||
+        (existing.target !== target &&
+          !['gpt', 'gpt-api', 'gpt-plan-local'].includes(type))
+      )
         throw new Error(
           'Agent provider identity changed; explicit migration required',
         );
@@ -551,6 +561,19 @@ export class ConversationStore {
         this.put('provider_sessions', id, existing);
       }
       return existing;
+    });
+  }
+
+  /** Record the model selected for this provider's next turn. */
+  saveProviderTarget(id: string, target: string): AgentProviderState {
+    if (!target) throw new Error('Provider target must be nonempty');
+    return this.tx(() => {
+      const state = this.get<AgentProviderState>('provider_sessions', id);
+      if (!state || !['gpt', 'gpt-api', 'gpt-plan-local'].includes(state.type))
+        throw new Error('Agent provider model is not mutable');
+      state.target = target;
+      this.put('provider_sessions', id, state);
+      return state;
     });
   }
 

@@ -164,6 +164,63 @@ test('new GPT and Codex identities are created once and reused durably', async (
       ),
       /differs from durable state/,
     );
+
+    const changedModels = structuredClone(c);
+    changedModels.agents.host.agent.id = 'gpt-6.2-sol';
+    changedModels.agents.guest.agent.id = 'gpt-6.2-sol';
+    await initializeOpenAIIdentities(
+      changedModels,
+      { host: 'sk-test', guest: 'sk-test' },
+      store,
+      { fetch, secretValues: { guest: { github: 'gh-test-secret' } } },
+    );
+    assert.equal(store.providerState('host').remote_id, 'conv_created');
+    assert.equal(store.providerState('host').target, 'gpt-6.2-sol');
+    assert.equal(store.providerState('guest').remote_id, 'sess_created');
+    assert.equal(store.providerState('guest').target, 'gpt-6.2-sol');
+    const updates = requests.filter(
+      (request) =>
+        request.url.endsWith('/agents/sessions/sess_created') && request.body,
+    );
+    assert.equal(updates.at(-1).body.agent.model, 'gpt-6.2-sol');
+  } finally {
+    store.close();
+  }
+});
+
+test('rejected hosted model change preserves the stored model and session', async () => {
+  const c = openaiAgents();
+  delete c.agents.host;
+  c.agents.guest.secrets = [];
+  c.agents.guest.agent.session_id = 'sess_seeded';
+  const store = ledger(c);
+  try {
+    store.auditProviderState(
+      'guest',
+      'gpt-api',
+      'gpt-6.2-astra',
+      'sess_seeded',
+    );
+    store.saveProviderConfiguration(
+      'guest',
+      JSON.stringify({ instructions: null, effort: 'high' }),
+    );
+    c.agents.guest.agent.id = 'gpt-6.2-sol';
+    await assert.rejects(
+      initializeOpenAIIdentities(c, { guest: 'sk-test' }, store, {
+        fetch: async (_input, init) => {
+          const update = JSON.parse(init.body);
+          assert.equal(update.agent.model, 'gpt-6.2-sol');
+          return Response.json(
+            { error: { message: 'unsupported model' } },
+            { status: 400 },
+          );
+        },
+      }),
+      /Cannot configure Codex session for agent guest/,
+    );
+    assert.equal(store.providerState('guest').remote_id, 'sess_seeded');
+    assert.equal(store.providerState('guest').target, 'gpt-6.2-astra');
   } finally {
     store.close();
   }

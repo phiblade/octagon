@@ -464,6 +464,8 @@ export class GptPlanLocalPool {
           state = this.store.saveProviderState(id, threadId);
         if (state.remote_id !== threadId)
           throw new Error(`Codex thread identity changed for agent ${id}`);
+        if (state.target !== agent.agent.id)
+          this.store.saveProviderTarget(id, agent.agent.id);
       }
     } catch (error) {
       await this.close();

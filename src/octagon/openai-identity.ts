@@ -86,7 +86,11 @@ export async function initializeOpenAIIdentities(
     // Responses API conversations need no startup mutation. Hosted session
     // instructions are immutable; never claim to update them in place.
     if (existingId !== null) {
-      if (agent.agent.type !== 'gpt-api') continue;
+      if (agent.agent.type !== 'gpt-api') {
+        if (state.target !== agent.agent.id)
+          store.saveProviderTarget(id, agent.agent.id);
+        continue;
+      }
       if (state.configuration) {
         const previous = JSON.parse(state.configuration) as {
           instructions?: string | null;
@@ -98,7 +102,8 @@ export async function initializeOpenAIIdentities(
       }
       if (
         !configuredSecrets.length &&
-        state.configuration === sessionConfiguration
+        state.configuration === sessionConfiguration &&
+        state.target === agent.agent.id
       )
         continue;
     }
@@ -249,6 +254,9 @@ export async function initializeOpenAIIdentities(
           ...(agent.agent.type === 'gpt-api'
             ? {
                 agent: {
+                  ...(state.target !== agent.agent.id
+                    ? { model: agent.agent.id }
+                    : {}),
                   ...(agent.agent.effort
                     ? { reasoning: { effort: agent.agent.effort } }
                     : {}),
@@ -299,6 +307,8 @@ export async function initializeOpenAIIdentities(
       throw externalFailure(action, error);
     }
     if (existingId === null) store.saveProviderState(id, remoteId);
+    if (state.target !== agent.agent.id)
+      store.saveProviderTarget(id, agent.agent.id);
     if (sessionConfiguration !== undefined)
       store.saveProviderConfiguration(id, sessionConfiguration);
     if (state.vault && vaultId !== undefined)

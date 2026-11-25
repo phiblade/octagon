@@ -56,6 +56,15 @@ and may seed an existing conversation, session, or thread ID; when the ID is
 omitted, Octagon creates it once and stores it durably. Custom GPTs created in
 the ChatGPT product are not API model targets.
 
+For `gpt`, `gpt-api`, and `gpt-plan-local`, change `agents.<name>.agent.id` and
+restart Octagon to select a new model. The existing Responses conversation,
+hosted session, or local Codex thread remains attached to that agent. Hosted
+session updates are applied before Octagon records the new model; a rejected
+update leaves the previous model in durable state. A Responses API model is
+selected on each request, so an unavailable model may instead fail on the next
+turn. `gpt-plan-cloud` does not expose a model selector; its configured
+environment still identifies the cloud task target.
+
 The optional provider-neutral `effort` setting accepts `none`, `minimal`,
 `low`, `medium`, `high`, `xhigh`, or `max`. OpenAI agents apply it as model
 reasoning effort; a provider that cannot honor the setting may ignore it.
