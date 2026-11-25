@@ -108,8 +108,8 @@ function envelope(
   name: string,
   allowed: string[],
   messages: DMMessage[],
-  sourceType: 'dm' | 'room',
   remaining: number,
+  sourceType: 'dm' | 'room',
 ): string {
   return stringifyEnvelope({
     batch: id,
@@ -120,7 +120,7 @@ function envelope(
   });
 }
 
-/** Assemble the compact, self-describing YAML envelope used only for DMs. */
+/** Assemble the compact, self-describing YAML envelope used for messages. */
 export function assembleDMBatch(
   id: string,
   channel: string,
@@ -161,7 +161,7 @@ export function assembleDMBatch(
       end = safeEnd(source.content, low);
       if (end <= source.offset)
         throw new Error(
-          'Batch budget cannot fit DM envelope, message metadata and one character',
+          'Batch budget cannot fit message envelope, message metadata and one character',
         );
     }
     messages.push(message(source, source.offset, end, includeMessageIds));
@@ -174,7 +174,7 @@ export function assembleDMBatch(
     if (end === source.content.length) completed++;
     else break;
   }
-  if (!members.length) throw new Error('Cannot assemble an empty DM batch');
+  if (!members.length) throw new Error('Cannot assemble an empty message batch');
   const payload = envelope(
     id,
     channel,
@@ -185,7 +185,7 @@ export function assembleDMBatch(
     sourceType,
   );
   if (payload.length > maxChars)
-    throw new Error('DM batch exceeded configured budget');
+    throw new Error('message batch exceeded configured budget');
   return { payload, members };
 }
 
