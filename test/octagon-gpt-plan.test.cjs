@@ -113,6 +113,17 @@ test('gpt-plan-local starts and durably resumes one app-server thread', async (t
   assert.equal(calls.at(-1).type, 'resume');
   assert.equal(calls.at(-1).settings.threadId, '019_plan_thread');
   await resumed.close();
+
+  f.c.agents.host.agent.id = 'gpt-6.2-astra';
+  f.reopen();
+  const switched = new GptPlanLocalPool(f.c, f.store, options);
+  await switched.initialize();
+  assert.equal(calls.at(-1).type, 'resume');
+  assert.equal(calls.at(-1).settings.threadId, '019_plan_thread');
+  assert.equal(calls.at(-1).settings.model, 'gpt-6.2-astra');
+  assert.equal(f.store.providerState('host').remote_id, '019_plan_thread');
+  assert.equal(f.store.providerState('host').target, 'gpt-6.2-astra');
+  await switched.close();
 });
 
 test('Codex app-server client speaks JSON-RPC and keeps secrets scoped', async () => {
