@@ -127,10 +127,7 @@ export function createConversationBridge(
     root
       .registeredConversations()
       .map(discordDirectRoute)
-      .filter(
-        (route): route is NonNullable<typeof route> => route?.agent === agent,
-      )
-      .map((route) => route.userId);
+      .flatMap((route) => (route?.agent === agent ? [route.userId] : []));
   const discordRecipients = (agent: string) =>
     permittedDiscordRecipients(config, agent, admittedDiscordUsers(agent));
   const canMessageDiscordUser = (agent: string, userId: string) =>
