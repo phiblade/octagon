@@ -30,6 +30,7 @@ instructions, not a room scheduling mechanism.
 
 The broader design and staged direction are in
 [Work-coordination design](docs/work-coordination.md).
+Pending proposals and the review workflow are in the [backlog](docs/backlog.md).
 
 ## Local setup
 
