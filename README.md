@@ -214,6 +214,20 @@ have changed the workspace.
 Stopping Octagon releases an active local Codex turn waiter promptly so the
 process can close within its configured shutdown grace period.
 
+If a local turn is interrupted or fails, stop Octagon and inspect that agent's
+workspace for partial changes before replaying the work. Then run:
+
+```sh
+npm run requeue:turn -- phio
+```
+
+Replace `phio` with the configured agent name. If several terminal turns match,
+the command lists their batch IDs; pass one as a second argument. It backs up
+the SQLite database before changing one blocked batch to `prepared`, then the
+next `npm start` retries that batch in the same Codex thread. It refuses unknown
+provider outcomes, which may still be running or may have completed without a
+recorded response.
+
 `gpt-plan-cloud` requires a published Codex Cloud environment. Octagon submits
 each DM batch with `codex cloud exec`, durably records the returned task ID,
 and polls status without holding an HTTP connection. Work runs on OpenAI's
