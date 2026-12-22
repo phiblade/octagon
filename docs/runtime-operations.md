@@ -22,7 +22,13 @@ text. They have a ten-minute deadline per turn and support starting only.
 OpenAI uses the Responses API with response storage disabled and tool calls
 approved in advance for the configured Octagon server. Claude uses the Messages
 API with the MCP connector and permits up to three continuations of a paused
-turn. See the [OpenAI MCP guide](https://developers.openai.com/api/docs/guides/tools-connectors-mcp),
+turn. Set `runtime.max_tokens` to a positive integer within the selected
+Claude model's output limit. The default is 4096 per request. If Claude hits
+that limit, Octagon logs `turn_token_limit` and finishes the notification.
+Partial tool calls are never replayed. Unacknowledged messages stay in the
+inbox and a later authorized wake can start a new turn.
+
+See the [OpenAI MCP guide](https://developers.openai.com/api/docs/guides/tools-connectors-mcp),
 the [Claude MCP connector docs](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector)
 and the [Claude stop reasons guide](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons).
 
@@ -47,6 +53,27 @@ it on later turns. Changing the recorded workspace requires a fresh thread.
 The service sends a steering reminder with the expected active turn ID and
 accepts a completed turn even without final text. Each turn has a one-hour
 deadline. See the [Codex app-server protocol](https://developers.openai.com/codex/app-server).
+
+When a turn ends before Codex accepts a steer, Octagon rechecks the pending
+wakes as soon as the turn finishes. A steer-only message remains unread until
+the agent handles it. An ambiguous failure still goes to dispatch review.
+
+Run `npm run check:octagon` with the service stopped. It checks each workspace
+against any saved thread in the existing database, opened read-only. This
+offline check cannot verify whether Codex still has the thread. If Codex
+lost the thread or you intentionally moved the workspace, stop the service
+and detach the local binding for that participant using its bare alias.
+
+```sh
+npm start -- --reset-thread blair
+npm run check:octagon
+npm start -- --review
+```
+
+The next authorized start creates a fresh thread. Reset leaves the previous
+thread in Codex, the Octagon inbox and dispatch records intact. If an earlier
+resume failed, [review that dispatch](#interrupted-dispatches) and resolve
+or retry it before restarting.
 
 Keep the service's own secrets and database outside the worker's workspace.
 Use an isolated worker environment when handling untrusted input. The child

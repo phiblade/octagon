@@ -117,6 +117,10 @@ const operationalEnvironment = [
   'XDG_RUNTIME_DIR',
 ] as const;
 
+export class CodexTurnInactiveError extends Error {}
+
+export class CodexClientClosedError extends Error {}
+
 /** A minimal newline-delimited JSON-RPC client for one local Codex worker. */
 export class CodexAppServer implements GptPlanLocalAppServer {
   private readonly process: ChildProcessWithoutNullStreams;
@@ -206,7 +210,15 @@ export class CodexAppServer implements GptPlanLocalAppServer {
       if (!deferred) return;
       this.pending.delete(message.id);
       clearTimeout(deferred.timer);
-      if (message.error)
+      if (
+        deferred.method === 'turn/steer' &&
+        typeof message.error?.message === 'string' &&
+        /^(?:no active turn(?: to steer)?|turn (?:is )?(?:not|no longer) active)\.?$/i.test(
+          message.error.message,
+        )
+      )
+        deferred.reject(new CodexTurnInactiveError('No active Codex turn'));
+      else if (message.error)
         deferred.reject(
           new SafeDiagnosticError(
             `Codex app-server ${deferred.method} failed${
@@ -245,7 +257,9 @@ export class CodexAppServer implements GptPlanLocalAppServer {
 
   private request(method: string, params: unknown): Promise<unknown> {
     if (this.closed)
-      return Promise.reject(new Error('Codex app-server is closed'));
+      return Promise.reject(
+        new CodexClientClosedError('Codex app-server is closed'),
+      );
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -410,6 +424,8 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     expectedTurnId: string,
     input: string,
   ): Promise<void> {
+    if (this.completed.has(expectedTurnId))
+      throw new CodexTurnInactiveError('Codex turn already completed');
     await this.request('turn/steer', {
       threadId,
       expectedTurnId,
@@ -440,7 +456,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
 
   async close(): Promise<void> {
     if (this.closed) return;
-    this.fail(new Error('Codex app-server stopped'));
+    this.fail(new CodexClientClosedError('Codex app-server stopped'));
     this.process.kill('SIGTERM');
   }
 }

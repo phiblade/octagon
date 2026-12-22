@@ -2,7 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 
 export type RuntimeConfig =
   | { type: 'manual' }
-  | { type: 'openai' | 'anthropic'; model: string; api_key_env: string }
+  | { type: 'openai'; model: string; api_key_env: string }
+  | {
+      type: 'anthropic';
+      model: string;
+      api_key_env: string;
+      max_tokens?: number;
+    }
   | {
       type: 'kindroid';
       webhook_url_env: string;

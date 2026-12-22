@@ -10,7 +10,8 @@ const {
 } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
-const { parse } = require('yaml');
+const { parse, stringify } = require('yaml');
+const { createCodexRuntime } = require('../dist/platform/codex');
 const {
   parsePlatformConfig,
   participantTokens,
@@ -46,6 +47,30 @@ test('the example runs without providers or Discord, resolves paths and expands 
     '/worker',
   );
   assert.equal(parseConfig(config).server.host, '127.0.0.1');
+});
+
+test('only Anthropic runtimes accept a positive integer token budget', () => {
+  const config = sample();
+  config.server.public_url = 'https://octagon.example.org';
+  config.server.allowed_hosts = ['octagon.example.org'];
+  const runtime = {
+    type: 'anthropic',
+    model: 'claude',
+    api_key_env: 'KEY',
+    max_tokens: 16384,
+  };
+  config.participants.casey.runtime = runtime;
+  assert.equal(
+    parseConfig(config).participants.casey.runtime.max_tokens,
+    16384,
+  );
+  for (const invalid of [0, -1, 1.5, '8192']) {
+    runtime.max_tokens = invalid;
+    assert.throws(() => parseConfig(config), /max_tokens/);
+  }
+  runtime.type = 'openai';
+  runtime.max_tokens = 8192;
+  assert.throws(() => parseConfig(config), /unrecognized_keys/);
 });
 
 test('configuration failures reject invalid grants, cross-references, binds and credentials without leaking values', () => {
@@ -144,6 +169,73 @@ test('configuration failures reject invalid grants, cross-references, binds and 
         SECRET: env.OCTAGON_ALEX_TOKEN,
       }),
     /reuse/,
+  );
+});
+
+test('offline check detects moved workspaces and reset detaches only the named Codex thread', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'octagon-reset-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const path = join(cwd, 'octagon.yaml');
+  const document = sample();
+  for (const actor of ['blair', 'casey'])
+    document.participants[actor].runtime = {
+      type: 'codex',
+      model: 'test',
+      workspace: '.',
+    };
+  writeFileSync(path, stringify(document));
+  const run = (...args) =>
+    spawnSync(process.execPath, [resolve('dist/octagon/main.js'), ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, OCTAGON_CONFIG: path, ...env },
+    });
+  const config = parsePlatformConfig(document, path);
+  assert.equal(run('--check').status, 0);
+  assert.equal(existsSync(config.database_path), false);
+  const core = new CoordinationCore(config);
+  const runtime = config.participants.blair.runtime;
+  createCodexRuntime(core.db, 'blair', runtime, { instructions: '' });
+  core.db
+    .prepare('INSERT INTO platform_threads VALUES (?, ?, ?), (?, ?, ?)')
+    .run(
+      'blair',
+      'missing-thread',
+      join(cwd, 'old'),
+      'casey',
+      'keep-thread',
+      cwd,
+    );
+  core.call('alex', 'send_message', {
+    to: '@blair',
+    text: 'pending',
+    wake: true,
+  });
+  new Scheduler(core, {});
+  core.db.exec(
+    "INSERT INTO platform_dispatches(agent,kind,receipt_ids,state) VALUES ('blair','start','[1]','review')",
+  );
+  core.close();
+  const check = run('--check');
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /--reset-thread blair/);
+  for (const alias of ['alex', 'missing', 'constructor'])
+    assert.equal(run('--reset-thread', alias).status, 1);
+  assert.equal(run('--reset-thread', 'blair').status, 0);
+  assert.equal(run('--reset-thread', 'blair').status, 1);
+  assert.equal(run('--check').status, 0);
+  assert.equal(JSON.parse(run('--review').stdout)[0].agent, 'blair');
+  const reopened = new CoordinationCore(config);
+  t.after(() => reopened.close());
+  assert.equal(
+    reopened.db
+      .prepare('SELECT thread FROM platform_threads WHERE actor=?')
+      .get('casey').thread,
+    'keep-thread',
+  );
+  assert.equal(
+    reopened.call('blair', 'check_messages', {}).messages[0].text,
+    'pending',
   );
 });
 

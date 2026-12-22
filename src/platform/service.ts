@@ -1,14 +1,15 @@
-import { statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { localEndpoint, participantTokens } from './config';
 import { CoordinationCore } from './core';
 import { createToolServer } from './http';
-import { createCodexRuntime } from './codex';
+import { createCodexRuntime, savedCodexThread } from './codex';
 import { createKindroidRuntime, validateKindroidRuntime } from './kindroid';
 import { createProvider } from './providers';
 import { Scheduler } from './scheduler';
 import type { AgentRuntime, PlatformConfig } from './types';
 
-export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
+function validateSettings(config: PlatformConfig, env: NodeJS.ProcessEnv) {
   const tokens = participantTokens(config, env);
   for (const { runtime } of Object.values(config.participants)) {
     if (runtime.type === 'kindroid') validateKindroidRuntime(runtime, env);
@@ -21,6 +22,22 @@ export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
   return tokens;
 }
 
+export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
+  const tokens = validateSettings(config, env);
+  if (!existsSync(config.database_path)) return tokens;
+  let db: DatabaseSync | undefined;
+  try {
+    for (const [actor, { runtime }] of Object.entries(config.participants)) {
+      if (runtime.type !== 'codex') continue;
+      db ??= new DatabaseSync(config.database_path, { readOnly: true });
+      savedCodexThread(db, actor, runtime.workspace);
+    }
+  } finally {
+    db?.close();
+  }
+  return tokens;
+}
+
 export async function startPlatform(
   config: PlatformConfig,
   env: NodeJS.ProcessEnv,
@@ -29,7 +46,7 @@ export async function startPlatform(
     log?: (event: string, agent: string) => void;
   } = {},
 ) {
-  const tokens = checkPlatform(config, env);
+  const tokens = validateSettings(config, env);
   const core = new CoordinationCore(config);
   let scheduler: Scheduler | undefined;
   const server = createToolServer(config.server, tokens, {
@@ -83,6 +100,7 @@ export async function startPlatform(
             ...common,
             env,
             fetch: options.fetch,
+            onTokenLimit: () => options.log?.('turn_token_limit', actor),
           });
       }
     }

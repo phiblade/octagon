@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { chmodSync, mkdtempSync, rmSync, statSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { dirname, join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { test } = require('node:test');
 const { CoordinationCore } = require('../dist/platform/core');
@@ -74,6 +74,24 @@ function open(t, settings) {
   t.after(() => core.close());
   return core;
 }
+
+test(
+  'new database storage is private and reopening an older database tightens only the file',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const directory = join(dirname(databasePath(t)), 'data');
+    const path = join(directory, 'platform.sqlite');
+    const mode = (name) => statSync(name).mode & 0o777;
+    open(t, config(path)).close();
+    assert.equal(mode(directory), 0o700);
+    assert.equal(mode(path), 0o600);
+    chmodSync(directory, 0o755);
+    chmodSync(path, 0o644);
+    open(t, config(path)).close();
+    assert.equal(mode(directory), 0o755);
+    assert.equal(mode(path), 0o600);
+  },
+);
 
 test('discovers only authorized contacts and rooms with stable IDs', (t) => {
   const core = open(t, config());
@@ -222,6 +240,16 @@ test('durably retries a send by sender, pages repeatable inbox and shares both D
   assert.deepEqual(core.call('cara', 'get_history', { with: '@bob' }), {
     messages: [],
   });
+  assert.deepEqual(
+    core.call('cara', 'get_history', { with: '@missing' }),
+    core.call('cara', 'get_history', { with: '@bob' }),
+  );
+  settings.roles.operator.message = [];
+  assert.deepEqual(core.call('alice', 'list_contacts', {}).contacts, []);
+  assert.deepEqual(
+    core.call('alice', 'get_history', { with: '@bob', limit: 2 }),
+    history,
+  );
 });
 
 test('room posts notify only role-eligible explicit mentions and retain unread receipts', (t) => {
@@ -441,10 +469,13 @@ test('rejects a version 7 database and unversioned foreign SQLite schemas', (t) 
     const foreign = new DatabaseSync(path);
     foreign.exec(sql);
     foreign.close();
+    if (process.platform !== 'win32') chmodSync(path, 0o644);
     assert.throws(
       () => new CoordinationCore(config(path)),
       /separate version 8 database/,
     );
+    if (process.platform !== 'win32')
+      assert.equal(statSync(path).mode & 0o777, 0o644);
     const reopened = new DatabaseSync(path);
     assert.equal(
       reopened

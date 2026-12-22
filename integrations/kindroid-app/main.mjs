@@ -9,8 +9,10 @@ const manifest = JSON.parse(
 const specs = new Map(manifest.actions.map(({ name, input }) => [name, input]));
 const noticeEvent = 'octagon.inbox.v1';
 const replayFile = 'octagon-notices.json';
-const maxAge = 15 * 60_000;
+const deliveryWindow = 7 * 24 * 60 * 60_000;
 const maxFuture = 60_000;
+// Keep every claimed nonce for at least as long as its signature is accepted.
+const replayRetention = deliveryWindow + maxFuture;
 const maxSummary = 3800; // Kindroid's limit is 4,000 characters.
 const kinId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const noncePattern =
@@ -342,7 +344,7 @@ function parseNotice(raw, kin, key, now) {
       target !== kin ||
       typeof nonce !== 'string' ||
       !noncePattern.test(nonce) ||
-      !validInteger(issued_at, now - maxAge, now + maxFuture)
+      !validInteger(issued_at, now - deliveryWindow, now + maxFuture)
     )
       return undefined;
     const signed = Buffer.from(
@@ -373,7 +375,9 @@ function handleNotice(event, config, key, kin, now) {
 
   const saved = kin(['files', 'get', replayFile]);
   const prior = saved === undefined ? [] : JSON.parse(saved);
-  const recent = prior.filter(({ issued_at }) => issued_at >= now - maxAge);
+  const recent = prior.filter(
+    ({ issued_at }) => issued_at >= now - replayRetention,
+  );
   if (!recent.some(({ nonce }) => nonce === notice.nonce)) {
     // Claim before suggesting outreach so a captured delivery cannot request outreach twice.
     kin(['files', 'put', replayFile], JSON.stringify([...recent, notice]));

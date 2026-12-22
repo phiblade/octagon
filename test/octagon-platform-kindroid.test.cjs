@@ -308,11 +308,19 @@ test('signed Kindroid inbox notices are targeted, expire, and do not replay', as
   const event = { trigger: 'inbound', id: 'octagon-inbox', file };
   const delivery = await inbound();
   const body = JSON.parse(delivery.body);
+  const day = 24 * 60 * 60_000;
   const fetcher = async () => {
     assert.fail('webhook must not read messages');
   };
   mock.files.set(file, JSON.stringify(delivery));
-  assert.equal(await run(event, config, { ...mock, fetcher }), true);
+  assert.equal(
+    await run(event, config, {
+      ...mock,
+      fetcher,
+      now: () => body.issued_at + day,
+    }),
+    true,
+  );
   assert.equal(mock.files.has(file), false);
   const tells = () => mock.calls.filter(([command]) => command === 'tell');
   assert.equal(tells().length, 1);
@@ -324,7 +332,14 @@ test('signed Kindroid inbox notices are targeted, expire, and do not replay', as
   ]);
 
   mock.files.set(file, JSON.stringify(delivery));
-  assert.equal(await run(event, config, { ...mock, fetcher }), true);
+  assert.equal(
+    await run(event, config, {
+      ...mock,
+      fetcher,
+      now: () => body.issued_at + 2 * day,
+    }),
+    true,
+  );
   assert.equal(tells().length, 1);
   for (const [forgery, now] of [
     [{ ...delivery, headers: {} }, Date.now],
@@ -336,7 +351,8 @@ test('signed Kindroid inbox notices are targeted, expire, and do not replay', as
       Date.now,
     ],
     [{ ...delivery, body: { ...body, kin: 'kin-bob' } }, Date.now],
-    [delivery, () => body.issued_at + 16 * 60_000],
+    [delivery, () => body.issued_at - 60_001],
+    [delivery, () => body.issued_at + 7 * day + 1],
   ]) {
     mock.files.set(file, JSON.stringify(forgery));
     assert.equal(await run(event, config, { ...mock, fetcher, now }), false);
@@ -350,10 +366,24 @@ test('signed Kindroid inbox notices are targeted, expire, and do not replay', as
     JSON.stringify({ ...nextDelivery, body: JSON.parse(nextDelivery.body) }),
   );
   assert.equal(
-    await run(event, { ...config, reachOut: true }, { ...mock, fetcher }),
+    await run(
+      event,
+      { ...config, reachOut: true },
+      { ...mock, fetcher, now: () => body.issued_at + 6 * day },
+    ),
     true,
   );
   assert.deepEqual(tells().at(-1).slice(-2), ['--reach-out', 'soon']);
+  mock.files.set(file, JSON.stringify(delivery));
+  assert.equal(
+    await run(event, config, {
+      ...mock,
+      fetcher,
+      now: () => body.issued_at + 7 * day,
+    }),
+    true,
+  );
+  assert.equal(tells().length, 2);
 });
 
 test('Kindroid runtime validates signing material and hides credentials on failures', async () => {

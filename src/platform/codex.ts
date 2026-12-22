@@ -1,9 +1,45 @@
 import { randomUUID } from 'node:crypto';
 import type { spawn } from 'node:child_process';
 import type { DatabaseSync } from 'node:sqlite';
-import { CodexAppServer } from '../octagon/gpt-plan';
+import {
+  CodexAppServer,
+  CodexClientClosedError,
+  CodexTurnInactiveError,
+} from '../octagon/gpt-plan';
 import { SteerUnavailableError } from './scheduler';
 import type { AgentRuntime, RuntimeConfig } from './types';
+
+function hasThreads(db: DatabaseSync) {
+  return db
+    .prepare(
+      "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='platform_threads'",
+    )
+    .get();
+}
+
+export function savedCodexThread(
+  db: DatabaseSync,
+  actor: string,
+  workspace: string,
+) {
+  if (!hasThreads(db)) return undefined;
+  const saved = db
+    .prepare('SELECT thread,workspace FROM platform_threads WHERE actor=?')
+    .get(actor);
+  if (saved && saved.workspace !== workspace)
+    throw new Error(
+      `Codex thread for ${actor} belongs to a different workspace. Restore its workspace or stop Octagon and run npm start -- --reset-thread ${actor}`,
+    );
+  return saved?.thread as string | undefined;
+}
+
+export function resetCodexThread(db: DatabaseSync, actor: string) {
+  if (
+    !hasThreads(db) ||
+    !db.prepare('DELETE FROM platform_threads WHERE actor=?').run(actor).changes
+  )
+    throw new Error(`No saved Codex thread for ${actor}`);
+}
 
 /** One managed local thread per participant, opened lazily on authorized wakes. */
 export function createCodexRuntime(
@@ -30,14 +66,7 @@ export function createCodexRuntime(
       .filter(Boolean)
       .join('\n\n'),
   };
-  const saved = db
-    .prepare('SELECT thread,workspace FROM platform_threads WHERE actor=?')
-    .get(actor);
-  if (saved && saved.workspace !== runtime.workspace)
-    throw new Error(
-      'Cannot move an existing Codex thread to a different workspace',
-    );
-  let thread = saved?.thread as string | undefined;
+  let thread = savedCodexThread(db, actor, runtime.workspace);
   let active:
     | Promise<{ client: CodexAppServer; threadId: string; turnId: string }>
     | undefined;
@@ -94,7 +123,16 @@ export function createCodexRuntime(
       if (!active) throw new SteerUnavailableError('No active Codex turn');
       const { client, threadId, turnId } = await active;
       signal.throwIfAborted();
-      await client.steerTurn(threadId, turnId, prompt);
+      try {
+        await client.steerTurn(threadId, turnId, prompt);
+      } catch (error) {
+        if (
+          error instanceof CodexTurnInactiveError ||
+          error instanceof CodexClientClosedError
+        )
+          throw new SteerUnavailableError('No active Codex turn');
+        throw error;
+      }
     },
   };
 }

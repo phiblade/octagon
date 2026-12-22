@@ -89,13 +89,15 @@ participant runtime `manual` and omit the signing key and webhook URL from the
 Octagon server environment. The app package still needs a public key.
 
 Octagon posts the Kin ID, notice type, timestamp, nonce and an Ed25519
-signature. The app checks the signature, expires notices after 15 minutes,
-remembers recent nonces and removes handled deliveries from its webhook inbox.
-It issues a single named note for the configured Kin. Kindroid's webhook
-success confirms receipt of the delivery. The app can run later, and the Kin
-can use the inbox action in a later reply. Message content stays in Octagon
-until an authenticated action reads it. New notices leave Octagon receipts
-pending. Kindroid controls when the Kin acts.
+signature. Kindroid's webhook success confirms receipt of the delivery.
+The app can run up to seven days after Octagon signs the notice. It verifies
+the signature and target, allows one minute of clock skew and remembers each
+claimed nonce throughout the delivery window to prevent repeated outreach.
+It issues a single named note for the configured Kin and removes the delivery.
+
+The app discards expired notices. Octagon does not resend an accepted notice.
+The Kin can still use `check_messages` to read the inbox at any time.
+Messages stay unread until the Kin acknowledges them.
 
 ## Use the app in chat
 

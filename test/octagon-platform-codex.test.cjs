@@ -3,9 +3,14 @@ const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { createCodexRuntime } = require('../dist/platform/codex');
+const { setImmediate: flush } = require('node:timers/promises');
+const {
+  createCodexRuntime,
+  resetCodexThread,
+} = require('../dist/platform/codex');
+const { Scheduler } = require('../dist/platform/scheduler');
 
-test('managed local Codex binds its own MCP token, steers the active turn, resumes and accepts a tool-only completion', async (t) => {
+function fixture(t, onSteer) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   const settings = {
@@ -37,6 +42,12 @@ test('managed local Codex binds its own MCP token, steers the active turn, resum
       const rpc = JSON.parse(data.toString());
       requests.push(rpc);
       if (rpc.id === undefined) return;
+      if (rpc.method === 'turn/steer' && onSteer) return onSteer(child, rpc);
+      if (rpc.method === 'thread/resume' && rpc.params.threadId === 'missing')
+        return child.emitRpc({
+          id: rpc.id,
+          error: { code: -32600, message: 'unknown thread' },
+        });
       const result = rpc.method.startsWith('thread/')
         ? { thread: { id: 'thread-1' } }
         : rpc.method === 'turn/start'
@@ -55,6 +66,53 @@ test('managed local Codex binds its own MCP token, steers the active turn, resum
       instructions: 'Be helpful.',
       spawnProcess,
     });
+  return { db, create, settings, token, requests, processes };
+}
+
+function complete(child, id) {
+  child.emitRpc({
+    method: 'turn/completed',
+    params: { turn: { id, status: 'completed', items: [] } },
+  });
+}
+
+test('resetting a missing Codex thread starts a fresh one on the next wake', async (t) => {
+  const { db, create, settings, requests, processes } = fixture(t);
+  create();
+  db.prepare('INSERT INTO platform_threads VALUES (?, ?, ?)').run(
+    'blair',
+    'missing',
+    settings.workspace,
+  );
+  const signal = new AbortController().signal;
+  await assert.rejects(
+    create().start('Check inbox', signal),
+    /thread\/resume failed/,
+  );
+  assert.equal(
+    requests.some(({ method }) => method === 'thread/start'),
+    false,
+  );
+  resetCodexThread(db, 'blair');
+  const next = create().start('Check inbox', signal);
+  await flush();
+  complete(processes[1], 'turn-2');
+  await next;
+  assert.deepEqual(
+    requests
+      .filter(({ method }) => method.startsWith('thread/'))
+      .map(({ method }) => method),
+    ['thread/resume', 'thread/start'],
+  );
+  assert.equal(
+    db.prepare('SELECT thread FROM platform_threads WHERE actor=?').get('blair')
+      .thread,
+    'thread-1',
+  );
+});
+
+test('managed local Codex binds its own MCP token, steers the active turn, resumes and accepts a tool-only completion', async (t) => {
+  const { db, create, settings, token, requests, processes } = fixture(t);
   const agent = create();
   const signal = new AbortController().signal;
   const first = agent.start('Check your inbox.', signal);
@@ -69,16 +127,13 @@ test('managed local Codex binds its own MCP token, steers the active turn, resum
       .developerInstructions,
     /check_messages/,
   );
-  processes[0].emitRpc({
-    method: 'turn/completed',
-    params: { turn: { id: 'turn-1', status: 'completed', items: [] } },
-  });
+  complete(processes[0], 'turn-1');
   await first;
   assert.ok(processes[0].killed);
   await assert.rejects(agent.steer('stale', signal), /No active/);
   const shutdown = new AbortController();
   const next = create().start('Check again.', shutdown.signal);
-  await new Promise((r) => setImmediate(r));
+  await flush();
   assert.equal(
     requests.find((r) => r.method === 'thread/resume').params.threadId,
     'thread-1',
@@ -97,3 +152,58 @@ test('managed local Codex binds its own MCP token, steers the active turn, resum
     /different workspace/,
   );
 });
+
+for (const failure of [
+  'closed',
+  'no active turn to steer',
+  'turn is not active',
+  'invalid parameters',
+]) {
+  test(`Codex steering during turn completion handles "${failure}"`, async (t) => {
+    const { db, create, processes } = fixture(t, (child, rpc) => {
+      if (failure !== 'closed')
+        child.emitRpc({
+          id: rpc.id,
+          error: { code: -32600, message: failure },
+        });
+      // With no RPC response the completing turn closes the client mid-steer.
+      complete(child, 'turn-1');
+    });
+    let pending = [{ id: 1, wake: true, steer: false }];
+    const scheduler = new Scheduler(
+      {
+        db,
+        pending: () => pending,
+        notified: (_, ids) => {
+          pending = pending.filter(({ id }) => !ids.includes(id));
+        },
+      },
+      { blair: create() },
+    );
+    scheduler.tick();
+    await flush();
+    pending.push({ id: 2, wake: true, steer: true });
+    scheduler.tick();
+    await flush();
+    assert.ok(processes[0].killed);
+    assert.deepEqual(
+      pending.map(({ id }) => id),
+      [2],
+    );
+    if (failure === 'invalid parameters') {
+      assert.equal(processes.length, 1);
+      assert.deepEqual(
+        scheduler.review().map(({ kind }) => kind),
+        ['steer'],
+      );
+    } else {
+      assert.deepEqual(scheduler.review(), []);
+      assert.equal(processes.length, 2);
+      complete(processes[1], 'turn-2');
+      await flush();
+      assert.deepEqual(pending, []);
+      assert.deepEqual(scheduler.review(), []);
+    }
+    await scheduler.close();
+  });
+}

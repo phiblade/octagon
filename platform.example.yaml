@@ -38,7 +38,7 @@ participants:
     name: Casey
     role: reviewer
     token_env: OCTAGON_CASEY_TOKEN
-    # runtime: { type: anthropic, model: your-model-id, api_key_env: ANTHROPIC_API_KEY }
+    # runtime: { type: anthropic, model: your-model-id, api_key_env: ANTHROPIC_API_KEY, max_tokens: 8192 }
 
 teams:
   engineering: [alex, blair, casey]

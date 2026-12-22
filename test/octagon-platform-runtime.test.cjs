@@ -356,6 +356,7 @@ test('Anthropic uses the MCP connector and continues a paused turn using provide
   assert.equal(first.init.headers['x-api-key'], 'provider-secret');
   assert.equal(first.init.headers['anthropic-beta'], 'mcp-client-2025-11-20');
   assert.equal(first.body.model, 'claude');
+  assert.equal(first.body.max_tokens, 4096);
   assert.match(first.body.system, /Coordinate with the team/);
   assert.deepEqual(first.body.mcp_servers, [
     {
@@ -377,6 +378,52 @@ test('Anthropic uses the MCP connector and continues a paused turn using provide
   });
 });
 
+test('Claude truncation leaves messages unread, avoids replaying partial tools and allows another wake', async (t) => {
+  const store = storeFixture(t);
+  const requests = [];
+  let limited = 0;
+  const runtime = createProvider(
+    {
+      type: 'anthropic',
+      model: 'claude',
+      api_key_env: 'API_KEY',
+      max_tokens: 16384,
+    },
+    {
+      ...options,
+      onTokenLimit: () => limited++,
+      async fetch(url, init) {
+        requests.push(JSON.parse(init.body));
+        return Response.json(
+          requests.length === 1
+            ? {
+                stop_reason: 'max_tokens',
+                content: [{ type: 'mcp_tool_use', name: 'send_message' }],
+              }
+            : { stop_reason: 'end_turn', content: [] },
+        );
+      },
+    },
+  );
+  const scheduler = new Scheduler(store, { sol: runtime });
+  const first = store.add('sol', true);
+  scheduler.tick();
+  await setImmediate();
+  assert.equal(limited, 1);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].max_tokens, 16384);
+  assert.deepEqual(scheduler.review(), []);
+  assert.deepEqual(store.unread('sol'), [first]);
+  store.add('sol', true);
+  scheduler.tick();
+  await setImmediate();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].messages, requests[0].messages);
+  assert.deepEqual(store.pending('sol'), []);
+  assert.deepEqual(scheduler.review(), []);
+  await scheduler.close();
+});
+
 test('managed adapters reject discovery and incomplete turn failures even on HTTP 200', async () => {
   const { signal } = new AbortController();
   const openai = createProvider(
@@ -396,7 +443,7 @@ test('managed adapters reject discovery and incomplete turn failures even on HTT
     {
       ...options,
       async fetch() {
-        return Response.json({ stop_reason: 'max_tokens' });
+        return Response.json({ stop_reason: 'pause_turn' });
       },
     },
   );

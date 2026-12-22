@@ -8,6 +8,7 @@ interface ProviderOptions {
   token: string;
   instructions: string;
   fetch?: typeof fetch;
+  onTokenLimit?: () => void;
 }
 
 type ProviderConfig = Extract<
@@ -207,7 +208,7 @@ export function createProvider(
       }[] = [{ role: 'user', content: prompt }];
       const payload = {
         model: runtime.model,
-        max_tokens: 4096,
+        max_tokens: runtime.max_tokens ?? 4096,
         system: instructions,
         messages,
         mcp_servers: [
@@ -236,6 +237,11 @@ export function createProvider(
           stop_reason?: string;
           content?: unknown[];
         };
+        // Truncation can leave a partial tool call. Never replay those blocks.
+        if (result.stop_reason === 'max_tokens') {
+          options.onTokenLimit?.();
+          return;
+        }
         if (
           result.stop_reason === 'end_turn' ||
           result.stop_reason === 'refusal'

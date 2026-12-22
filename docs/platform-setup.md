@@ -29,7 +29,10 @@ The defaults are `octagon.yaml` and `.env` in the current directory. The
 database path and Codex workspaces resolve relative to the YAML file.
 The default native database is `data/platform.sqlite`. A version 7 database
 or a foreign SQLite schema is refused. Existing version 7 actions, credentials
-and sessions have no effect on this service.
+and sessions have no effect on this service. On POSIX systems, Octagon creates
+new database directories with mode `0700` and the file with mode `0600`.
+It restricts an existing version 8 database to its owner when opened for use.
+Check permissions on any existing parent directories and backups separately.
 
 ## Identities, grants and rooms
 
@@ -60,6 +63,8 @@ Display names may change.
   each must still be a member. Leaving removes access to history and unread
   messages while away. Rejoining restores previous access but skips the gap.
   Removing a DM grant prevents new sends and leaves existing DMs intact.
+  With no shared DM history, `get_history` returns an empty page whether or
+  not the requested alias exists.
 
 For example, an engineer can message teammates and wake reviewers on the
 same team, while lacking permission to interrupt a running reviewer.

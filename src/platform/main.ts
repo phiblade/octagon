@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { parsePlatformConfig } from './config';
+import { resetCodexThread } from './codex';
 import { CoordinationCore } from './core';
 import { Scheduler } from './scheduler';
 import { checkPlatform, startPlatform } from './service';
@@ -20,19 +21,33 @@ export async function platformMain(
   if (args.length) {
     const [command, value] = args;
     const review = command === '--review' && args.length === 1;
+    const reset = command === '--reset-thread' && args.length === 2;
     const resolve =
       ['--resolve', '--retry'].includes(command) &&
       args.length === 2 &&
       /^[1-9]\d*$/.test(value) &&
       Number.isSafeInteger(Number(value));
-    if (!review && !resolve)
+    if (!review && !resolve && !reset)
       throw new Error(
-        'Usage: npm start [-- --check|--review|--resolve ID|--retry ID]',
+        'Usage: npm start [-- --check|--review|--resolve ID|--retry ID|--reset-thread ALIAS]',
       );
+    if (
+      reset &&
+      (!Object.prototype.hasOwnProperty.call(config.participants, value) ||
+        config.participants[value].runtime.type !== 'codex')
+    )
+      throw new Error('Specify a configured Codex participant alias');
     if (!existsSync(config.database_path))
       throw new Error('No coordination database to review');
     const core = new CoordinationCore(config);
     try {
+      if (reset) {
+        resetCodexThread(core.db, value);
+        console.log(
+          `Detached the saved thread for ${value}. Check --review for any pending dispatches.`,
+        );
+        return;
+      }
       const scheduler = new Scheduler(core, {});
       if (review) console.log(JSON.stringify(scheduler.review(), null, 2));
       else if (!scheduler.resolve(Number(value), command === '--retry'))

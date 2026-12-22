@@ -24,9 +24,15 @@ const role = z.strictObject({
 const runtime = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('manual') }),
   z.strictObject({
-    type: z.enum(['openai', 'anthropic']),
+    type: z.literal('openai'),
     model: label,
     api_key_env: envName,
+  }),
+  z.strictObject({
+    type: z.literal('anthropic'),
+    model: label,
+    api_key_env: envName,
+    max_tokens: z.int().positive().optional(),
   }),
   z.strictObject({
     type: z.literal('kindroid'),

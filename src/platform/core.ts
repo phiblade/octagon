@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
@@ -47,6 +47,16 @@ function directConversation(first: string, second: string): string {
     .join(',');
 }
 
+function prepareDatabase(path: string) {
+  mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
+  // SQLite inherits the process umask when creating a file itself.
+  try {
+    closeSync(openSync(path, 'wx', 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+
 function messagePage(
   rows: MessageRow[],
   limit: number,
@@ -80,8 +90,7 @@ export class CoordinationCore implements NotificationStore {
     private readonly now: () => number = Date.now,
   ) {
     const path = config.database_path;
-    if (path !== ':memory:')
-      mkdirSync(dirname(resolve(path)), { recursive: true });
+    if (path !== ':memory:') prepareDatabase(path);
     this.db = new DatabaseSync(path);
     try {
       this.db.exec(`
@@ -91,6 +100,13 @@ export class CoordinationCore implements NotificationStore {
         PRAGMA foreign_keys=ON;
       `);
       this.transaction(() => this.initialize(), 'EXCLUSIVE');
+      // Only tighten existing files after verifying they belong to Octagon.
+      if (
+        path !== ':memory:' &&
+        process.platform !== 'win32' &&
+        statSync(path).mode & 0o077
+      )
+        chmodSync(path, 0o600);
     } catch (error) {
       this.db.close();
       if (
@@ -444,8 +460,7 @@ export class CoordinationCore implements NotificationStore {
         throw new ToolError('Room is unavailable');
       conversation = address;
     } else {
-      if (actor === destination || !own(this.config.participants, destination))
-        throw new ToolError('Contact is unavailable');
+      // Scope by the caller's own conversation, without disclosing the roster.
       conversation = directConversation(actor, destination);
     }
     const rows = this.db
