@@ -61,12 +61,30 @@ const participant = z.strictObject({
   token_env: envName,
   runtime: runtime.default({ type: 'manual' }),
 });
+const snowflake = z
+  .string()
+  .regex(/^[1-9]\d{0,19}$/)
+  .refine((value) => value.length < 20 || value <= '18446744073709551615');
+const discord = z.strictObject({
+  token_env: envName,
+  poll_seconds: z.int().min(1).max(3600).default(5),
+});
+const discordRoom = z.strictObject({
+  type: z.literal('discord'),
+  guild_id: snowflake,
+  channel_id: snowflake,
+  targets: z.record(id, snowflake).default({}),
+  roles: z.record(snowflake, id).default({}),
+  everyone: z.boolean().default(false),
+  here: z.boolean().default(false),
+});
 const room = z.strictObject({
   name: label,
-  visibility: z.enum(['public', 'private']).default('private'),
+  visibility: z.enum(['public', 'private']).optional(),
   members: members.default([]),
   teams: members.default([]),
   mentions: z.boolean().default(false),
+  transport: discordRoom.optional(),
 });
 const hostname = z
   .string()
@@ -93,6 +111,7 @@ const schema = z.strictObject({
   version: z.literal(8),
   database_path: z.string().min(1).default('data/platform.sqlite'),
   server: server.optional(),
+  discord: discord.optional(),
   roles: z.record(id, role),
   participants: z.record(id, participant),
   teams: z.record(id, members).default({}),
@@ -186,6 +205,7 @@ export function parsePlatformConfig(
   for (const [name, ids] of Object.entries(teams))
     for (const member of ids) existing(participants, member, `teams.${name}`);
   const expanded: PlatformConfig['rooms'] = {};
+  const channels = new Set<string>();
   for (const [alias, { teams: groups, ...entry }] of Object.entries(rooms)) {
     for (const member of entry.members)
       existing(participants, member, `rooms.${alias}.members`);
@@ -194,12 +214,42 @@ export function parsePlatformConfig(
       ...new Set([...entry.members, ...groups.flatMap((team) => teams[team])]),
     ];
     if (!audience.length) throw new Error(`Room ${alias} has no members`);
-    expanded[alias] = { ...entry, members: audience };
+    const { transport } = entry;
+    if (transport) {
+      if (!result.data.discord)
+        throw new Error(`Room ${alias} requires discord.token_env`);
+      if (entry.visibility === 'private')
+        throw new Error(`Discord room ${alias} must be public`);
+      if (channels.has(transport.channel_id))
+        throw new Error('A Discord channel can only back one room');
+      channels.add(transport.channel_id);
+      const targets = new Set<string>();
+      for (const [member, external] of Object.entries(transport.targets)) {
+        if (!audience.includes(member) || targets.has(external))
+          throw new Error(
+            `Invalid or duplicate target in rooms.${alias}.transport.targets`,
+          );
+        targets.add(external);
+      }
+      for (const role of Object.values(transport.roles))
+        existing(roles, role, `rooms.${alias}.transport.roles`);
+    }
+    expanded[alias] = {
+      ...entry,
+      members: audience,
+      visibility: transport ? 'public' : (entry.visibility ?? 'private'),
+    };
   }
+  if (
+    channels.size &&
+    Object.keys(participants).some((alias) => alias.startsWith('guest_'))
+  )
+    throw new Error('The guest_ prefix is reserved for external room authors');
   return {
     version: 8,
     database_path: resolve(directory, database_path),
     server: { ...settings, allowed_hosts, public_url },
+    discord: channels.size ? result.data.discord : undefined,
     participants,
     roles,
     teams,
@@ -223,6 +273,12 @@ export function participantTokens(
     return value;
   }
 
+  if (config.discord) {
+    const token = read(config.discord.token_env);
+    if (/\s/.test(token))
+      throw new Error(`Invalid Discord token in ${config.discord.token_env}`);
+    credentials.add(token);
+  }
   for (const [actor, person] of Object.entries(config.participants)) {
     const token = read(person.token_env);
     if (!/^[A-Za-z0-9._~+/-]{24,512}={0,2}$/.test(token))

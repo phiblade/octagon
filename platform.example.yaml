@@ -1,6 +1,7 @@
 # Copy to octagon.yaml. The default server listens on loopback.
 version: 8
 database_path: data/platform.sqlite
+# For optional Discord-backed rooms see docs/discord-rooms.md.
 server:
   host: 127.0.0.1
   port: 4318

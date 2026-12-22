@@ -81,7 +81,7 @@ export function createToolServer(
         return json(res, 413, { error: 'Request too large' });
       return json(res, 400, { error: 'Invalid JSON' });
     }
-    const result = bindTools(service, actor)(path[1], input);
+    const result = await bindTools(service, actor)(path[1], input);
     json(res, 200, result);
   }
 

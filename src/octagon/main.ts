@@ -36,7 +36,7 @@ export function loadOctagonConfig(
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.length === 1 && args[0] === '--help') {
     console.log(
-      'Use npm start or npm run check:octagon. Version 8 also supports npm start -- --review, --resolve ID, --retry ID or --reset-thread ALIAS while stopped.\nOCTAGON_CONFIG defaults to octagon.yaml and OCTAGON_ENV_FILE defaults to .env.',
+      'Use npm start or npm run check:octagon. Version 8 also supports npm start -- --review, --resolve ID, --retry ID, --reset-thread ALIAS, --review-posts, --retry-post PART_ID or --confirm-post PART_ID MESSAGE_ID while stopped.\nOCTAGON_CONFIG defaults to octagon.yaml and OCTAGON_ENV_FILE defaults to .env.',
     );
     return;
   }

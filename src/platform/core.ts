@@ -1,6 +1,11 @@
 import { chmodSync, closeSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { checkRoomBindings } from './bindings';
+import { RoomIngress } from './ingress';
+import { RoomOutbox } from './publications';
+import type { RoomTransport } from './outer';
+import { transaction } from './sqlite';
 import type {
   Notification,
   NotificationStore,
@@ -72,7 +77,7 @@ function messagePage(
         ...(metadata.to.startsWith('#')
           ? { visibility: rooms[metadata.to.slice(1)].visibility }
           : {}),
-        text: JSON.parse(body_json) as string,
+        text: JSON.parse(body_json) as string | null,
       };
       return addresses.length ? { ...message, mentions: addresses } : message;
     });
@@ -83,6 +88,8 @@ function messagePage(
 
 export class CoordinationCore implements NotificationStore {
   readonly db: DatabaseSync;
+  readonly ingress: RoomIngress;
+  readonly outbox: RoomOutbox;
   private closed = false;
 
   constructor(
@@ -98,8 +105,12 @@ export class CoordinationCore implements NotificationStore {
         PRAGMA locking_mode=EXCLUSIVE;
         PRAGMA synchronous=FULL;
         PRAGMA foreign_keys=ON;
+        PRAGMA secure_delete=ON;
       `);
-      this.transaction(() => this.initialize(), 'EXCLUSIVE');
+      transaction(this.db, () => this.initialize(), 'EXCLUSIVE');
+      checkRoomBindings(this.db, config);
+      this.ingress = new RoomIngress(this.db, config, this.now);
+      this.outbox = new RoomOutbox(this.db, config);
       // Only tighten existing files after verifying they belong to Octagon.
       if (
         path !== ':memory:' &&
@@ -159,15 +170,56 @@ export class CoordinationCore implements NotificationStore {
       case 'check_messages':
         return this.inbox(actor, input as ToolInputs['check_messages']);
       case 'acknowledge_messages':
-        return this.acknowledge(
-          actor,
-          (input as ToolInputs['acknowledge_messages']).ids,
+        return transaction(this.db, () =>
+          this.acknowledge(
+            actor,
+            (input as ToolInputs['acknowledge_messages']).ids,
+          ),
         );
       case 'get_history':
         return this.history(actor, input as ToolInputs['get_history']);
       default:
         throw new ToolError('Unknown tool');
     }
+  }
+
+  /** Fetch only authorized page entries. Never let an external cursor bypass room membership. */
+  async readPage(
+    result: Record<string, unknown>,
+    history: boolean,
+    transport: RoomTransport,
+    shutdown: AbortSignal,
+  ) {
+    const messages = result.messages as ReturnType<
+      typeof messagePage
+    >['messages'];
+    const offline = new Set<string>();
+    for (const message of messages) {
+      if (!message.to.startsWith('#') || (!history && message.text !== null))
+        continue;
+      const room = this.config.rooms[message.to.slice(1)];
+      if (!room.transport) continue;
+      try {
+        shutdown.throwIfAborted();
+        if (offline.has(message.to)) throw new Error('Room offline');
+        const text = this.ingress.has(message.id)
+          ? await this.ingress.read(message.id, transport)
+          : await this.outbox.read(message.id, transport);
+        if (text === undefined) throw new Error('Missing room message');
+        message.text = text;
+      } catch {
+        if (history || shutdown.aborted)
+          throw new ToolError(
+            'Cannot retrieve room messages right now. Try again later.',
+          );
+        // One unavailable room must not hide unrelated messages in the same inbox.
+        offline.add(message.to);
+        message.text =
+          '[Temporarily unavailable. Read again before acknowledging.]';
+        Object.assign(message, { retry_required: true });
+      }
+    }
+    return result;
   }
 
   pending(agent: string): Notification[] {
@@ -188,6 +240,11 @@ export class CoordinationCore implements NotificationStore {
     for (const receipt of receipts) {
       if (receipt.destination.startsWith('#')) {
         const room = own(this.config.rooms, receipt.destination.slice(1));
+        if (room?.transport && this.ingress.has(receipt.id)) {
+          const notification = this.ingress.notification(receipt.id, agent);
+          if (notification) pending.push(notification);
+          continue;
+        }
         if (
           !room?.mentions ||
           !room.members.includes(agent) ||
@@ -313,7 +370,7 @@ export class CoordinationCore implements NotificationStore {
     // Preserve every accepted JSON string exactly across SQLite's UTF-8 boundary.
     const body = JSON.stringify(text);
 
-    return this.transaction(() => {
+    return transaction(this.db, () => {
       if (key !== undefined) {
         const previous = this.db
           .prepare(
@@ -326,7 +383,9 @@ export class CoordinationCore implements NotificationStore {
         if (previous) {
           if (
             previous.destination !== to ||
-            previous.body_json !== body ||
+            (previous.body_json !== body &&
+              (previous.body_json !== 'null' ||
+                !this.outbox.matches(Number(previous.id), body))) ||
             previous.mentions !== mentionAddresses ||
             previous.requested_wake !== Number(wake)
           )
@@ -382,6 +441,8 @@ export class CoordinationCore implements NotificationStore {
           key ?? null,
         );
       const id = Number(result.lastInsertRowid);
+      if (to.startsWith('#') && this.config.rooms[destination].transport)
+        this.outbox.enqueue(id, destination, actor, body);
       const insert = this.db.prepare(`
         INSERT INTO receipts (recipient, message_id, wake, steer) VALUES (?, ?, ?, ?)
       `);
@@ -448,6 +509,7 @@ export class CoordinationCore implements NotificationStore {
         actor,
         this.roomAddresses(actor),
       );
+    if (result.changes) this.ingress.redact(ids);
     return { acknowledged: Number(result.changes) };
   }
 
@@ -485,24 +547,5 @@ export class CoordinationCore implements NotificationStore {
         limit + 1,
       ) as unknown as MessageRow[];
     return messagePage(rows, limit, 'next_before', this.config.rooms);
-  }
-
-  private transaction<T>(
-    run: () => T,
-    mode: 'EXCLUSIVE' | 'IMMEDIATE' = 'IMMEDIATE',
-  ): T {
-    this.db.exec(`BEGIN ${mode}`);
-    try {
-      const result = run();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      try {
-        this.db.exec('ROLLBACK');
-      } catch {
-        // SQLite can roll back the transaction itself before returning an error.
-      }
-      throw error;
-    }
   }
 }
