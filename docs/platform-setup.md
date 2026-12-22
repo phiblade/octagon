@@ -5,6 +5,68 @@ Version 8 runs a single Octagon service for all clients. The same process owns
 the SQLite database, tool endpoints and runtime scheduler. Never start a
 separate database owner for each agent.
 
+## Manage configuration
+
+Octagon 8 stores one configuration in the same SQLite database as messages,
+receipts and runtime state. Stop the service before reading or changing settings.
+The server holds an exclusive database lock. Changes apply on the next start.
+Keep bearer tokens, bot credentials and provider secrets in the environment
+or `.env`. Store only their variable names in configuration.
+
+For an existing version 8 installation, back up the database and any
+`.room-key` file. Import the original YAML once from the checkout.
+
+```sh
+npm run config -- import octagon.yaml
+npm run check:octagon
+npm start
+```
+
+The importer uses the YAML file's directory to resolve `database_path`
+(default `data/platform.sqlite`) and relative Codex workspaces. It prints
+the destination. Set `OCTAGON_DB` in the shell or `.env` to select a different
+database for **all** commands, including import. Without this setting, commands
+after import look for `data/platform.sqlite` under the working directory. Set
+`OCTAGON_ENV_FILE` in the shell to use a different dotenv file. Relative
+workspaces entered at the CLI resolve from the working directory. Octagon
+stores absolute workspace paths.
+
+YAML serves only as import input. You can archive it after import.
+Importing again requires `npm run config -- import team.yaml --replace`.
+This replaces all settings, including access grants, while preserving messages,
+inboxes, dispatches, channel bindings and threads. Use the same aliases for
+the same identities. An invalid edit or import leaves the previous settings
+intact. Run `npm run check:octagon` to verify credentials and workspace
+availability before restarting.
+
+Use `npm run config -- get` for the whole document, or supply a dotted path.
+Use zero-based indexes for list elements. Values accept plain strings or JSON.
+Use JSON strings for numeric IDs, for example `'"100000000000000001"'`.
+The database location and schema version are read-only.
+
+```sh
+npm run config -- get roles.coordinator.wake
+npm run config -- set server.port 4320
+npm run config -- set rooms.design '{"name":"Design","members":["alex"]}'
+npm run config -- add rooms.design.members blair
+npm run config -- set rooms.design.mentions true
+npm run config -- subtract rooms.design.members blair
+npm run config -- delete rooms.design
+npm run config -- get roles.coordinator.wake.0.to
+```
+
+`set` creates or replaces a value. `add` appends one list element, creates
+a missing list with that element, or increments an existing number.
+`subtract` removes a matching list element or decrements a number.
+`delete` removes a property or list element by index. Deleting a setting with
+a default restores the default. Each command validates the entire configuration
+and saved room bindings before committing. To change interdependent fields
+together, set their parent object in one command.
+
+For a built installation outside the checkout, run
+`node /path/to/octagon/dist/platform/config-cli.js` with the same arguments
+from the team's working directory.
+
 ## Keep a version 7 installation
 
 Leave existing YAML, environment files, bot accounts and databases in place.
@@ -23,11 +85,8 @@ node "$repo/dist/octagon/main.js" --check
 node "$repo/dist/octagon/main.js"
 ```
 
-To select a different configuration from the checkout, set `OCTAGON_CONFIG`
-to the YAML path and `OCTAGON_ENV_FILE` to the corresponding dotenv path.
-The defaults are `octagon.yaml` and `.env` in the current directory. The
-database path and Codex workspaces resolve relative to the YAML file.
-The default native database is `data/platform.sqlite`. A version 7 database
+Version 7 still reads `OCTAGON_CONFIG` or `octagon.yaml` when no version 8
+database is selected or present. A version 7 database
 or a foreign SQLite schema is refused. Existing version 7 actions, credentials
 and sessions have no effect on this service. On POSIX systems, Octagon creates
 new database directories with mode `0700` and the file with mode `0600`.
@@ -36,8 +95,7 @@ Check permissions on any existing parent directories and backups separately.
 
 ## Identities, grants and rooms
 
-[platform.example.yaml](../platform.example.yaml) is a complete working
-configuration. Edit the YAML, check it offline, then restart to apply changes.
+[platform.example.yaml](../platform.example.yaml) is a complete import example.
 Use a lowercase letter followed by lowercase letters, digits or underscores
 for identifiers, up to 63 characters. Keep participant and room aliases
 stable across restarts. Reusing one transfers its historical identity.

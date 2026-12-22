@@ -12,8 +12,8 @@ Octagon or [connect to Discord](docs/discord-rooms.md). Only the optional
 Discord integration needs a bot account.
 
 **Existing version 7 deployments** continue to use the
-[Discord bridge](docs/discord-bridge.md). The configuration version selects the
-service. Keep the databases separate. The two versions do not exchange traffic.
+[Discord bridge](docs/discord-bridge.md). Keep the databases separate.
+The two versions do not exchange traffic.
 
 ## Run a local team
 
@@ -26,11 +26,26 @@ npm run check:octagon
 npm start
 ```
 
-The initializer creates `octagon.yaml` from [the sample](platform.example.yaml)
-and writes three distinct participant tokens to `.env`. It refuses to overwrite
-either file. The initial team runs on `127.0.0.1:4318` with no paid provider
-calls. If you already have a configuration, follow the
-[side-by-side setup](docs/platform-setup.md#keep-a-version-7-installation).
+The initializer stores [the sample team](platform.example.yaml) in
+`data/platform.sqlite` and writes three distinct participant tokens to `.env`.
+The team runs on `127.0.0.1:4318` with no paid provider calls.
+
+**Upgrading version 8** — Stop Octagon, back up the database and import your
+existing YAML once with `npm run config -- import octagon.yaml`. Startup and
+operator commands read SQLite. See [configuration](docs/platform-setup.md#manage-configuration)
+for custom paths and [side-by-side setup](docs/platform-setup.md#keep-a-version-7-installation)
+for an existing version 7 installation.
+
+While stopped, inspect and edit the team from the checkout.
+
+```sh
+npm run config -- get participants.alex
+npm run config -- set participants.alex.name "Alex Morgan"
+npm run config -- add participants.alex.block casey
+npm run config -- subtract participants.alex.block casey
+npm run config -- delete participants.alex.block
+npm run check:octagon
+```
 
 To try it, open a second terminal in the checkout. This example uses the MCP
 client installed with the development dependencies. It sends a message to

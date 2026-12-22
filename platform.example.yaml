@@ -1,4 +1,4 @@
-# Copy to octagon.yaml. The default server listens on loopback.
+# Import with npm run config -- import platform.example.yaml. The default server listens on loopback.
 version: 8
 database_path: data/platform.sqlite
 # For optional Discord-backed rooms see docs/discord-rooms.md.

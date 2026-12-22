@@ -695,6 +695,8 @@ test('offline publication review lists only metadata and retry releases the spec
   const cwd = dirname(dirname(f.config.database_path));
   const { server, ...config } = f.config;
   writeFileSync(join(cwd, 'octagon.yaml'), stringify(config));
+  const { importSettings } = require('../dist/platform/settings');
+  importSettings(join(cwd, 'octagon.yaml'), false, f.config.database_path);
   const run = (...args) =>
     spawnSync(process.execPath, [resolve('dist/octagon/main.js'), ...args], {
       cwd,

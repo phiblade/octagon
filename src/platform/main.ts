@@ -1,18 +1,27 @@
-import { existsSync } from 'node:fs';
-import { parsePlatformConfig, participantTokens } from './config';
+import { participantTokens } from './config';
 import { resetCodexThread } from './codex';
 import { CoordinationCore } from './core';
+import { PlatformDatabase } from './database';
+import { readSettings } from './settings';
 import { Scheduler } from './scheduler';
 import { checkPlatform, startPlatform } from './service';
 
-export async function platformMain(
-  document: unknown,
-  path: string,
-  args: string[],
-) {
-  const config = parsePlatformConfig(document, path);
+export async function platformMain(path: string, args: string[]) {
+  const storage = new PlatformDatabase(
+    path,
+    args[0] === '--check' ? 'read' : 'existing',
+  );
+  try {
+    await run(storage, args);
+  } finally {
+    storage.close();
+  }
+}
+
+async function run(storage: PlatformDatabase, args: string[]) {
+  const { config } = readSettings(storage);
   if (args.length === 1 && args[0] === '--check') {
-    checkPlatform(config, process.env);
+    checkPlatform(config, process.env, storage);
     console.log(
       '[octagon] Version 8 configuration and credentials checked offline',
     );
@@ -55,9 +64,7 @@ export async function platformMain(
         config.participants[value].runtime.type !== 'codex')
     )
       throw new Error('Specify a configured Codex participant alias');
-    if (!existsSync(config.database_path))
-      throw new Error('No coordination database to review');
-    const core = new CoordinationCore(config);
+    const core = new CoordinationCore(config, Date.now, storage);
     try {
       if (posts) {
         console.log(JSON.stringify(core.outbox.review(), null, 2));
@@ -116,6 +123,7 @@ export async function platformMain(
     return;
   }
   const service = await startPlatform(config, process.env, {
+    storage,
     log: (event, agent) => console.log('[octagon]', event, agent),
   });
   console.log('[octagon] ready', {

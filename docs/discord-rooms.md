@@ -16,9 +16,25 @@ publications from crossing into a different audience.
 
 ## Configuration
 
-Add the following to a version 8 configuration, merging the roles and rooms
-with the existing sections. Replace the sample snowflakes with quoted IDs.
-Keep the bot token in the environment.
+Stop Octagon and add the relay to an existing version 8 team with the
+[configuration CLI](platform-setup.md#manage-configuration). Replace the
+sample IDs and keep the bot token in the environment. The example uses the
+`engineering` team and `engineer` role from the sample configuration.
+
+```sh
+npm run config -- set discord.token_env OCTAGON_DISCORD_TOKEN
+npm run config -- set roles.collaborator '{"wake":[{"scope":"global","to":["engineer"]}],"steer":[{"scope":"global","to":["engineer"]}]}'
+npm run config -- set rooms.public_workshop '{
+  "name":"Public workshop", "teams":["engineering"], "mentions":true,
+  "transport":{
+    "type":"discord", "guild_id":"100000000000000001", "channel_id":"100000000000000002",
+    "targets":{"blair":"100000000000000003"}, "roles":{"100000000000000004":"collaborator"}
+  }
+}'
+npm run check:octagon
+```
+
+For a first import, merge these equivalent sections into the YAML input.
 
 ```yaml
 discord:
