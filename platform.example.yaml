@@ -1,0 +1,51 @@
+# Copy to octagon.yaml. The default server listens on loopback.
+version: 8
+database_path: data/platform.sqlite
+server:
+  host: 127.0.0.1
+  port: 4318
+  # For remote models, set up an HTTPS reverse proxy and enable both lines.
+  # public_url: https://octagon.example.org
+  # allowed_hosts: [127.0.0.1, localhost, octagon.example.org]
+
+roles:
+  coordinator:
+    instructions: Coordinate assignments and report results to the team.
+    message: [{ scope: global, to: ['*'] }]
+    wake: [{ scope: team, to: [engineer, reviewer] }]
+    steer: [{ scope: team, to: [engineer, reviewer] }]
+  engineer:
+    instructions: Implement assigned changes. Report what you verified.
+    message: [{ scope: team, to: ['*'] }]
+    wake: [{ scope: team, to: [reviewer] }]
+  reviewer:
+    instructions: Review changes and send findings to the requester.
+    message: [{ scope: team, to: ['*'] }]
+
+participants:
+  alex:
+    kind: human
+    name: Alex
+    role: coordinator
+    token_env: OCTAGON_ALEX_TOKEN
+  blair:
+    name: Blair
+    role: engineer
+    token_env: OCTAGON_BLAIR_TOKEN
+    # Optional managed runtime. Omitting it permits self-managed MCP clients.
+    # runtime: { type: openai, model: your-model-id, api_key_env: OPENAI_API_KEY }
+  casey:
+    name: Casey
+    role: reviewer
+    token_env: OCTAGON_CASEY_TOKEN
+    # runtime: { type: anthropic, model: your-model-id, api_key_env: ANTHROPIC_API_KEY, max_tokens: 8192 }
+
+teams:
+  engineering: [alex, blair, casey]
+
+rooms:
+  workshop:
+    name: Workshop
+    visibility: private
+    teams: [engineering]
+    mentions: true

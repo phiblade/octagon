@@ -1,14 +1,14 @@
 {
   "name": "octagon",
   "version": "1.0.1",
-  "description": "Durable work-message coordination between Discord and remote agents",
+  "description": "Native agent coordination with durable messaging, MCP tools and runtime adapters",
   "main": "dist/octagon/main.js",
   "scripts": {
     "start": "npm run build && node dist/octagon/main.js",
     "dev": "ts-node-dev --respawn src/octagon/main.ts",
     "build": "tsc",
     "watch": "tsc -w",
-    "lint": "eslint src test scripts eslint.config.mjs",
+    "lint": "eslint src test scripts integrations eslint.config.mjs",
     "lint:fix": "npm run lint -- --fix",
     "test": "npm run build && node --test test/*.test.cjs",
     "test:native": "npm run build && node --test test/native.test.cjs test/ingestion.test.cjs test/transports.test.cjs test/presentation.test.cjs",
@@ -22,26 +22,34 @@
     "start:octagon": "npm start",
     "start:native": "npm run build && node dist/index.js",
     "check:octagon": "npm run build && node dist/octagon/main.js --check",
-    "requeue:turn": "npm run build && node scripts/requeue-turn.cjs"
+    "requeue:turn": "npm run build && node scripts/requeue-turn.cjs",
+    "init:platform": "node scripts/init-platform.cjs",
+    "test:platform": "npm run build && node --test test/octagon-platform-*.test.cjs"
   },
   "keywords": [
     "discord",
     "kindroid",
     "sqlite",
     "agents",
-    "coordination"
+    "coordination",
+    "mcp",
+    "claude"
   ],
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "axios": "^1.7.9",
     "discord.js": "^14.14.1",
     "dotenv": "^16.4.7",
     "openai": "^7.63.0",
-    "yaml": "^2.9.1"
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.19.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@stylistic/eslint-plugin": "3.1.0",
     "@types/node": "^22.20.5",
     "@typescript-eslint/eslint-plugin": "^7.0.1",
