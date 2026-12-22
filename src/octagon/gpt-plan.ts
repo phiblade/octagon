@@ -136,6 +136,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     signal: AbortSignal;
     timeoutMs: number;
     spawnProcess?: typeof spawn;
+    octagonMcpUrl?: string;
   }) {
     this.requestTimeoutMs = input.timeoutMs;
     const environment: NodeJS.ProcessEnv = {};
@@ -143,15 +144,17 @@ export class CodexAppServer implements GptPlanLocalAppServer {
       if (process.env[name] !== undefined)
         environment[name] = process.env[name];
     Object.assign(environment, input.secrets);
-    this.process = (input.spawnProcess ?? spawn)(
-      input.command,
-      ['app-server', '--listen', 'stdio://'],
-      {
-        cwd: input.workspace,
-        env: environment,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    );
+    const args = ['app-server', '--listen', 'stdio://'];
+    if (input.octagonMcpUrl)
+      args.push(
+        '-c',
+        `mcp_servers.octagon={ url = ${JSON.stringify(input.octagonMcpUrl)}, bearer_token_env_var = "OCTAGON_MCP_TOKEN", required = true }`,
+      );
+    this.process = (input.spawnProcess ?? spawn)(input.command, args, {
+      cwd: input.workspace,
+      env: environment,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     createInterface({ input: this.process.stdout }).on('line', (line) =>
       this.receive(line),
     );
@@ -312,6 +315,7 @@ export class CodexAppServer implements GptPlanLocalAppServer {
   }
 
   private waitForTurn(turnId: string, signal: AbortSignal): Promise<Turn> {
+    signal.throwIfAborted();
     const existing = this.completed.get(turnId);
     if (existing) return Promise.resolve(existing);
     if (this.closed)
@@ -361,6 +365,23 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     effort: string | undefined,
     signal: AbortSignal,
   ): Promise<{ text: string; turnId: string }> {
+    const turnId = await this.beginTurn(
+      threadId,
+      input,
+      batchId,
+      instructions,
+      effort,
+    );
+    return this.result(await this.waitForTurn(turnId, signal));
+  }
+
+  async beginTurn(
+    threadId: string,
+    input: string,
+    batchId: string,
+    instructions: string,
+    effort?: string,
+  ): Promise<string> {
     await this.initialized;
     const response = (await this.request('turn/start', {
       threadId,
@@ -373,7 +394,27 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     })) as { turn?: Turn };
     if (!response?.turn?.id) throw new Error('Codex returned no turn ID');
     this.configuredThreads.add(threadId);
-    return this.result(await this.waitForTurn(response.turn.id, signal));
+    return response.turn.id;
+  }
+
+  /** A tool-only turn can succeed without producing any assistant text. */
+  async awaitCompletion(turnId: string, signal: AbortSignal): Promise<void> {
+    const turn = await this.waitForTurn(turnId, signal);
+    this.completed.delete(turnId);
+    if (turn.status !== 'completed')
+      throw new Error('Codex turn did not complete');
+  }
+
+  async steerTurn(
+    threadId: string,
+    expectedTurnId: string,
+    input: string,
+  ): Promise<void> {
+    await this.request('turn/steer', {
+      threadId,
+      expectedTurnId,
+      input: [{ type: 'text', text: input, text_elements: [] }],
+    });
   }
 
   async findTurn(

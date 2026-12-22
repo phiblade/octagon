@@ -1,20 +1,30 @@
 import { config as loadEnv } from 'dotenv';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { parseConfig, resolveCredentials } from './config';
-import { createConversationBridge } from './conversations';
+import {
+  readConfigDocument,
+  resolveCredentials,
+  validateConfig,
+} from './config';
 import { localFailure } from './diagnostics';
 
-export function loadOctagonConfig(path: string) {
+function readConfiguration(path: string) {
   let source: string;
   try {
     source = readFileSync(path, 'utf8');
   } catch {
     throw new Error(
-      'Cannot read Octagon YAML; copy octagon.example.yaml to octagon.yaml or set OCTAGON_CONFIG',
+      'Cannot read Octagon YAML. Copy platform.example.yaml to octagon.yaml or set OCTAGON_CONFIG',
     );
   }
-  const config = parseConfig(source);
+  return readConfigDocument(source);
+}
+
+export function loadOctagonConfig(
+  path: string,
+  value = readConfiguration(path),
+) {
+  const config = validateConfig(value);
   const configDirectory = dirname(resolve(path));
   config.database_path = resolve(configDirectory, config.database_path);
   for (const agent of Object.values(config.agents))
@@ -24,21 +34,27 @@ export function loadOctagonConfig(path: string) {
 }
 
 export async function main(args = process.argv.slice(2)): Promise<void> {
-  if (
-    args.length > 1 ||
-    args.some((arg) => !['--check', '--help'].includes(arg))
-  )
-    throw new Error('Usage: npm start [-- --check|--help]');
-  if (args[0] === '--help') {
+  if (args.length === 1 && args[0] === '--help') {
     console.log(
-      'Octagon: npm start; npm run check:octagon validates configuration without connecting.\nOCTAGON_CONFIG defaults to octagon.yaml; OCTAGON_ENV_FILE defaults to .env.',
+      'Use npm start or npm run check:octagon. Version 8 also supports npm start -- --review, --resolve ID or --retry ID while stopped.\nOCTAGON_CONFIG defaults to octagon.yaml and OCTAGON_ENV_FILE defaults to .env.',
     );
     return;
   }
   loadEnv({ path: process.env.OCTAGON_ENV_FILE ?? '.env' });
-  const config = loadOctagonConfig(
-    process.env.OCTAGON_CONFIG ?? 'octagon.yaml',
-  );
+  const path = process.env.OCTAGON_CONFIG ?? 'octagon.yaml';
+  const document = readConfiguration(path);
+  if (
+    document &&
+    typeof document === 'object' &&
+    'version' in document &&
+    document.version === 8
+  ) {
+    const { platformMain } = await import('../platform/main');
+    return platformMain(document, path, args);
+  }
+  if (args.length > 1 || (args.length && args[0] !== '--check'))
+    throw new Error('Usage: npm start [-- --check|--help]');
+  const config = loadOctagonConfig(path, document);
   resolveCredentials(config, process.env);
   if (args[0] === '--check') {
     console.log(
@@ -57,6 +73,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     }, config.runtime.shutdown_timeout_ms);
     deadline.unref();
   };
+  const { createConversationBridge } = await import('./conversations');
   let live: ReturnType<typeof createConversationBridge>;
   try {
     live = createConversationBridge(config, process.env, {

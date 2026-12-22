@@ -213,6 +213,10 @@ function providerBaseUrl(value: unknown): string {
 }
 
 export function parseConfig(source: string): OctagonConfig {
+  return validateConfig(readConfigDocument(source));
+}
+
+export function readConfigDocument(source: string): unknown {
   const doc = parseDocument(source, { uniqueKeys: true });
   // Do not include YAML snippets in diagnostics: a mistaken config may contain secrets.
   if (doc.errors.length || doc.warnings.length)
@@ -223,7 +227,7 @@ export function parseConfig(source: string): OctagonConfig {
   } catch {
     throw new Error('YAML aliases are not supported');
   }
-  return validateConfig(value);
+  return value;
 }
 
 export function validateConfig(value: unknown): OctagonConfig {
