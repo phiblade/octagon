@@ -31,14 +31,23 @@ export async function platformMain(
     const posts = command === '--review-posts' && args.length === 1;
     const retryPost =
       command === '--retry-post' && args.length === 2 && validId;
+    const dropPost = command === '--drop-post' && args.length === 2 && validId;
     const confirmPost =
       command === '--confirm-post' &&
       args.length === 3 &&
       validId &&
       /^[1-9]\d{0,19}$/.test(remoteId);
-    if (!review && !resolve && !reset && !posts && !retryPost && !confirmPost)
+    if (
+      !review &&
+      !resolve &&
+      !reset &&
+      !posts &&
+      !retryPost &&
+      !dropPost &&
+      !confirmPost
+    )
       throw new Error(
-        'Usage: npm start [-- --check|--review|--resolve ID|--retry ID|--reset-thread ALIAS|--review-posts|--retry-post PART_ID|--confirm-post PART_ID MESSAGE_ID]',
+        'Usage: npm start [-- --check|--review|--resolve ID|--retry ID|--reset-thread ALIAS|--review-posts|--retry-post PART_ID|--drop-post PART_ID|--confirm-post PART_ID MESSAGE_ID]',
       );
     if (
       reset &&
@@ -52,6 +61,14 @@ export async function platformMain(
     try {
       if (posts) {
         console.log(JSON.stringify(core.outbox.review(), null, 2));
+        return;
+      }
+      if (dropPost) {
+        if (!core.outbox.drop(id))
+          throw new Error('Unknown or unreviewable publication part');
+        console.log(
+          'Abandoned the remaining publication and cleared the local body. Published parts remain on Discord.',
+        );
         return;
       }
       if (retryPost) {

@@ -59,7 +59,7 @@ const descriptions: Record<ToolName, string> = {
   acknowledge_messages:
     'Mark handled message IDs read in your inbox. Send any necessary replies first.',
   get_history:
-    'Read conversation history with @id or #id, newest first. Pass next_before as before for older messages. Does not acknowledge them.',
+    'Read conversation history with @id or #id, newest first. Pass next_before as before for older messages. Read retry_required entries again later. Does not acknowledge messages.',
 };
 
 export interface ToolService {

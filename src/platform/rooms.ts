@@ -1,6 +1,7 @@
 import { hasRoomBinding } from './bindings';
 import type { CoordinationCore } from './core';
 import type { RoomTransport } from './outer';
+import { roomFailure } from './outer';
 import type { PlatformConfig } from './types';
 
 /** One reader and one publisher per room. A slow publication cannot block incoming wakes. */
@@ -9,6 +10,7 @@ export class RoomDelivery {
   private readonly work = new Map<string, Promise<void>>();
   private readonly reads = new Set<Promise<unknown>>();
   private readonly shutdown = new AbortController();
+  private readonly retries = new Map<string, NodeJS.Timeout>();
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -34,8 +36,8 @@ export class RoomDelivery {
         await this.core.ingress.poll(room, self, this.transport);
       } catch (error) {
         // New bindings must pass verification. Previously bound rooms can catch up later.
+        this.log?.(roomFailure(error, 'room_poll_failed'), room);
         if (!saved) throw error;
-        this.log?.('room_poll_failed', room);
       }
     }
   }
@@ -62,6 +64,15 @@ export class RoomDelivery {
         this.core.outbox.review().some((part) => part.room === room);
       if (blocked()) return;
       await this.core.outbox.flush(room, this.transport, this.shutdown.signal);
+      if (this.shutdown.signal.aborted) return;
+      clearTimeout(this.retries.get(room));
+      this.retries.delete(room);
+      const deadline = this.core.outbox.retryAt(room);
+      if (deadline) {
+        const delay = Math.max(1, Math.min(2147483647, deadline - Date.now()));
+        const timer = setTimeout(() => void this.publish(room), delay);
+        this.retries.set(room, timer.unref());
+      }
       if (blocked()) this.log?.('room_publication_review', room);
     });
   }
@@ -72,6 +83,7 @@ export class RoomDelivery {
       history,
       this.transport,
       this.shutdown.signal,
+      this.log,
     );
     this.reads.add(page);
     try {
@@ -83,6 +95,8 @@ export class RoomDelivery {
 
   async close() {
     clearInterval(this.timer);
+    for (const timer of this.retries.values()) clearTimeout(timer);
+    this.retries.clear();
     this.shutdown.abort();
     await Promise.allSettled([...this.work.values(), ...this.reads]);
     await this.transport.close();
@@ -109,7 +123,9 @@ export class RoomDelivery {
     const current = this.work.get(key);
     if (current) return current;
     const job = run()
-      .catch(() => this.log?.('room_' + action + '_failed', room))
+      .catch((error) =>
+        this.log?.(roomFailure(error, 'room_' + action + '_failed'), room),
+      )
       .finally(() => this.work.delete(key));
     this.work.set(key, job);
     return job;

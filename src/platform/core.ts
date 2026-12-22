@@ -5,6 +5,8 @@ import { checkRoomBindings } from './bindings';
 import { RoomIngress } from './ingress';
 import { RoomOutbox } from './publications';
 import type { RoomTransport } from './outer';
+import { roomFailure, RoomDeleted } from './outer';
+import { bounded, pageReader } from './history';
 import { transaction } from './sqlite';
 import type {
   Notification,
@@ -110,7 +112,7 @@ export class CoordinationCore implements NotificationStore {
       transaction(this.db, () => this.initialize(), 'EXCLUSIVE');
       checkRoomBindings(this.db, config);
       this.ingress = new RoomIngress(this.db, config, this.now);
-      this.outbox = new RoomOutbox(this.db, config);
+      this.outbox = new RoomOutbox(this.db, config, this.now);
       // Only tighten existing files after verifying they belong to Octagon.
       if (
         path !== ':memory:' &&
@@ -189,36 +191,49 @@ export class CoordinationCore implements NotificationStore {
     history: boolean,
     transport: RoomTransport,
     shutdown: AbortSignal,
+    log?: (event: string, room: string) => void,
   ) {
     const messages = result.messages as ReturnType<
       typeof messagePage
     >['messages'];
-    const offline = new Set<string>();
-    for (const message of messages) {
-      if (!message.to.startsWith('#') || (!history && message.text !== null))
-        continue;
-      const room = this.config.rooms[message.to.slice(1)];
-      if (!room.transport) continue;
+    const entries = messages.filter(
+      (message) =>
+        message.to.startsWith('#') &&
+        (history || message.text === null) &&
+        this.config.rooms[message.to.slice(1)].transport,
+    );
+    if (!entries.length) return result;
+    const deadline = AbortSignal.any([shutdown, AbortSignal.timeout(20000)]);
+    const reader = await pageReader(
+      this.db,
+      this.config,
+      transport,
+      entries.map((m) => m.id),
+      deadline,
+    );
+    const logged = new Set<string>();
+    await bounded(entries, async (message) => {
       try {
         shutdown.throwIfAborted();
-        if (offline.has(message.to)) throw new Error('Room offline');
         const text = this.ingress.has(message.id)
-          ? await this.ingress.read(message.id, transport)
-          : await this.outbox.read(message.id, transport);
+          ? await this.ingress.read(message.id, reader)
+          : await this.outbox.read(message.id, reader);
         if (text === undefined) throw new Error('Missing room message');
         message.text = text;
-      } catch {
-        if (history || shutdown.aborted)
-          throw new ToolError(
-            'Cannot retrieve room messages right now. Try again later.',
-          );
-        // One unavailable room must not hide unrelated messages in the same inbox.
-        offline.add(message.to);
+      } catch (error) {
+        const event = roomFailure(error, 'room_read_failed');
+        const key = message.to + event;
+        if (!logged.has(key)) log?.(event, message.to.slice(1));
+        logged.add(key);
+        if (error instanceof RoomDeleted) {
+          message.text = '[Message unavailable]';
+          return;
+        }
         message.text =
           '[Temporarily unavailable. Read again before acknowledging.]';
         Object.assign(message, { retry_required: true });
       }
-    }
+    });
     return result;
   }
 

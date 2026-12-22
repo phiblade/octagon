@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { localEndpoint, participantTokens } from './config';
 import { checkRoomBindings } from './bindings';
+import { checkFingerprintKey } from './fingerprints';
 import { CoordinationCore } from './core';
 import type { RoomTransport } from './outer';
 import { RoomDelivery } from './rooms';
@@ -31,6 +32,7 @@ export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
   const db = new DatabaseSync(config.database_path, { readOnly: true });
   try {
     checkRoomBindings(db, config);
+    checkFingerprintKey(db);
     for (const [actor, { runtime }] of Object.entries(config.participants)) {
       if (runtime.type !== 'codex') continue;
       savedCodexThread(db, actor, runtime.workspace);

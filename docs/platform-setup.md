@@ -123,7 +123,7 @@ Use 1–100 messages per page
 (default 25). Supply the returned cursor as the next request's `after` or
 `before`. A fresh inbox read starts at the oldest outstanding receipt.
 History and inbox reads leave every receipt unchanged. If an external room
-is offline, an inbox entry may have `retry_required: true` and placeholder
+is offline, a history or inbox entry may have `retry_required: true` and placeholder
 text. Leave it unread and try again later. Other entries remain usable.
 Use smaller pages for large messages.
 

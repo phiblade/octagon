@@ -525,7 +525,7 @@ test('MCP and JSON share external room receipts, live history, safe mentions and
   await service.refreshRooms();
   assert.deepEqual(
     sends.map(({ text }) => text),
-    ['@blair: ' + request.text],
+    ['**`@blair`**\n│ ' + request.text],
   );
   assert.equal(
     (await f.json('alex', 'check_messages')).messages.at(-1).text,
@@ -664,7 +664,9 @@ test('native traffic survives a bound room outage and the next poll resumes from
     throw new Error('secret network diagnostics');
   };
   const failed = await f.post('blair', 'get_history', { with: '#commons' });
-  assert.equal(failed.status, 400);
+  assert.equal(failed.status, 200);
+  const partial = await failed.clone().json();
+  assert.equal(partial.messages[0].retry_required, true);
   assert.doesNotMatch(
     await failed.text(),
     /secret network diagnostics|caught up/,
@@ -712,8 +714,33 @@ test('offline publication review lists only metadata and retry releases the spec
   await restarted.refreshRooms();
   assert.deepEqual(
     sends.map((item) => item.text),
-    ['@blair: confidential draft'],
+    ['**`@blair`**\n│ confidential draft'],
   );
+  roomTransport.send = async () => {
+    throw new Error('ambiguous');
+  };
+  const request = { to: '#commons', text: 'abandon this one', key: 'drop-1' };
+  const sent = await f.json('blair', 'send_message', request);
+  await restarted.refreshRooms();
+  const [blocked] = restarted.reviewPosts();
+  await f.stop();
+  const part = String(blocked.partId);
+  assert.equal(run('--drop-post', id).status, 1);
+  assert.equal(run('--drop-post', part).status, 0);
+  assert.equal(run('--drop-post', part).status, 1);
+  assert.equal(run('--retry-post', part).status, 1);
+  assert.deepEqual(JSON.parse(run('--review-posts').stdout), []);
+  assert.equal(
+    readFileSync(f.config.database_path).includes(request.text),
+    false,
+  );
+  roomTransport.send = send;
+  const resumed = await start();
+  assert.deepEqual(await f.json('blair', 'send_message', request), sent);
+  await resumed.refreshRooms();
+  assert.equal(sends.length, 1);
+  const history = await f.json('alex', 'get_history', { with: '#commons' });
+  assert.equal(history.messages[0].text, '[Message unavailable]');
 });
 
 test('an unavailable external copy does not hide later native inbox entries', async (t) => {
@@ -789,5 +816,106 @@ test(
     finish();
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(service.review(), []);
+  },
+);
+
+test('a 100-entry history page uses one channel read, preserves live edits and isolates a single failure', async (t) => {
+  const { f, start, capture, roomTransport, posts, gets } = externalRoom(t);
+  const service = await start();
+  const ids = Array.from({ length: 100 }, (_, i) =>
+    capture('entry ' + i, '707'),
+  );
+  await service.refreshRooms();
+  posts.get(ids[10]).text = 'live edit';
+  let pages = 0;
+  roomTransport.getPage = async (_, requested) => {
+    pages++;
+    assert.equal(requested.length, 100);
+    return new Map(
+      requested.map((id) => [
+        id,
+        id === ids[40] ? new Error('sensitive failure') : posts.get(id),
+      ]),
+    );
+  };
+  assert.equal(
+    (await f.post('casey', 'get_history', { with: '#commons' })).status,
+    400,
+  );
+  assert.equal(pages, 0);
+  const result = await call(await f.mcp('alex'), 'get_history', {
+    with: '#commons',
+    limit: 100,
+  });
+  assert.equal(result.messages.length, 100);
+  assert.equal(result.messages[89].text, 'live edit');
+  assert.equal(result.messages[59].retry_required, true);
+  assert.doesNotMatch(JSON.stringify(result), /sensitive failure/);
+  assert.equal(
+    result.messages.filter((entry) => entry.retry_required).length,
+    1,
+  );
+  assert.equal(pages, 1);
+  assert.deepEqual(gets, []);
+  assert.equal(
+    (await f.json('alex', 'check_messages', { limit: 100 })).messages[10].text,
+    'entry 10',
+  );
+});
+
+test('missing resources, lost permissions and transient reads have different outcomes', async (t) => {
+  const { RoomAccessDenied, RoomDeleted } = require('../dist/platform/outer');
+  const { f, start, capture, roomTransport } = externalRoom(t);
+  const logs = [];
+  const service = await start({ log: (...args) => logs.push(args) });
+  capture('inbound', '707');
+  await service.refreshRooms();
+  await f.json('alex', 'send_message', { to: '#commons', text: 'outbound' });
+  await service.refreshRooms();
+  for (const [kind, event, retry] of [
+    [RoomAccessDenied, 'room_access_denied', true],
+    [RoomDeleted, 'room_channel_or_guild_missing', false],
+  ]) {
+    roomTransport.get = async () => {
+      throw new kind('do not log this');
+    };
+    const inbox = await f.json('blair', 'check_messages');
+    const history = await f.json('blair', 'get_history', { with: '#commons' });
+    const entries = [...history.messages, inbox.messages.at(-1)];
+    assert.ok(entries.every((entry) => !!entry.retry_required === retry));
+    if (!retry)
+      assert.ok(
+        entries.every((entry) => entry.text === '[Message unavailable]'),
+      );
+    assert.ok(
+      logs.some(([name, alias]) => name === event && alias === 'commons'),
+    );
+    assert.doesNotMatch(JSON.stringify(logs), /do not log this/);
+  }
+});
+
+test(
+  'a persisted cooldown wakes the room publisher without waiting for another poll',
+  { timeout: 5000 },
+  async (t) => {
+    const { RoomRateLimit } = require('../dist/platform/outer');
+    const { f, start, roomTransport } = externalRoom(t);
+    const original = roomTransport.send.bind(roomTransport);
+    const { promise: published, resolve } = Promise.withResolvers();
+    const calls = [];
+    roomTransport.send = async (...args) => {
+      calls.push({ time: Date.now(), nonce: args[2] });
+      if (calls.length === 1) throw new RoomRateLimit('slowmode', 60);
+      const id = await original(...args);
+      resolve();
+      return id;
+    };
+    const service = await start();
+    await f.json('alex', 'send_message', { to: '#commons', text: 'cooldown' });
+    await published;
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].nonce, calls[1].nonce);
+    assert.ok(calls[1].time - calls[0].time >= 60);
+    assert.deepEqual(service.reviewPosts(), []);
   },
 );

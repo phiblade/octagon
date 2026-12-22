@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { saveRoomBinding } from './bindings';
 import { transaction } from './sqlite';
-import type { ExternalPost, RoomTransport } from './outer';
+import type { ExternalPost, RoomReader, RoomTransport } from './outer';
 import type { DiscordRoom, Grant, Notification, PlatformConfig } from './types';
 
 const guestLifetime = 24 * 60 * 60 * 1000;
@@ -204,10 +204,7 @@ export class RoomIngress {
       .run(selected);
   }
 
-  async read(
-    id: number,
-    transport: RoomTransport,
-  ): Promise<string | undefined> {
+  async read(id: number, transport: RoomReader): Promise<string | undefined> {
     const entry = this.db
       .prepare(
         'SELECT room, external_post FROM room_ingress_posts WHERE message_id = ?',

@@ -13,6 +13,12 @@ import {
 } from 'discord.js';
 import type { RouteLike } from 'discord.js';
 import type { ExternalPost, RoomTransport } from './outer';
+import {
+  RoomAccessDenied,
+  RoomDeleted,
+  RoomRateLimit,
+  RoomRefusal,
+} from './outer';
 import type { DiscordRoom } from './types';
 
 const maxSnowflake = '18446744073709551615';
@@ -150,8 +156,15 @@ function externalPost(value: unknown, binding: DiscordRoom): ExternalPost {
     }
   }
   const broadcast = message.mention_everyone === true;
+  if (
+    message.nonce != null &&
+    typeof message.nonce !== 'string' &&
+    typeof message.nonce !== 'number'
+  )
+    throw invalidResponse();
   return {
     id: message.id,
+    ...(message.nonce == null ? {} : { nonce: message.nonce }),
     author,
     text,
     at,
@@ -174,8 +187,28 @@ export function createDiscordTransport(
     timeout: requestTimeout,
     rejectOnRateLimit: ({ retryAfter }) =>
       retryAfter <= 0 || retryAfter > 1_000,
-    makeRequest: (url, init) =>
-      fetchDiscord(url, { ...init, redirect: 'error' }),
+    async makeRequest(url, init) {
+      const response = await fetchDiscord(url, { ...init, redirect: 'error' });
+      // The SDK reads the header, while Discord also supplies a delay in the body.
+      if (
+        response.status !== 429 ||
+        Number(response.headers.get('retry-after')) > 0
+      )
+        return response;
+      const data = (await response
+        .clone()
+        .json()
+        .catch(() => null)) as { retry_after?: number } | null;
+      const seconds = data?.retry_after;
+      const headers = new Headers(response.headers);
+      headers.set(
+        'Retry-After',
+        String(
+          seconds && Number.isFinite(seconds) && seconds > 0 ? seconds : 5,
+        ),
+      );
+      return new Response(response.body, { status: 429, headers });
+    },
   }).setToken(token);
   const connections = new Map<string, Promise<string>>();
   let account: Promise<string> | undefined;
@@ -206,10 +239,28 @@ export function createDiscordTransport(
         error.code === RESTJSONErrorCodes.UnknownMessage
       )
         return undefined;
-      if (error instanceof RateLimitError)
-        throw new Error(`Discord ${action} is rate limited`);
-      if (error instanceof DiscordAPIError || error instanceof HTTPError)
-        throw new Error(`Discord ${action} failed (HTTP ${error.status})`);
+      if (error instanceof RateLimitError) {
+        const delay = Math.max(error.retryAfter, error.sublimitTimeout);
+        throw new RoomRateLimit(
+          `Discord ${action} is rate limited`,
+          Number.isFinite(delay) && delay > 0 ? Math.ceil(delay) : 5000,
+        );
+      }
+      if (error instanceof DiscordAPIError || error instanceof HTTPError) {
+        const message = `Discord ${action} failed (HTTP ${error.status})`;
+        if (
+          error instanceof DiscordAPIError &&
+          error.status === 404 &&
+          (error.code === RESTJSONErrorCodes.UnknownChannel ||
+            error.code === RESTJSONErrorCodes.UnknownGuild)
+        )
+          throw new RoomDeleted(message);
+        if (error.status === 401 || error.status === 403)
+          throw new RoomAccessDenied(message);
+        if ([400, 404, 405, 413, 415, 422].includes(error.status))
+          throw new RoomRefusal(message);
+        throw new Error(message);
+      }
       throw new Error(`Discord ${action} failed`);
     }
   }
@@ -244,7 +295,7 @@ export function createDiscordTransport(
         app.flags < 0 ||
         (app.flags & content) === 0
       )
-        throw new Error(
+        throw new RoomAccessDenied(
           'Discord bot requires the Message Content privileged intent',
         );
       return user.id;
@@ -286,7 +337,7 @@ export function createDiscordTransport(
       if (guild.id !== guildId || object(member.user).id !== bot)
         throw invalidResponse();
       if (!canUseChannel(guild, channel, member, bot))
-        throw new Error(
+        throw new RoomAccessDenied(
           'Discord room requires View Channel, Read Message History, and Send Messages permissions',
         );
       return bot;
@@ -352,6 +403,35 @@ export function createDiscordTransport(
       if (post.id !== id) throw invalidResponse();
       return post;
     },
+    async getPage(binding, ids) {
+      if (!ids.length || ids.length > pageSize || !ids.every(snowflake))
+        throw new Error('Invalid Discord history request');
+      await connect(binding);
+      const requested = new Set(ids);
+      const greatest = ids.reduce((a, b) => (BigInt(a) > BigInt(b) ? a : b));
+      const query = new URLSearchParams({ limit: String(pageSize) });
+      if (greatest !== maxSnowflake)
+        query.set('before', String(BigInt(greatest) + 1n));
+      const values = array(
+        await read(
+          Routes.channelMessages(binding.channel_id),
+          'history retrieval',
+          query,
+        ),
+      );
+      if (values.length > pageSize) throw invalidResponse();
+      const posts = new Map<string, ExternalPost | Error>();
+      for (const value of values) {
+        const id = object(value).id;
+        if (!snowflake(id) || !requested.has(id)) continue;
+        try {
+          posts.set(id, externalPost(value, binding));
+        } catch {
+          posts.set(id, invalidResponse());
+        }
+      }
+      return posts;
+    },
     async send(binding, text, nonce) {
       if (!nonce.length || nonce.length > 25)
         throw new Error('Invalid Discord message nonce');
@@ -376,8 +456,9 @@ export function createDiscordTransport(
       if (
         object(message.author).id !== bot ||
         message.webhook_id != null ||
-        message.content !== text ||
-        (message.nonce != null && message.nonce !== nonce)
+        (message.nonce == null
+          ? message.content !== text
+          : message.nonce !== nonce)
       )
         throw invalidResponse();
       return message.id;

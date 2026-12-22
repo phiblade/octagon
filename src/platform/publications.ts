@@ -1,12 +1,23 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { transaction } from './sqlite';
-import type { ExternalPost, RoomTransport } from './outer';
+import type { ExternalPost, RoomReader, RoomTransport } from './outer';
+import {
+  RoomAccessDenied,
+  RoomDeleted,
+  RoomRateLimit,
+  RoomRefusal,
+} from './outer';
+import { fingerprint, upgradeFingerprints } from './fingerprints';
+import {
+  decodePart,
+  renderPart,
+  splitParts,
+  Boundaries,
+} from './publication-format';
 import type { DiscordRoom, PlatformConfig } from './types';
 
 const unavailable = '[Message unavailable]';
-const maxPostLength = 2000;
-const whitespaceTerminator = '\u2060';
 
 interface Publication {
   message_id: number;
@@ -17,12 +28,10 @@ interface Publication {
   body_json: string;
 }
 
-interface Part {
+interface Part extends Boundaries {
   id: number;
   part: number;
-  starts_at: number;
-  ends_at: number;
-  terminated: number;
+  retry_at: number;
   nonce: string;
   state: 'pending' | 'sending' | 'uncertain' | 'failed' | 'confirmed';
   attempt: number;
@@ -31,6 +40,9 @@ interface Part {
 }
 
 type ReviewReason =
+  | 'refused'
+  | 'access_denied'
+  | 'channel_or_guild_missing'
   | 'interrupted'
   | 'send_unconfirmed'
   | 'local_confirmation_failed'
@@ -48,26 +60,15 @@ export interface Review {
   reason: ReviewReason;
 }
 
-function fingerprint(bodyJson: string): string {
-  return createHash('sha256').update(bodyJson).digest('hex');
-}
-
-function prefix(sender: string): string {
-  return `@${sender}: `;
-}
-
-function postText(item: Publication & Part): string {
-  const body = JSON.parse(item.body_json) as string;
-  const suffix = item.terminated ? whitespaceTerminator : '';
-  return (
-    prefix(item.sender) + body.slice(item.starts_at, item.ends_at) + suffix
-  );
+function postText(item: Publication & Part) {
+  return renderPart(item.sender, JSON.parse(item.body_json) as string, item);
 }
 
 export class RoomOutbox {
   constructor(
     private readonly db: DatabaseSync,
     private readonly config: PlatformConfig,
+    private readonly now: () => number = Date.now,
   ) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS room_publications (
@@ -87,6 +88,8 @@ export class RoomOutbox {
         starts_at INTEGER NOT NULL,
         ends_at INTEGER NOT NULL,
         terminated INTEGER NOT NULL CHECK (terminated IN (0, 1)),
+        frame INTEGER NOT NULL DEFAULT 0,
+        retry_at INTEGER NOT NULL DEFAULT 0,
         nonce TEXT NOT NULL UNIQUE,
         state TEXT NOT NULL DEFAULT 'pending'
           CHECK (state IN ('pending', 'sending', 'failed', 'uncertain', 'confirmed')),
@@ -101,6 +104,17 @@ export class RoomOutbox {
       UPDATE room_publication_parts SET state = 'uncertain', reason = 'interrupted'
       WHERE state = 'sending';
     `);
+    const columns = db
+      .prepare('PRAGMA table_info(room_publication_parts)')
+      .all();
+    for (const column of ['frame', 'retry_at'])
+      if (!columns.some((row) => row.name === column))
+        db.exec(
+          'ALTER TABLE room_publication_parts ADD COLUMN ' +
+            column +
+            ' INTEGER NOT NULL DEFAULT 0',
+        );
+    upgradeFingerprints(db);
   }
 
   enqueue(id: number, room: string, actor: string, bodyJson: string): void {
@@ -108,9 +122,6 @@ export class RoomOutbox {
     if (!binding) throw new Error('Room publication is unavailable');
 
     const text = JSON.parse(bodyJson) as string;
-    const capacity =
-      maxPostLength - prefix(actor).length - whitespaceTerminator.length;
-    if (capacity < 2) throw new Error('Room publication sender is invalid');
     this.db
       .prepare(
         `INSERT INTO room_publications (message_id, room, guild_id, channel_id, fingerprint)
@@ -121,45 +132,44 @@ export class RoomOutbox {
         room,
         binding.guild_id,
         binding.channel_id,
-        fingerprint(bodyJson),
+        fingerprint(this.db, id, bodyJson),
       );
 
-    // Store boundaries into the original body. Iterating code points keeps
-    // surrogate pairs together while measuring the limit in UTF-16 units.
+    this.addParts(id, actor, text);
+  }
+
+  private addParts(
+    id: number,
+    actor: string,
+    text: string,
+    start = 0,
+    part = 1,
+  ) {
     const insert = this.db.prepare(
-      `INSERT INTO room_publication_parts (message_id, part, starts_at, ends_at, terminated, nonce)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO room_publication_parts (message_id,part,starts_at,ends_at,terminated,frame,nonce)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(message_id,part) DO UPDATE SET
+         starts_at=excluded.starts_at, ends_at=excluded.ends_at,
+         terminated=excluded.terminated, frame=excluded.frame
+       WHERE room_publication_parts.state='pending'`,
     );
-    // Keep trailing whitespace inside the post when the transport trims edges.
-    const addPart = (part: number, start: number, end: number) => {
-      const body = text.slice(start, end);
+    for (const piece of splitParts(actor, text, start))
       insert.run(
         id,
-        part,
-        start,
-        end,
-        Number(body !== body.trimEnd()),
+        part++,
+        piece.starts_at,
+        piece.ends_at,
+        piece.terminated,
+        piece.frame,
         randomBytes(16).toString('base64url'),
       );
-    };
-    let part = 1;
-    let start = 0;
-    let end = 0;
-    for (const point of text) {
-      if (end + point.length - start > capacity) {
-        addPart(part++, start, end);
-        start = end;
-      }
-      end += point.length;
-    }
-    addPart(part, start, end);
   }
 
   matches(id: number, bodyJson: string): boolean {
     const row = this.db
       .prepare('SELECT fingerprint FROM room_publications WHERE message_id = ?')
       .get(id);
-    return row?.fingerprint === fingerprint(bodyJson);
+    return !!row && row.fingerprint === fingerprint(this.db, id, bodyJson);
   }
 
   async flush(
@@ -169,7 +179,26 @@ export class RoomOutbox {
   ): Promise<void> {
     let account: string | undefined;
     for (let item = this.next(room); item; item = this.next(room)) {
-      if (signal?.aborted || item.state !== 'pending') return;
+      if (
+        signal?.aborted ||
+        item.state !== 'pending' ||
+        item.retry_at > this.now()
+      )
+        return;
+      if (item.frame === 0) {
+        // Reframe the unpublished suffix on upgrade, preserving attempted nonces and published parts.
+        const { message_id, sender, body_json, starts_at, part } = item;
+        transaction(this.db, () =>
+          this.addParts(
+            message_id,
+            sender,
+            JSON.parse(body_json),
+            starts_at,
+            part,
+          ),
+        );
+        continue;
+      }
       const binding = this.binding(item);
       if (!binding) return this.reviewPart(item, 'failed', 'binding_changed');
       if (
@@ -181,7 +210,13 @@ export class RoomOutbox {
       )
         return this.reviewPart(item, 'failed', 'sender_unavailable');
 
-      account ??= await this.connect(transport, binding);
+      try {
+        account ??= await transport.connect(binding);
+      } catch (error) {
+        if (error instanceof RoomRateLimit || error instanceof RoomRefusal)
+          return this.refused(item, error);
+        throw error;
+      }
       if (signal?.aborted) return;
       if (item.account_id !== null && item.account_id !== account)
         return this.reviewPart(item, 'failed', 'account_changed');
@@ -189,7 +224,7 @@ export class RoomOutbox {
       const text = postText(item);
       const claimed = this.db
         .prepare(
-          `UPDATE room_publication_parts SET state = 'sending', attempt = attempt + 1, account_id = ?
+          `UPDATE room_publication_parts SET state = 'sending', attempt = attempt + 1, account_id = ?, retry_at = 0
            WHERE id = ? AND state = 'pending' AND attempt = ?`,
         )
         .run(account, item.id, item.attempt);
@@ -200,7 +235,9 @@ export class RoomOutbox {
       let remoteId: string;
       try {
         remoteId = await transport.send(binding, text, item.nonce);
-      } catch {
+      } catch (error) {
+        if (error instanceof RoomRateLimit || error instanceof RoomRefusal)
+          return this.refused(item, error);
         return this.reviewPart(item, 'uncertain', 'send_unconfirmed');
       }
       if (!remoteId)
@@ -214,10 +251,66 @@ export class RoomOutbox {
     }
   }
 
-  async read(
-    id: number,
-    transport: RoomTransport,
-  ): Promise<string | undefined> {
+  retryAt(room: string) {
+    const item = this.next(room);
+    return item?.state === 'pending' ? item.retry_at : 0;
+  }
+
+  private refused(item: Part, error: RoomRateLimit | RoomRefusal) {
+    if (error instanceof RoomRateLimit) {
+      const delay =
+        Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
+          ? Math.ceil(error.retryAfterMs)
+          : 5000;
+      const deadline = Math.min(Number.MAX_SAFE_INTEGER, this.now() + delay);
+      this.db
+        .prepare(
+          `UPDATE room_publication_parts SET state='pending', reason=NULL, retry_at=?
+        WHERE id=? AND state=? AND attempt=?`,
+        )
+        .run(deadline, item.id, item.state, item.attempt);
+      return;
+    }
+    this.reviewPart(
+      item,
+      'failed',
+      error instanceof RoomDeleted
+        ? 'channel_or_guild_missing'
+        : error instanceof RoomAccessDenied
+          ? 'access_denied'
+          : 'refused',
+    );
+  }
+
+  drop(partId: number): boolean {
+    return transaction(this.db, () => {
+      const publication = this.db
+        .prepare(
+          `SELECT p.message_id FROM room_publications p
+        JOIN room_publication_parts s ON s.message_id=p.message_id
+        WHERE s.id=? AND s.state IN ('failed','uncertain') AND p.completed=0`,
+        )
+        .get(partId);
+      if (!publication) return false;
+      const id = publication.message_id;
+      // Retain confirmed IDs and retry metadata. Never expose a partial post as complete.
+      this.db
+        .prepare(
+          `UPDATE room_publication_parts SET state='failed',reason='abandoned',retry_at=0
+        WHERE message_id=? AND state<>'confirmed'`,
+        )
+        .run(id);
+      this.db
+        .prepare('UPDATE room_publications SET completed=1 WHERE message_id=?')
+        .run(id);
+      this.db
+        .prepare("UPDATE messages SET body_json='null' WHERE id=?")
+        .run(id);
+      return true;
+    });
+  }
+
+  async read(id: number, transport: RoomReader): Promise<string | undefined> {
     const publication = this.db
       .prepare(
         `SELECT p.message_id, p.room, p.guild_id, p.channel_id, m.sender, m.body_json
@@ -236,23 +329,21 @@ export class RoomOutbox {
         `SELECT * FROM room_publication_parts WHERE message_id = ? ORDER BY part`,
       )
       .all(id) as unknown as Part[];
-    const marker = prefix(publication.sender);
+    if (!parts.length || parts.some((part) => part.state !== 'confirmed'))
+      return unavailable;
     let text = '';
     for (const part of parts) {
-      if (!part.remote_id || part.state !== 'confirmed') return unavailable;
+      if (!part.remote_id) return unavailable;
       const post = await this.get(transport, binding, part.remote_id);
       if (
         post?.id !== part.remote_id ||
         post.author !== part.account_id ||
-        post.webhook ||
-        !post.text.startsWith(marker)
+        post.webhook
       )
         return unavailable;
-      const end =
-        part.terminated && post.text.endsWith(whitespaceTerminator)
-          ? -whitespaceTerminator.length
-          : undefined;
-      text += post.text.slice(marker.length, end);
+      const decoded = decodePart(publication.sender, post.text, part);
+      if (decoded === undefined) return unavailable;
+      text += decoded;
     }
     return text;
   }
@@ -262,7 +353,7 @@ export class RoomOutbox {
       .prepare(
         `SELECT s.id AS partId, p.message_id AS messageId, p.room, s.part, s.state, s.reason
          FROM room_publications AS p JOIN room_publication_parts AS s ON p.message_id = s.message_id
-         WHERE s.state IN ('uncertain', 'failed') ORDER BY p.message_id, s.part`,
+         WHERE p.completed = 0 AND s.state IN ('uncertain', 'failed') ORDER BY p.message_id, s.part`,
       )
       .all() as unknown as Review[];
   }
@@ -272,7 +363,7 @@ export class RoomOutbox {
       this.db
         .prepare(
           `UPDATE room_publication_parts SET state = 'pending', reason = NULL
-           WHERE id = ? AND state IN ('uncertain', 'failed')`,
+           WHERE id = ? AND state IN ('uncertain', 'failed') AND reason IS NOT 'abandoned'`,
         )
         .run(partId).changes !== 0
     );
@@ -302,7 +393,9 @@ export class RoomOutbox {
       post?.id !== remoteId ||
       post.author !== item.account_id ||
       post.webhook ||
-      post.text !== postText(item)
+      (post.nonce == null
+        ? post.text !== postText(item)
+        : post.nonce !== item.nonce)
     )
       return false;
     return this.finish(item, remoteId);
@@ -387,13 +480,15 @@ export class RoomOutbox {
   }
 
   private async get(
-    transport: RoomTransport,
+    transport: RoomReader,
     binding: DiscordRoom,
     id: string,
   ): Promise<ExternalPost | undefined> {
     try {
       return await transport.get(binding, id);
-    } catch {
+    } catch (error) {
+      if (error instanceof RoomRefusal || error instanceof RoomRateLimit)
+        throw error;
       throw new Error('Message is unavailable');
     }
   }

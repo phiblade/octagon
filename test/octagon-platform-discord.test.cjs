@@ -339,6 +339,15 @@ test('Discord sends a nonce with all pings disabled and validates publishing res
     /invalid response/,
   );
   response = { author: { id: bot }, nonce, content: 'edited' };
+  assert.equal(await transport.send(binding, text, nonce), id);
+  response = { author: { id: bot }, content: 'edited' };
+  await assert.rejects(
+    transport.send(binding, text, nonce),
+    /invalid response/,
+  );
+  response = { author: { id: bot } };
+  assert.equal(await transport.send(binding, text, nonce), id);
+  response = { author: { id: bot }, webhook_id: author, nonce };
   await assert.rejects(
     transport.send(binding, text, nonce),
     /invalid response/,
@@ -347,7 +356,7 @@ test('Discord sends a nonce with all pings disabled and validates publishing res
     transport.send(binding, text, 'a'.repeat(26)),
     /Invalid Discord message nonce/,
   );
-  assert.equal(calls.filter((call) => call.method === 'POST').length, 5);
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 8);
 });
 
 test('Discord exposes sanitized HTTP and rate limit errors without retrying ambiguous sends', async (t) => {
@@ -399,4 +408,62 @@ test('Discord close aborts a read and prevents further calls', async (t) => {
     /Discord transport is closed/,
   );
   assert.equal(calls.filter(({ path }) => path === messages).length, 1);
+});
+
+test('Discord classifies refusals, preserves 429 delays and keeps ambiguous errors separate', async (t) => {
+  const {
+    RoomRateLimit,
+    RoomRefusal,
+    RoomDeleted,
+    RoomAccessDenied,
+  } = require('../dist/platform/outer');
+  let failure;
+  const { transport } = fixture(t, (path) =>
+    path.startsWith(messages) ? failure() : undefined,
+  );
+  for (const status of [400, 403, 503]) {
+    failure = () => Response.json({ message: token }, { status });
+    await assert.rejects(
+      transport.send(binding, 'message', 'nonce'),
+      (error) =>
+        error instanceof RoomRefusal === (status !== 503) &&
+        !error.message.includes(token),
+    );
+  }
+  for (const [code, status, kind] of [
+    [10003, 404, RoomDeleted],
+    [10004, 404, RoomDeleted],
+    [50001, 403, RoomAccessDenied],
+  ]) {
+    failure = () => Response.json({ code, message: token }, { status });
+    await assert.rejects(transport.get(binding, '12345'), kind);
+  }
+  failure = () => Response.json({ retry_after: 3.5 }, { status: 429 });
+  await assert.rejects(
+    transport.send(binding, 'message', 'nonce'),
+    (error) => error instanceof RoomRateLimit && error.retryAfterMs >= 3500,
+  );
+});
+
+test('a Discord history batch returns only requested IDs and isolates malformed entries', async (t) => {
+  const good = '100000000000000100';
+  const bad = '100000000000000099';
+  const { transport, calls } = fixture(t, (path) =>
+    path === messages
+      ? Response.json([
+          message(good, { nonce: 'exact' }),
+          message(bad, { channel_id: '303' }),
+          message('100000000000000098', { content: 'other audience' }),
+        ])
+      : undefined,
+  );
+  const batch = await transport.getPage(binding, [bad, good]);
+  assert.equal(batch.get(good).nonce, 'exact');
+  assert.ok(batch.get(bad) instanceof Error);
+  assert.equal(batch.size, 2);
+  assert.deepEqual(calls.at(-1).query, {
+    limit: '100',
+    before: '100000000000000101',
+  });
+  assert.equal(calls.filter((call) => call.path === messages).length, 1);
 });

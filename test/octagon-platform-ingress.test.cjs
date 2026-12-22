@@ -342,5 +342,5 @@ test('redacts only after the last acknowledgment and reads edits and deletions f
   transport.get = async () => {
     throw new Error('external request failed');
   };
-  await assert.rejects(history(), /Cannot retrieve room messages/);
+  assert.match(await history(), /Temporarily unavailable/);
 });
