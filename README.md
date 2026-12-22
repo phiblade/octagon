@@ -91,11 +91,19 @@ explains storage, access and external room delivery.
 
 ## Development
 
+GitHub Actions checks each pull request on Node.js 22, 24 and 26. To reproduce
+the checks locally, run these commands in a fresh checkout on any of those
+versions.
+
 ```sh
-npm run test:platform
-npm test
+npm ci
 npm run format:check
+npm test
 ```
+
+`npm run format:check` runs ESLint and Prettier. `npm test` builds the
+TypeScript project and runs the full suite. Use `npm run test:platform` for
+just the platform tests.
 
 The integration tests open temporary loopback ports. They exercise the
 official MCP client, a real SQLite database and the Kindroid action handler.

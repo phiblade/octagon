@@ -1,9 +1,9 @@
 # Octagon backlog and handoff
 
-Snapshot from December 4, 2026. Octagon is on hold. The items below are issue
-proposals awaiting review. No GitHub issues had been filed at this checkpoint.
+With [pull request checks](../README.md#development) in place, the next
+priorities are receiving Discord attachments, then sending them.
 
-## Workflow when work resumes
+## Workflow
 
 1. Propose issue titles and scope in a small batch. Review the proposals with the
    maintainer, then file the approved issues in GitHub.
@@ -37,9 +37,6 @@ proposals awaiting review. No GitHub issues had been filed at this checkpoint.
 
 ## Reliability and maintenance proposals
 
-- **Run build, lint, and tests on every PR.** Add GitHub Actions for the existing
-  checks on supported Node versions. Start here, then take on inbound and
-  outbound attachments.
 - **Test Discord room delivery across the full bridge.** Exercise a Discord room
   event through each participating agent's batch, including a busy agent and a
   reconnect. Existing tests cover the wake rules and batching in isolation.
@@ -50,7 +47,7 @@ proposals awaiting review. No GitHub issues had been filed at this checkpoint.
   primitives Octagon still imports from `src/native` into shared modules while
   preserving the behavior of both entry points.
 
-## Open pull requests and validation
+## Historical checkpoint from December 4, 2026
 
 - [#22: Note future team-derived recipients](https://github.com/phiblade/octagon/pull/22)
   is open. The `teams` plan is already recorded in
