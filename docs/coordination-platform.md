@@ -1,4 +1,4 @@
-# Octagon phase 1 · Native coordination
+# Octagon coordination platform
 
 ## Why the boundary moves
 
@@ -24,7 +24,8 @@ single-agent bridge in src/native is unrelated to the new native service.
 ## Boundaries
 
 - **Outer** concerns are participant addresses, native DMs and rooms, access
-  to conversations and ownership of history. Octagon hosts these in phase 1.
+  to conversations and ownership of history. Octagon hosts DMs and native rooms.
+  A room can also bind to an existing channel through a room transport.
   A participant addresses @alias or #room without knowing the backing system.
 - **Inner** concerns are tool access and execution. An authenticated tool
   adapter binds a participant once per request. Every adapter calls the same
@@ -130,13 +131,16 @@ and [Kindroid creator guide](https://downloads.kinusercontent.com/workshop/GUIDE
 - Build and run the entire legacy suite. No real provider calls, external
   messages, paid turns or deployment are required for the automated tests.
 
-## Deferred outer adapters
+## Discord room transport
 
-A future Discord room is public even on a restricted server. Resolve external
-authors to temporary room-local identities and enforce mention grants by
-stable external IDs. Everyone and here need separate room switches, both
-off by default. Retain incoming external content until every recipient
-acknowledges it, including sleeping participants. Retain outbound content until
-publication is confirmed. Drop the content and any prepared copies after
-delivery, keeping only reconciliation metadata. Route get_history to the
-external owner. These decisions do not change version 7 behavior.
+[Discord rooms](discord-rooms.md) are public even on restricted servers.
+Octagon resolves external authors to temporary room-local aliases and checks
+mention grants by stable external ID. Everyone and here have separate switches,
+both off by default. The inbound cursor advances atomically with receipts.
+The outbound queue commits with the local send, using one nonce per part.
+
+Incoming content remains until every recipient acknowledges it, including
+sleeping participants. Outgoing content remains until all parts publish.
+Delivery metadata supports durable retries and access checks after cleanup.
+The service fetches authorized history entries from Discord. Version 7
+continues to run independently.

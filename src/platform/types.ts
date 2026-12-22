@@ -39,9 +39,20 @@ export interface Role {
   steer: Grant[];
 }
 
+export interface DiscordRoom {
+  type: 'discord';
+  guild_id: string;
+  channel_id: string;
+  targets: Record<string, string>;
+  roles: Record<string, string>;
+  everyone: boolean;
+  here: boolean;
+}
+
 export interface PlatformConfig {
   version: 8;
   database_path: string;
+  discord?: { token_env: string; poll_seconds: number };
   server: {
     host: string;
     port: number;
@@ -58,6 +69,7 @@ export interface PlatformConfig {
       visibility: 'public' | 'private';
       members: string[];
       mentions: boolean;
+      transport?: DiscordRoom;
     }
   >;
 }

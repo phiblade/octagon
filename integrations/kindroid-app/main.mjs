@@ -226,6 +226,7 @@ function messagePage(action, data, { offset, messageId, toolInput }) {
       'at',
       'mentions',
       'visibility',
+      'retry_required',
     ]);
     if (
       !validInteger(message.id, 1, Number.MAX_SAFE_INTEGER - 1) ||

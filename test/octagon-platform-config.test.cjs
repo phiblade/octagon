@@ -300,3 +300,86 @@ test('init, offline validation, and the operator dispatch commands use the versi
   );
   assert.equal(run('--check').status, 0);
 });
+
+function discordExample() {
+  const config = sample();
+  config.discord = { token_env: 'ROOM_BOT' };
+  config.rooms.commons = {
+    name: 'Commons',
+    teams: ['engineering'],
+    mentions: true,
+    transport: {
+      type: 'discord',
+      guild_id: '100000000000000001',
+      channel_id: '200000000000000002',
+      targets: { blair: '300000000000000003' },
+      roles: { '400000000000000004': 'coordinator' },
+    },
+  };
+  return config;
+}
+
+test('Discord rooms imply public visibility, require distinct credentials and opt in to broadcast wakes separately', () => {
+  const raw = discordExample();
+  const c = parseConfig(raw);
+  assert.equal(c.rooms.commons.visibility, 'public');
+  assert.equal(c.rooms.commons.transport.everyone, false);
+  assert.equal(c.rooms.commons.transport.here, false);
+  assert.equal(c.discord.poll_seconds, 5);
+  assert.throws(() => participantTokens(c, env), /ROOM_BOT/);
+  assert.throws(
+    () => participantTokens(c, { ...env, ROOM_BOT: env.OCTAGON_ALEX_TOKEN }),
+    /reuse/,
+  );
+  assert.equal(
+    participantTokens(c, { ...env, ROOM_BOT: 'mock-bot-token' }).size,
+    3,
+  );
+  const invalid = (mutate, error) => {
+    const value = discordExample();
+    mutate(value, value.rooms.commons);
+    assert.throws(() => parseConfig(value), error);
+  };
+  invalid((c) => delete c.discord, /token_env/);
+  invalid((c) => (c.discord.poll_seconds = 0), /poll_seconds/);
+  invalid((_, r) => (r.visibility = 'private'), /public/);
+  invalid((_, r) => (r.transport.roles['42'] = 'unknown'), /transport.roles/);
+  invalid((_, r) => (r.transport.targets.unknown = '42'), /transport.targets/);
+  invalid(
+    (_, r) => (r.transport.targets.casey = r.transport.targets.blair),
+    /transport.targets/,
+  );
+  invalid((_, r) => (r.transport.guild_id = 123), /guild_id/);
+  invalid(
+    (_, r) => (r.transport.channel_id = '18446744073709551616'),
+    /channel_id/,
+  );
+  invalid((_, r) => (r.transport.here = 'false'), /here/);
+  invalid((c, r) => (c.rooms.mirror = r), /only back one/);
+  invalid(
+    (c) => (c.participants.guest_mallory = c.participants.alex),
+    /guest_/,
+  );
+});
+
+test('operator checks and startup reject publishing a native conversation under an external binding', (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'octagon-migration-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const path = join(cwd, 'octagon.yaml');
+  const raw = discordExample();
+  const external = parsePlatformConfig(raw, path);
+  delete raw.rooms.commons.transport;
+  delete raw.discord;
+  const local = new CoordinationCore(parsePlatformConfig(raw, path));
+  local.call('alex', 'send_message', {
+    to: '#commons',
+    text: 'private native message',
+  });
+  local.close();
+  const { checkPlatform } = require('../dist/platform/service');
+  assert.throws(
+    () => checkPlatform(external, { ...env, ROOM_BOT: 'bot-secret' }),
+    /native messages/,
+  );
+  assert.throws(() => new CoordinationCore(external), /native messages/);
+});

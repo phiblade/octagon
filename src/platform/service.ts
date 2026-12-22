@@ -1,7 +1,11 @@
 import { existsSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { localEndpoint, participantTokens } from './config';
+import { checkRoomBindings } from './bindings';
+import { checkFingerprintKey } from './fingerprints';
 import { CoordinationCore } from './core';
+import type { RoomTransport } from './outer';
+import { RoomDelivery } from './rooms';
 import { createToolServer } from './http';
 import { createCodexRuntime, savedCodexThread } from './codex';
 import { createKindroidRuntime, validateKindroidRuntime } from './kindroid';
@@ -25,15 +29,16 @@ function validateSettings(config: PlatformConfig, env: NodeJS.ProcessEnv) {
 export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
   const tokens = validateSettings(config, env);
   if (!existsSync(config.database_path)) return tokens;
-  let db: DatabaseSync | undefined;
+  const db = new DatabaseSync(config.database_path, { readOnly: true });
   try {
+    checkRoomBindings(db, config);
+    checkFingerprintKey(db);
     for (const [actor, { runtime }] of Object.entries(config.participants)) {
       if (runtime.type !== 'codex') continue;
-      db ??= new DatabaseSync(config.database_path, { readOnly: true });
       savedCodexThread(db, actor, runtime.workspace);
     }
   } finally {
-    db?.close();
+    db.close();
   }
   return tokens;
 }
@@ -43,36 +48,62 @@ export async function startPlatform(
   env: NodeJS.ProcessEnv,
   options: {
     fetch?: typeof fetch;
+    roomTransport?: RoomTransport;
     log?: (event: string, agent: string) => void;
   } = {},
 ) {
   const tokens = validateSettings(config, env);
   const core = new CoordinationCore(config);
   let scheduler: Scheduler | undefined;
+  let rooms: RoomDelivery | undefined;
+  let stopping: Promise<void> | undefined;
   const server = createToolServer(config.server, tokens, {
     call(actor, name, input) {
+      if (stopping) throw new Error('Service closing');
       const result = core.call(actor, name, input);
-      if (name === 'send_message') scheduler?.tick();
+      if (name === 'send_message') {
+        scheduler?.tick();
+        if ('to' in input && input.to.startsWith('#'))
+          void rooms?.publish(input.to.slice(1));
+      }
+      if (rooms && (name === 'check_messages' || name === 'get_history'))
+        return rooms.read(result, name === 'get_history');
       return result;
     },
   });
-  let stopping: Promise<void> | undefined;
 
   function close() {
     return (stopping ??= (async () => {
       try {
-        await server.close();
+        const closing = await Promise.allSettled([
+          server.close(),
+          scheduler?.close(),
+          rooms?.close(),
+        ]);
+        if (closing.some(({ status }) => status === 'rejected'))
+          throw new Error('An Octagon runtime or transport failed to close');
       } finally {
-        try {
-          await scheduler?.close();
-        } finally {
-          core.close();
-        }
+        core.close();
       }
     })());
   }
 
   try {
+    if (config.discord) {
+      const transport =
+        options.roomTransport ??
+        (await import('./discord')).createDiscordTransport(
+          env[config.discord.token_env]!,
+        );
+      rooms = new RoomDelivery(
+        core,
+        config,
+        transport,
+        () => scheduler?.tick(),
+        options.log,
+      );
+      await rooms.connect();
+    }
     const runtimes: Record<string, AgentRuntime> = {};
     const { host, public_url } = config.server;
     const boundPort = await server.listen();
@@ -105,8 +136,15 @@ export async function startPlatform(
       }
     }
     scheduler = new Scheduler(core, runtimes, options.log);
+    rooms?.start();
     scheduler.tick();
-    return { port: boundPort, close, review: () => scheduler!.review() };
+    return {
+      port: boundPort,
+      close,
+      review: () => scheduler!.review(),
+      reviewPosts: () => core.outbox.review(),
+      refreshRooms: () => rooms?.refresh(),
+    };
   } catch (error) {
     await close();
     throw error;

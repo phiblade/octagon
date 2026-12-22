@@ -14,3 +14,6 @@ data/
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
+
+# Private key used by external room retry fingerprints
+*.room-key

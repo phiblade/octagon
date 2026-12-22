@@ -383,3 +383,539 @@ test(
     assert.ok(history.messages.every((m) => m.visibility === 'public'));
   },
 );
+
+function externalRoom(t) {
+  const config = example();
+  config.discord = { token_env: 'ROOM_BOT', poll_seconds: 3600 };
+  config.roles.visitor = { wake: [{ scope: 'global', to: ['engineer'] }] };
+  config.rooms.commons = {
+    name: 'Commons',
+    members: ['alex', 'blair'],
+    mentions: true,
+    transport: {
+      type: 'discord',
+      guild_id: '101',
+      channel_id: '202',
+      targets: { blair: '303' },
+      roles: { 404: 'visitor' },
+    },
+  };
+  const f = fixture(t, config);
+  const posts = new Map();
+  const gets = [];
+  const sends = [];
+  const self = '505';
+  let sequence = 1000;
+
+  function capture(text, author, extra = {}) {
+    const id = String(++sequence);
+    posts.set(id, {
+      id,
+      text,
+      author,
+      at: Date.now(),
+      mentions: [],
+      everyone: false,
+      here: false,
+      webhook: false,
+      ...extra,
+    });
+    return id;
+  }
+
+  const roomTransport = {
+    async connect() {
+      return self;
+    },
+    async latest() {
+      return String(sequence);
+    },
+    async after(_, cursor) {
+      return [...posts.values()].filter(
+        (post) => Number(post.id) > Number(cursor),
+      );
+    },
+    async get(_, id) {
+      gets.push(id);
+      return posts.get(id);
+    },
+    async send(_, text, nonce) {
+      const id = capture(text, self);
+      sends.push({ id, text, nonce });
+      return id;
+    },
+    async close() {},
+  };
+  const env = {
+    ...tokens,
+    ROOM_BOT: 'test-only-bot-token',
+    HARNESS_URL: 'https://harness.example.org/turn',
+    HARNESS_SECRET: 'mock-harness-credential',
+  };
+  const start = (options = {}) => f.start({ roomTransport, ...options }, env);
+  return { f, posts, gets, sends, capture, roomTransport, start, env };
+}
+
+test('MCP and JSON share external room receipts, live history, safe mentions and retry keys across restarts', async (t) => {
+  const { f, posts, gets, sends, capture, start } = externalRoom(t);
+  const wake = [];
+  f.config.participants.blair.runtime = {
+    type: 'webhook',
+    url_env: 'HARNESS_URL',
+    secret_env: 'HARNESS_SECRET',
+    steer: false,
+  };
+  const options = {
+    async fetch(_, init) {
+      wake.push(JSON.parse(init.body));
+      return new Response(null, { status: 204 });
+    },
+  };
+  capture('Before binding', '404');
+  let service = await start(options);
+  const blair = await f.mcp('blair');
+  const rooms = await call(blair, 'list_rooms');
+  const room = rooms.rooms.find((room) => room.id === 'commons');
+  assert.deepEqual(room, {
+    id: 'commons',
+    name: 'Commons',
+    visibility: 'public',
+    members: ['alex', 'blair'],
+    mentions: true,
+  });
+  assert.deepEqual(await call(blair, 'check_messages'), { messages: [] });
+  capture('Passive <@303>', '606', { mentions: ['303'] });
+  capture('Passive @everyone', '404', { everyone: true });
+  await service.refreshRooms();
+  assert.equal(wake.length, 0);
+  const id = capture('Please check this <@303>', '404', { mentions: ['303'] });
+  await service.refreshRooms();
+  const inbox = await call(blair, 'check_messages');
+  assert.equal(wake.length, 1);
+  assert.doesNotMatch(JSON.stringify(wake), /Please check this/);
+  assert.equal(inbox.messages.length, 3);
+  const post = inbox.messages.at(-1);
+  assert.match(post.from, /^@guest_/);
+  assert.equal(post.from, inbox.messages[1].from);
+  assert.equal(post.text, 'Please check this @blair');
+  assert.equal(post.visibility, 'public');
+  assert.deepEqual(post.mentions, ['@blair']);
+  assert.equal(gets.length, 0);
+  assert.deepEqual((await f.json('casey', 'check_messages')).messages, []);
+  assert.equal(
+    (await f.post('casey', 'get_history', { with: '#commons' })).status,
+    400,
+  );
+  assert.equal(gets.length, 0);
+  assert.equal(
+    (
+      await f.post('casey', 'send_message', {
+        to: '#commons',
+        text: 'not a member',
+      })
+    ).status,
+    400,
+  );
+  const request = {
+    to: '#commons',
+    text: 'Octagon published this exactly once',
+    key: 'reply-1',
+  };
+  const reply = await call(blair, 'send_message', request);
+  await service.refreshRooms();
+  assert.deepEqual(
+    sends.map(({ text }) => text),
+    ['**`@blair`**\n│ ' + request.text],
+  );
+  assert.equal(
+    (await f.json('alex', 'check_messages')).messages.at(-1).text,
+    request.text,
+  );
+  const ids = inbox.messages.map(({ id }) => id);
+  await call(blair, 'acknowledge_messages', { ids });
+  await f.stop();
+  let database = readFileSync(f.config.database_path);
+  assert.ok(database.includes('Please check this'));
+  assert.ok(!database.includes(request.text));
+  capture('While offline', '606');
+  service = await start(options);
+  assert.deepEqual(await f.json('blair', 'send_message', request), reply);
+  assert.equal(
+    (
+      await f.post('blair', 'send_message', {
+        ...request,
+        text: 'conflicting retry',
+      })
+    ).status,
+    400,
+  );
+  await service.refreshRooms();
+  assert.equal(sends.length, 1);
+  assert.equal(wake.length, 1);
+  assert.deepEqual(
+    (await f.json('blair', 'check_messages')).messages.map((m) => m.text),
+    ['While offline'],
+  );
+  await f.json('alex', 'acknowledge_messages', { ids });
+  posts.get(id).text = 'Edited after delivery';
+  const history = await call(await f.mcp('alex'), 'get_history', {
+    with: '#commons',
+    limit: 3,
+  });
+  assert.deepEqual(
+    history.messages.map((m) => m.text),
+    ['While offline', request.text, 'Edited after delivery'],
+  );
+  assert.equal(history.next_before, post.id);
+  posts.delete(id);
+  const older = await f.json('alex', 'get_history', {
+    with: '#commons',
+    before: reply.id,
+  });
+  assert.equal(older.messages[0].text, '[Message unavailable]');
+  assert.deepEqual(service.review(), []);
+  assert.deepEqual(service.reviewPosts(), []);
+  await f.stop();
+  database = readFileSync(f.config.database_path);
+  for (const text of [
+    'Please check this',
+    'Passive @everyone',
+    'Edited after delivery',
+    request.text,
+  ])
+    assert.ok(!database.includes(text));
+});
+
+test('an ambiguous publication pauses that room without replaying a send or blocking native messages', async (t) => {
+  const { f, roomTransport, start, env } = externalRoom(t);
+  let attempts = 0;
+  roomTransport.send = async () => {
+    attempts++;
+    throw new Error('private transport details');
+  };
+  const logs = [];
+  const service = await start({ log: (...args) => logs.push(args) });
+  const request = { to: '#commons', text: 'do not replay', key: 'uncertain' };
+  const sent = await f.json('alex', 'send_message', request);
+  await service.refreshRooms();
+  assert.equal(attempts, 1);
+  const [review] = service.reviewPosts();
+  assert.equal(review.messageId, sent.id);
+  assert.equal(review.state, 'uncertain');
+  assert.doesNotMatch(
+    JSON.stringify([logs, review]),
+    /private transport details|do not replay/,
+  );
+  await f.stop();
+
+  const { checkPlatform } = require('../dist/platform/service');
+  const moved = structuredClone(f.config);
+  moved.rooms.commons.transport.channel_id = '777';
+  assert.throws(() => checkPlatform(moved, env), /binding/);
+  delete moved.rooms.commons.transport;
+  assert.throws(() => checkPlatform(moved, env), /binding/);
+  const second = await start();
+  assert.deepEqual(await f.json('alex', 'send_message', request), sent);
+  await f.json('alex', 'send_message', {
+    to: '#commons',
+    text: 'queued behind it',
+  });
+  await f.json('alex', 'send_message', { to: '@blair', text: 'a private DM' });
+  await second.refreshRooms();
+  assert.equal(attempts, 1);
+  assert.equal(
+    (await f.json('blair', 'check_messages')).messages.at(-1).text,
+    'a private DM',
+  );
+  assert.deepEqual(second.reviewPosts(), [review]);
+});
+
+test('native traffic survives a bound room outage and the next poll resumes from the last durable cursor', async (t) => {
+  const { f, capture, start, roomTransport } = externalRoom(t);
+  const connect = roomTransport.connect;
+  roomTransport.connect = async () => {
+    throw new Error('unavailable');
+  };
+  await assert.rejects(start(), /unavailable/);
+  roomTransport.connect = connect;
+  await start();
+  await f.stop();
+  capture('caught up', '707');
+  const logs = [];
+  roomTransport.connect = async () => {
+    throw new Error('unavailable');
+  };
+  const service = await start({
+    log: (event, room) => logs.push([event, room]),
+  });
+  assert.deepEqual(logs, [['room_poll_failed', 'commons']]);
+  await f.json('alex', 'send_message', { to: '@blair', text: 'local' });
+  assert.deepEqual(
+    (await f.json('blair', 'check_messages')).messages.map((m) => m.text),
+    ['local'],
+  );
+  roomTransport.connect = connect;
+  await service.refreshRooms();
+  assert.deepEqual(
+    (await f.json('blair', 'check_messages')).messages.map((m) => m.text),
+    ['local', 'caught up'],
+  );
+  roomTransport.get = async () => {
+    throw new Error('secret network diagnostics');
+  };
+  const failed = await f.post('blair', 'get_history', { with: '#commons' });
+  assert.equal(failed.status, 200);
+  const partial = await failed.clone().json();
+  assert.equal(partial.messages[0].retry_required, true);
+  assert.doesNotMatch(
+    await failed.text(),
+    /secret network diagnostics|caught up/,
+  );
+  assert.equal((await f.json('blair', 'check_messages')).messages.length, 2);
+});
+
+test('offline publication review lists only metadata and retry releases the specific part once', async (t) => {
+  const { f, roomTransport, start, sends } = externalRoom(t);
+  const send = roomTransport.send;
+  roomTransport.send = async () => {
+    throw new Error('failed to publish');
+  };
+  const service = await start();
+  await f.json('blair', 'send_message', {
+    to: '#commons',
+    text: 'confidential draft',
+  });
+  await service.refreshRooms();
+  const [review] = service.reviewPosts();
+  await f.stop();
+  const { spawnSync } = require('node:child_process');
+  const { dirname, resolve } = require('node:path');
+  const { writeFileSync } = require('node:fs');
+  const { stringify } = require('yaml');
+  const cwd = dirname(dirname(f.config.database_path));
+  const { server, ...config } = f.config;
+  writeFileSync(join(cwd, 'octagon.yaml'), stringify(config));
+  const run = (...args) =>
+    spawnSync(process.execPath, [resolve('dist/octagon/main.js'), ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+  const queued = run('--review-posts');
+  assert.equal(queued.status, 0, queued.stderr);
+  assert.doesNotMatch(queued.stdout, /confidential draft/);
+  assert.deepEqual(JSON.parse(queued.stdout), [{ ...review }]);
+  const id = String(review.partId);
+  assert.equal(run('--retry-post', id).status, 0);
+  assert.equal(run('--retry-post', id).status, 1);
+  assert.deepEqual(JSON.parse(run('--review-posts').stdout), []);
+  roomTransport.send = send;
+  const restarted = await start();
+  await restarted.refreshRooms();
+  assert.deepEqual(
+    sends.map((item) => item.text),
+    ['**`@blair`**\n│ confidential draft'],
+  );
+  roomTransport.send = async () => {
+    throw new Error('ambiguous');
+  };
+  const request = { to: '#commons', text: 'abandon this one', key: 'drop-1' };
+  const sent = await f.json('blair', 'send_message', request);
+  await restarted.refreshRooms();
+  const [blocked] = restarted.reviewPosts();
+  await f.stop();
+  const part = String(blocked.partId);
+  assert.equal(run('--drop-post', id).status, 1);
+  assert.equal(run('--drop-post', part).status, 0);
+  assert.equal(run('--drop-post', part).status, 1);
+  assert.equal(run('--retry-post', part).status, 1);
+  assert.deepEqual(JSON.parse(run('--review-posts').stdout), []);
+  assert.equal(
+    readFileSync(f.config.database_path).includes(request.text),
+    false,
+  );
+  roomTransport.send = send;
+  const resumed = await start();
+  assert.deepEqual(await f.json('blair', 'send_message', request), sent);
+  await resumed.refreshRooms();
+  assert.equal(sends.length, 1);
+  const history = await f.json('alex', 'get_history', { with: '#commons' });
+  assert.equal(history.messages[0].text, '[Message unavailable]');
+});
+
+test('an unavailable external copy does not hide later native inbox entries', async (t) => {
+  const { f, roomTransport, start } = externalRoom(t);
+  const service = await start();
+  await f.json('alex', 'send_message', {
+    to: '#commons',
+    text: 'from a public room',
+  });
+  await service.refreshRooms();
+  await f.json('alex', 'send_message', {
+    to: '@blair',
+    text: 'still available',
+  });
+  const get = roomTransport.get;
+  roomTransport.get = async () => {
+    throw new Error('access denied');
+  };
+  const [missing, dm] = (await f.json('blair', 'check_messages')).messages;
+  assert.equal(missing.retry_required, true);
+  assert.doesNotMatch(missing.text, /access denied|public room/);
+  assert.equal(dm.text, 'still available');
+  roomTransport.get = get;
+  const [recovered] = (await f.json('blair', 'check_messages')).messages;
+  assert.equal(recovered.id, missing.id);
+  assert.equal(recovered.text, 'from a public room');
+  assert.equal(recovered.retry_required, undefined);
+});
+
+test(
+  'automatic Discord polling steers a busy agent on an authorized mention',
+  { timeout: 10000 },
+  async (t) => {
+    const { f, capture, start } = externalRoom(t);
+    f.config.discord.poll_seconds = 1;
+    f.config.roles.visitor.steer = [{ scope: 'global', to: ['engineer'] }];
+    f.config.participants.blair.runtime = {
+      type: 'webhook',
+      url_env: 'HARNESS_URL',
+      secret_env: 'HARNESS_SECRET',
+      steer: true,
+    };
+    const events = new EventEmitter();
+    let finish;
+    const work = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const service = await start({
+      async fetch(_, init) {
+        const body = JSON.parse(init.body);
+        events.emit(body.event, body);
+        if (body.event === 'start')
+          await Promise.race([work, once(init.signal, 'abort')]);
+        return new Response(null, { status: 204 });
+      },
+    });
+    const started = once(events, 'start');
+    await f.json('alex', 'send_message', {
+      to: '@blair',
+      text: 'work',
+      wake: true,
+    });
+    const [first] = await started;
+    const steered = once(events, 'steer');
+    capture('additional instructions <@303>', '404', { mentions: ['303'] });
+    const [next] = await steered;
+    assert.equal(next.turn_id, first.turn_id);
+    assert.doesNotMatch(next.prompt, /additional instructions/);
+    assert.equal(
+      (await f.json('blair', 'check_messages')).messages.at(-1).text,
+      'additional instructions @blair',
+    );
+    finish();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(service.review(), []);
+  },
+);
+
+test('a 100-entry history page uses one channel read, preserves live edits and isolates a single failure', async (t) => {
+  const { f, start, capture, roomTransport, posts, gets } = externalRoom(t);
+  const service = await start();
+  const ids = Array.from({ length: 100 }, (_, i) =>
+    capture('entry ' + i, '707'),
+  );
+  await service.refreshRooms();
+  posts.get(ids[10]).text = 'live edit';
+  let pages = 0;
+  roomTransport.getPage = async (_, requested) => {
+    pages++;
+    assert.equal(requested.length, 100);
+    return new Map(
+      requested.map((id) => [
+        id,
+        id === ids[40] ? new Error('sensitive failure') : posts.get(id),
+      ]),
+    );
+  };
+  assert.equal(
+    (await f.post('casey', 'get_history', { with: '#commons' })).status,
+    400,
+  );
+  assert.equal(pages, 0);
+  const result = await call(await f.mcp('alex'), 'get_history', {
+    with: '#commons',
+    limit: 100,
+  });
+  assert.equal(result.messages.length, 100);
+  assert.equal(result.messages[89].text, 'live edit');
+  assert.equal(result.messages[59].retry_required, true);
+  assert.doesNotMatch(JSON.stringify(result), /sensitive failure/);
+  assert.equal(
+    result.messages.filter((entry) => entry.retry_required).length,
+    1,
+  );
+  assert.equal(pages, 1);
+  assert.deepEqual(gets, []);
+  assert.equal(
+    (await f.json('alex', 'check_messages', { limit: 100 })).messages[10].text,
+    'entry 10',
+  );
+});
+
+test('missing resources, lost permissions and transient reads have different outcomes', async (t) => {
+  const { RoomAccessDenied, RoomDeleted } = require('../dist/platform/outer');
+  const { f, start, capture, roomTransport } = externalRoom(t);
+  const logs = [];
+  const service = await start({ log: (...args) => logs.push(args) });
+  capture('inbound', '707');
+  await service.refreshRooms();
+  await f.json('alex', 'send_message', { to: '#commons', text: 'outbound' });
+  await service.refreshRooms();
+  for (const [kind, event, retry] of [
+    [RoomAccessDenied, 'room_access_denied', true],
+    [RoomDeleted, 'room_channel_or_guild_missing', false],
+  ]) {
+    roomTransport.get = async () => {
+      throw new kind('do not log this');
+    };
+    const inbox = await f.json('blair', 'check_messages');
+    const history = await f.json('blair', 'get_history', { with: '#commons' });
+    const entries = [...history.messages, inbox.messages.at(-1)];
+    assert.ok(entries.every((entry) => !!entry.retry_required === retry));
+    if (!retry)
+      assert.ok(
+        entries.every((entry) => entry.text === '[Message unavailable]'),
+      );
+    assert.ok(
+      logs.some(([name, alias]) => name === event && alias === 'commons'),
+    );
+    assert.doesNotMatch(JSON.stringify(logs), /do not log this/);
+  }
+});
+
+test(
+  'a persisted cooldown wakes the room publisher without waiting for another poll',
+  { timeout: 5000 },
+  async (t) => {
+    const { RoomRateLimit } = require('../dist/platform/outer');
+    const { f, start, roomTransport } = externalRoom(t);
+    const original = roomTransport.send.bind(roomTransport);
+    const { promise: published, resolve } = Promise.withResolvers();
+    const calls = [];
+    roomTransport.send = async (...args) => {
+      calls.push({ time: Date.now(), nonce: args[2] });
+      if (calls.length === 1) throw new RoomRateLimit('slowmode', 60);
+      const id = await original(...args);
+      resolve();
+      return id;
+    };
+    const service = await start();
+    await f.json('alex', 'send_message', { to: '#commons', text: 'cooldown' });
+    await published;
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].nonce, calls[1].nonce);
+    assert.ok(calls[1].time - calls[0].time >= 60);
+    assert.deepEqual(service.reviewPosts(), []);
+  },
+);
