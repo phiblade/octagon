@@ -1,6 +1,5 @@
-import { chmodSync, closeSync, mkdirSync, openSync, statSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { PlatformDatabase } from './database';
 import { checkRoomBindings } from './bindings';
 import { RoomIngress } from './ingress';
 import { RoomOutbox } from './publications';
@@ -20,8 +19,6 @@ import type {
 } from './types';
 import { ToolError } from './types';
 
-const applicationId = 0x4f435438; // OCT8
-const schemaVersion = 8;
 const defaultLimit = 25;
 
 interface MessageRow {
@@ -54,16 +51,6 @@ function directConversation(first: string, second: string): string {
     .join(',');
 }
 
-function prepareDatabase(path: string) {
-  mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
-  // SQLite inherits the process umask when creating a file itself.
-  try {
-    closeSync(openSync(path, 'wx', 0o600));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-  }
-}
-
 function messagePage(
   rows: MessageRow[],
   limit: number,
@@ -92,51 +79,25 @@ export class CoordinationCore implements NotificationStore {
   readonly db: DatabaseSync;
   readonly ingress: RoomIngress;
   readonly outbox: RoomOutbox;
-  private closed = false;
 
   constructor(
     private readonly config: PlatformConfig,
     private readonly now: () => number = Date.now,
+    private readonly storage = new PlatformDatabase(config.database_path),
   ) {
-    const path = config.database_path;
-    if (path !== ':memory:') prepareDatabase(path);
-    this.db = new DatabaseSync(path);
+    this.db = storage.db;
     try {
-      this.db.exec(`
-        PRAGMA busy_timeout=100;
-        PRAGMA locking_mode=EXCLUSIVE;
-        PRAGMA synchronous=FULL;
-        PRAGMA foreign_keys=ON;
-        PRAGMA secure_delete=ON;
-      `);
-      transaction(this.db, () => this.initialize(), 'EXCLUSIVE');
       checkRoomBindings(this.db, config);
       this.ingress = new RoomIngress(this.db, config, this.now);
       this.outbox = new RoomOutbox(this.db, config, this.now);
-      // Only tighten existing files after verifying they belong to Octagon.
-      if (
-        path !== ':memory:' &&
-        process.platform !== 'win32' &&
-        statSync(path).mode & 0o077
-      )
-        chmodSync(path, 0o600);
     } catch (error) {
-      this.db.close();
-      if (
-        error instanceof Error &&
-        'errcode' in error &&
-        typeof error.errcode === 'number' &&
-        [5, 6].includes(error.errcode & 0xff)
-      )
-        throw new Error('Octagon coordination database already has an owner');
+      storage.close();
       throw error;
     }
   }
 
   close(): void {
-    if (this.closed) return;
-    this.db.close();
-    this.closed = true;
+    this.storage.close();
   }
 
   call<K extends ToolName>(
@@ -288,56 +249,6 @@ export class CoordinationCore implements NotificationStore {
     `,
       )
       .run(this.now(), agent, JSON.stringify(ids));
-  }
-
-  private initialize(): void {
-    const application = this.db
-      .prepare('PRAGMA application_id')
-      .get()?.application_id;
-    const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-    if (application === applicationId && version === schemaVersion) return;
-    const schema = this.db
-      .prepare(
-        `
-      SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1
-    `,
-      )
-      .get();
-    if (application !== 0 || version !== 0 || schema) {
-      throw new Error(
-        'Not an Octagon coordination database. Configure a separate version 8 database.',
-      );
-    }
-    this.db.exec(`
-      CREATE TABLE messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        sender TEXT NOT NULL,
-        destination TEXT NOT NULL,
-        conversation TEXT NOT NULL,
-        body_json TEXT NOT NULL,
-        mentions TEXT NOT NULL,
-        sent_at INTEGER NOT NULL,
-        requested_wake INTEGER NOT NULL CHECK (requested_wake IN (0, 1)),
-        retry_key TEXT,
-        UNIQUE (sender, retry_key)
-      ) STRICT;
-      CREATE INDEX message_history ON messages (conversation, id);
-      CREATE TABLE receipts (
-        recipient TEXT NOT NULL,
-        message_id INTEGER NOT NULL REFERENCES messages(id),
-        wake INTEGER NOT NULL CHECK (wake IN (0, 1)),
-        steer INTEGER NOT NULL CHECK (steer IN (0, 1)),
-        acknowledged_at INTEGER,
-        notified_at INTEGER,
-        PRIMARY KEY (recipient, message_id)
-      ) STRICT, WITHOUT ROWID;
-      CREATE INDEX receipt_inbox ON receipts (recipient, message_id)
-        WHERE acknowledged_at IS NULL;
-      CREATE INDEX receipt_pending ON receipts (recipient, message_id)
-        WHERE acknowledged_at IS NULL AND notified_at IS NULL AND (wake = 1 OR steer = 1);
-      PRAGMA application_id=${applicationId};
-      PRAGMA user_version=${schemaVersion};
-    `);
   }
 
   private identity(id: string, { name, role, kind }: Participant) {

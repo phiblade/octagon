@@ -1,9 +1,9 @@
 import { existsSync, statSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { localEndpoint, participantTokens } from './config';
 import { checkRoomBindings } from './bindings';
 import { checkFingerprintKey } from './fingerprints';
 import { CoordinationCore } from './core';
+import { PlatformDatabase } from './database';
 import type { RoomTransport } from './outer';
 import { RoomDelivery } from './rooms';
 import { createToolServer } from './http';
@@ -26,10 +26,15 @@ function validateSettings(config: PlatformConfig, env: NodeJS.ProcessEnv) {
   return tokens;
 }
 
-export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
+export function checkPlatform(
+  config: PlatformConfig,
+  env: NodeJS.ProcessEnv,
+  storage?: PlatformDatabase,
+) {
   const tokens = validateSettings(config, env);
-  if (!existsSync(config.database_path)) return tokens;
-  const db = new DatabaseSync(config.database_path, { readOnly: true });
+  if (!storage && !existsSync(config.database_path)) return tokens;
+  const reader = storage ?? new PlatformDatabase(config.database_path, 'read');
+  const { db } = reader;
   try {
     checkRoomBindings(db, config);
     checkFingerprintKey(db);
@@ -38,7 +43,7 @@ export function checkPlatform(config: PlatformConfig, env: NodeJS.ProcessEnv) {
       savedCodexThread(db, actor, runtime.workspace);
     }
   } finally {
-    db.close();
+    if (!storage) reader.close();
   }
   return tokens;
 }
@@ -47,13 +52,14 @@ export async function startPlatform(
   config: PlatformConfig,
   env: NodeJS.ProcessEnv,
   options: {
+    storage?: PlatformDatabase;
     fetch?: typeof fetch;
     roomTransport?: RoomTransport;
     log?: (event: string, agent: string) => void;
   } = {},
 ) {
   const tokens = validateSettings(config, env);
-  const core = new CoordinationCore(config);
+  const core = new CoordinationCore(config, Date.now, options.storage);
   let scheduler: Scheduler | undefined;
   let rooms: RoomDelivery | undefined;
   let stopping: Promise<void> | undefined;

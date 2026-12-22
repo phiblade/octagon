@@ -107,9 +107,15 @@ const server = z.strictObject({
   allowed_hosts: z.array(hostname).min(1).optional(),
   public_url: z.string().optional(),
 });
+const defaultDatabase = 'data/platform.sqlite';
+
+export function databasePath() {
+  return resolve(process.env.OCTAGON_DB ?? defaultDatabase);
+}
+
 const schema = z.strictObject({
   version: z.literal(8),
-  database_path: z.string().min(1).default('data/platform.sqlite'),
+  database_path: z.string().min(1).default(defaultDatabase),
   server: server.optional(),
   discord: discord.optional(),
   roles: z.record(id, role),
@@ -128,6 +134,15 @@ export function parsePlatformConfig(
   value: unknown,
   path: string,
 ): PlatformConfig {
+  return compilePlatformConfig(value, dirname(resolve(path))).config;
+}
+
+/** Retain team references and explicit members separately from the runtime audience. */
+export function compilePlatformConfig(
+  value: unknown,
+  directory: string,
+  database?: string,
+) {
   const result = schema.safeParse(value);
   if (!result.success) {
     const issue = result.error.issues[0];
@@ -137,7 +152,6 @@ export function parsePlatformConfig(
   }
   const { participants, roles, rooms, teams, database_path } = result.data;
   const settings = result.data.server ?? server.parse({});
-  const directory = dirname(resolve(path));
   const existing = (table: object, key: string, field: string) => {
     if (!Object.prototype.hasOwnProperty.call(table, key))
       throw new Error(`Unknown reference in ${field}`);
@@ -245,9 +259,9 @@ export function parsePlatformConfig(
     Object.keys(participants).some((alias) => alias.startsWith('guest_'))
   )
     throw new Error('The guest_ prefix is reserved for external room authors');
-  return {
+  const config: PlatformConfig = {
     version: 8,
-    database_path: resolve(directory, database_path),
+    database_path: database ?? resolve(directory, database_path),
     server: { ...settings, allowed_hosts, public_url },
     discord: channels.size ? result.data.discord : undefined,
     participants,
@@ -255,6 +269,16 @@ export function parsePlatformConfig(
     teams,
     rooms: expanded,
   };
+  const document = {
+    version: result.data.version,
+    server: settings,
+    discord: result.data.discord,
+    participants,
+    roles,
+    teams,
+    rooms,
+  };
+  return { config, document };
 }
 
 /** Resolve secrets separately so neither YAML nor SQLite needs raw credentials. */

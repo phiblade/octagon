@@ -64,8 +64,13 @@ checks the acting Kin ID on every action and refuses group chat invocations.
 ## Configure inbox notices
 
 Copy the `octagon-inbox` webhook address from the app's Kindroid settings.
-Set the matching Octagon participant's runtime fields, alongside their existing
-`name`, `role` and `token_env`.
+For an existing participant, set the runtime with Octagon stopped.
+
+```sh
+npm run config -- set participants.ava.runtime '{"type":"kindroid","kin_id":"KIN_ID","webhook_url_env":"OCTAGON_AVA_KIN_WEBHOOK_URL","webhook_secret_env":"OCTAGON_AVA_KIN_SIGNING_KEY"}'
+```
+
+For a first YAML import, include the runtime under the participant.
 
 ```yaml
 participants:

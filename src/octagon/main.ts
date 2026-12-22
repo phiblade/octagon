@@ -1,6 +1,7 @@
 import { config as loadEnv } from 'dotenv';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { databasePath } from '../platform/config';
 import {
   readConfigDocument,
   resolveCredentials,
@@ -14,7 +15,7 @@ function readConfiguration(path: string) {
     source = readFileSync(path, 'utf8');
   } catch {
     throw new Error(
-      'Cannot read Octagon YAML. Copy platform.example.yaml to octagon.yaml or set OCTAGON_CONFIG',
+      'Cannot read version 7 YAML. For version 8 use npm run init:platform or npm run config -- import FILE',
     );
   }
   return readConfigDocument(source);
@@ -36,12 +37,21 @@ export function loadOctagonConfig(
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.length === 1 && args[0] === '--help') {
     console.log(
-      'Use npm start or npm run check:octagon. Version 8 also supports npm start -- --review, --resolve ID, --retry ID, --reset-thread ALIAS, --review-posts, --retry-post PART_ID, --drop-post PART_ID or --confirm-post PART_ID MESSAGE_ID while stopped.\nOCTAGON_CONFIG defaults to octagon.yaml and OCTAGON_ENV_FILE defaults to .env.',
+      'Use npm start or npm run check:octagon. Version 8 also supports npm start -- --review, --resolve ID, --retry ID, --reset-thread ALIAS, --review-posts, --retry-post PART_ID, --drop-post PART_ID or --confirm-post PART_ID MESSAGE_ID while stopped.\nOCTAGON_DB defaults to data/platform.sqlite. Use npm run config -- --help for settings. OCTAGON_CONFIG selects legacy version 7 YAML. OCTAGON_ENV_FILE defaults to .env.',
     );
     return;
   }
   loadEnv({ path: process.env.OCTAGON_ENV_FILE ?? '.env' });
   const path = process.env.OCTAGON_CONFIG ?? 'octagon.yaml';
+  const database = databasePath();
+  if (
+    process.env.OCTAGON_DB !== undefined ||
+    existsSync(database) ||
+    !existsSync(path)
+  ) {
+    const { platformMain } = await import('../platform/main');
+    return platformMain(database, args);
+  }
   const document = readConfiguration(path);
   if (
     document &&
@@ -49,8 +59,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     'version' in document &&
     document.version === 8
   ) {
-    const { platformMain } = await import('../platform/main');
-    return platformMain(document, path, args);
+    throw new Error(
+      'Version 8 YAML is import-only. Run npm run config -- import FILE before starting Octagon',
+    );
   }
   if (args.length > 1 || (args.length && args[0] !== '--check'))
     throw new Error('Usage: npm start [-- --check|--help]');

@@ -34,15 +34,11 @@ and the [Claude stop reasons guide](https://platform.claude.com/docs/en/build-wi
 
 ## Local Codex
 
-Add this under an agent in `participants`. The operator controls the workspace
-and the optional executable path. The example model is a placeholder.
+Set the runtime while stopped. The operator controls the workspace and
+optional executable path. The example model is a placeholder.
 
-```yaml
-runtime:
-  type: codex
-  model: your-model-id
-  workspace: ../worker
-  command: codex
+```sh
+npm run config -- set participants.blair.runtime '{"type":"codex","model":"your-model-id","workspace":"../worker","command":"codex"}'
 ```
 
 Install the Codex CLI and sign in as the worker's OS user before enabling

@@ -5,6 +5,7 @@ const {
   existsSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } = require('node:fs');
@@ -17,6 +18,7 @@ const {
   participantTokens,
 } = require('../dist/platform/config');
 const { CoordinationCore } = require('../dist/platform/core');
+const { importSettings } = require('../dist/platform/settings');
 const { Scheduler } = require('../dist/platform/scheduler');
 
 const sample = () => parse(readFileSync('platform.example.yaml', 'utf8'));
@@ -191,8 +193,9 @@ test('offline check detects moved workspaces and reset detaches only the named C
       env: { PATH: process.env.PATH, OCTAGON_CONFIG: path, ...env },
     });
   const config = parsePlatformConfig(document, path);
+  importSettings(path, false, config.database_path);
   assert.equal(run('--check').status, 0);
-  assert.equal(existsSync(config.database_path), false);
+  assert.equal(existsSync(config.database_path), true);
   const core = new CoordinationCore(config);
   const runtime = config.participants.blair.runtime;
   createCodexRuntime(core.db, 'blair', runtime, { instructions: '' });
@@ -259,9 +262,8 @@ test('init, offline validation, and the operator dispatch commands use the versi
   assert.equal(init().status, 1);
   assert.equal(readFileSync(join(cwd, '.env'), 'utf8'), dotenv);
   assert.equal(run('--check').status, 0);
-  assert.equal(existsSync(join(cwd, 'data')), false);
-  assert.equal(run('--review').status, 1);
-  assert.equal(existsSync(join(cwd, 'data')), false);
+  assert.equal(existsSync(join(cwd, 'octagon.yaml')), false);
+  assert.deepEqual(JSON.parse(run('--review').stdout), []);
   const config = parsePlatformConfig(sample(), join(cwd, 'octagon.yaml'));
   const core = new CoordinationCore(config);
   const scheduler = new Scheduler(core, {
@@ -289,6 +291,8 @@ test('init, offline validation, and the operator dispatch commands use the versi
   assert.deepEqual(JSON.parse(run('--review').stdout), []);
   assert.equal(run('--retry', String(entry.id)).status, 1);
   writeFileSync(join(cwd, 'octagon.yaml'), 'version: 8\nversion: 7\n');
+  assert.equal(run('--check').status, 0);
+  renameSync(config.database_path, config.database_path + '.backup');
   assert.match(run('--check').stderr, /Invalid Octagon YAML/);
   writeFileSync(
     join(cwd, 'octagon.yaml'),

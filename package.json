@@ -23,7 +23,8 @@
     "start:native": "npm run build && node dist/index.js",
     "check:octagon": "npm run build && node dist/octagon/main.js --check",
     "requeue:turn": "npm run build && node scripts/requeue-turn.cjs",
-    "init:platform": "node scripts/init-platform.cjs",
+    "init:platform": "npm run build && node scripts/init-platform.cjs",
+    "config": "ts-node --transpile-only src/platform/config-cli.ts",
     "test:platform": "npm run build && node --test test/octagon-platform-*.test.cjs"
   },
   "keywords": [
