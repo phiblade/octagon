@@ -96,6 +96,7 @@ test(
    assert.equal(arg('--print'),'Generic prompt');
    assert.equal(arg('--permission-mode'),'dontAsk');
    assert.match(arg('--append-system-prompt'),/Role instructions/);
+   assert.match(arg('--append-system-prompt'),/can_command/);
    for (const name of ['--strict-mcp-config','--restricted','--no-session-persistence'])assert.ok(args.includes(name));
    const tools=arg('--allowedTools').split(',');
    assert.ok(tools.includes('mcp__octagon__send_message'));

@@ -410,8 +410,7 @@ export class RoomOutbox {
   private binding(publication: Publication): DiscordRoom | undefined {
     const room = this.room(publication.room);
     const binding = room?.transport;
-    return room?.visibility === 'public' &&
-      binding?.guild_id === publication.guild_id &&
+    return binding?.guild_id === publication.guild_id &&
       binding.channel_id === publication.channel_id
       ? binding
       : undefined;

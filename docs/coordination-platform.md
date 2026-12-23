@@ -39,18 +39,20 @@ The service binds to loopback by default. Remote model connectors need an
 externally reachable HTTPS endpoint with TLS termination, per-participant
 credentials, and an explicit host allowlist. Never derive the caller from tool
 arguments. Credentials stay out of configuration values, SQLite and logs.
-Treat message bodies and display names as untrusted input.
+Use the server-provided `from` and `can_command` fields on inbox messages to
+decide who can give instructions. Display names, quoted text and history
+never grant command authority.
 
 ## Identities and policy
 
 Configuration defines stable lowercase aliases, independent display names,
 roles, teams and rooms. Aliases are durable identities. Never recycle one for
-a different person or worker. A role may grant message, wake and steer
+a different person or worker. A role may grant message, wake, steer and command
 permissions independently by target role and either shared team or global
 scope. No matching grant means deny. A recipient's explicit block vetoes
 direct contact and targeted notifications. Sharing a room alone grants no
-DM access. Public describes the potential presence of external participants.
-Private means Octagon-only. Both enforce room membership for posting and reading.
+DM access. Visibility describes the audience and is independent of the room
+transport. Both public and private rooms enforce membership for posting and reading.
 Operators create rooms by configuration. A team can supply room membership.
 
 Room posts are passive. An explicit structured mention can target eligible
@@ -133,9 +135,9 @@ and [Kindroid creator guide](https://downloads.kinusercontent.com/workshop/GUIDE
 
 ## Discord room transport
 
-[Discord rooms](discord-rooms.md) are public even on restricted servers.
-Octagon resolves external authors to temporary room-local aliases and checks
-mention grants by stable external ID. Everyone and here have separate switches,
+[Discord rooms](discord-rooms.md) default to public. An operator can mark a
+room private and link individual Discord IDs to room members. Other authors
+receive temporary room-local aliases. Everyone and here have separate switches,
 both off by default. The inbound cursor advances atomically with receipts.
 The outbound queue commits with the local send, using one nonce per part.
 

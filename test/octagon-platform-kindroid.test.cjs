@@ -157,7 +157,14 @@ test('Kindroid binds all tool requests to the expected actor and host-scoped sec
     send_message: { id: 42 },
     check_messages: {
       messages: [
-        { id: 1, from: '@sam', to: '@ava', text: 'hello', mentions: ['@ava'] },
+        {
+          id: 1,
+          from: '@sam',
+          to: '@ava',
+          text: 'hello',
+          mentions: ['@ava'],
+          can_command: true,
+        },
       ],
     },
     acknowledge_messages: { acknowledged: 1 },

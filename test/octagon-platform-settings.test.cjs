@@ -236,3 +236,33 @@ test('import refuses foreign databases and rejects changes that rebind native ro
   );
   assert.equal(f.get('rooms.workshop.visibility'), 'private');
 });
+
+test('the configuration CLI converts a Discord guest to a linked operator without rounding the ID', (t) => {
+  const f = fixture(t);
+  const id = '100000000000000004';
+  f.example.discord = { token_env: 'BOT' };
+  f.env.BOT = 'test-only-discord-token';
+  f.example.rooms.workshop.transport = {
+    type: 'discord',
+    guild_id: '10',
+    channel_id: '11',
+    roles: { [id]: 'coordinator' },
+  };
+  writeFileSync(f.file, stringify(f.example));
+  f.cli('import', f.file);
+  const path = 'rooms.workshop.transport';
+  assert.match(
+    f.reject('set', path + '.identities.' + id, 'alex'),
+    /identities/,
+  );
+  f.cli('delete', path + '.roles.' + id);
+  f.cli('set', path + '.identities.' + id, 'alex');
+  const grant = { scope: 'team', to: ['engineer'] };
+  f.cli('add', 'roles.coordinator.command', JSON.stringify(grant));
+  const stored = f.get();
+  assert.deepEqual(stored.rooms.workshop.transport.identities, {
+    [id]: 'alex',
+  });
+  assert.deepEqual(stored.roles.coordinator.command, [grant]);
+  assert.equal(f.check().status, 0);
+});

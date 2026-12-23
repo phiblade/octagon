@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { PlatformDatabase } from './database';
 import { checkRoomBindings } from './bindings';
+import { allows, own } from './permissions';
 import { RoomIngress } from './ingress';
 import { RoomOutbox } from './publications';
 import type { RoomTransport } from './outer';
@@ -12,7 +13,6 @@ import type {
   NotificationStore,
   Participant,
   PlatformConfig,
-  Role,
   SendInput,
   ToolInputs,
   ToolName,
@@ -30,18 +30,19 @@ interface MessageRow {
   mentions: string;
 }
 
+interface InboxRow extends MessageRow {
+  granted: number;
+  ingress: number | null;
+  external_author: string | null;
+  explicit_ids: string | null;
+}
+
 interface PendingReceipt {
   id: number;
   sender: string;
   destination: string;
   wake: number;
   steer: number;
-}
-
-function own<T>(record: Record<string, T>, key: string): T | undefined {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
 }
 
 function directConversation(first: string, second: string): string {
@@ -51,25 +52,30 @@ function directConversation(first: string, second: string): string {
     .join(',');
 }
 
-function messagePage(
-  rows: MessageRow[],
+function messagePage<T extends MessageRow>(
+  rows: T[],
   limit: number,
   cursor: 'next_after' | 'next_before',
   rooms: PlatformConfig['rooms'],
+  canCommand?: (row: T) => boolean,
 ) {
-  const messages = rows
-    .slice(0, limit)
-    .map(({ mentions, body_json, ...metadata }) => {
-      const addresses = JSON.parse(mentions) as string[];
-      const message = {
-        ...metadata,
-        ...(metadata.to.startsWith('#')
-          ? { visibility: rooms[metadata.to.slice(1)].visibility }
-          : {}),
-        text: JSON.parse(body_json) as string | null,
-      };
-      return addresses.length ? { ...message, mentions: addresses } : message;
-    });
+  const messages = rows.slice(0, limit).map((row) => {
+    // Project only public tool fields. Discord IDs and targeting evidence stay internal.
+    const { id, from, to, at, mentions, body_json } = row;
+    const addresses = JSON.parse(mentions) as string[];
+    const message = {
+      id,
+      from,
+      to,
+      at,
+      ...(canCommand ? { can_command: canCommand(row) } : {}),
+      ...(to.startsWith('#')
+        ? { visibility: rooms[to.slice(1)].visibility }
+        : {}),
+      text: JSON.parse(body_json) as string | null,
+    };
+    return addresses.length ? { ...message, mentions: addresses } : message;
+  });
   return rows.length > limit
     ? { messages, [cursor]: messages[messages.length - 1].id }
     : { messages };
@@ -113,7 +119,7 @@ export class CoordinationCore implements NotificationStore {
       case 'list_contacts':
         return {
           contacts: Object.entries(this.config.participants)
-            .filter(([id]) => this.allows(actor, id, 'message'))
+            .filter(([id]) => allows(this.config, actor, id, 'message'))
             .map(([id, contact]) => this.identity(id, contact)),
         };
       case 'list_rooms':
@@ -180,8 +186,15 @@ export class CoordinationCore implements NotificationStore {
           ? await this.ingress.read(message.id, reader)
           : await this.outbox.read(message.id, reader);
         if (text === undefined) throw new Error('Missing room message');
+        // Once a native post has been published, only its original body can carry authority.
+        if (message.can_command)
+          message.can_command = this.outbox.matches(
+            message.id,
+            JSON.stringify(text),
+          );
         message.text = text;
       } catch (error) {
+        if (message.can_command) message.can_command = false;
         const event = roomFailure(error, 'room_read_failed');
         const key = message.to + event;
         if (!logged.has(key)) log?.(event, message.to.slice(1));
@@ -227,13 +240,15 @@ export class CoordinationCore implements NotificationStore {
           !room.members.includes(receipt.sender)
         )
           continue;
-      } else if (!this.allows(receipt.sender, agent, 'message')) {
+      } else if (!allows(this.config, receipt.sender, agent, 'message')) {
         continue;
       }
       const wake =
-        receipt.wake === 1 && this.allows(receipt.sender, agent, 'wake');
+        receipt.wake === 1 &&
+        allows(this.config, receipt.sender, agent, 'wake');
       const steer =
-        receipt.steer === 1 && this.allows(receipt.sender, agent, 'steer');
+        receipt.steer === 1 &&
+        allows(this.config, receipt.sender, agent, 'steer');
       if (wake || steer) pending.push({ id: receipt.id, wake, steer });
     }
     return pending;
@@ -253,28 +268,6 @@ export class CoordinationCore implements NotificationStore {
 
   private identity(id: string, { name, role, kind }: Participant) {
     return { id, name, role, kind };
-  }
-
-  private allows(
-    from: string,
-    to: string,
-    action: 'message' | 'wake' | 'steer',
-  ): boolean {
-    const sender = own(this.config.participants, from);
-    const recipient = own(this.config.participants, to);
-    if (!sender || !recipient || from === to || recipient.block.includes(from))
-      return false;
-    const role: Role | undefined = own(this.config.roles, sender.role);
-    return (
-      role?.[action].some(
-        (grant) =>
-          (grant.to.includes('*') || grant.to.includes(recipient.role)) &&
-          (grant.scope === 'global' ||
-            Object.values(this.config.teams).some(
-              (members) => members.includes(from) && members.includes(to),
-            )),
-      ) ?? false
-    );
   }
 
   private roomAddresses(actor: string): string {
@@ -340,7 +333,7 @@ export class CoordinationCore implements NotificationStore {
           room.mentions ? mentions.map((mention) => mention.slice(1)) : [],
         );
       } else {
-        if (!this.allows(actor, destination, 'message'))
+        if (!allows(this.config, actor, destination, 'message'))
           throw new ToolError('Contact is unavailable');
         if (mentions.length)
           throw new ToolError('Mentions require a room destination');
@@ -370,7 +363,7 @@ export class CoordinationCore implements NotificationStore {
       if (to.startsWith('#') && this.config.rooms[destination].transport)
         this.outbox.enqueue(id, destination, actor, body);
       const insert = this.db.prepare(`
-        INSERT INTO receipts (recipient, message_id, wake, steer) VALUES (?, ?, ?, ?)
+        INSERT INTO receipts (recipient, message_id, wake, steer, can_command) VALUES (?, ?, ?, ?, ?)
       `);
       for (const recipient of recipients) {
         insert.run(
@@ -379,10 +372,15 @@ export class CoordinationCore implements NotificationStore {
           Number(
             targeted.has(recipient) &&
               wake &&
-              this.allows(actor, recipient, 'wake'),
+              allows(this.config, actor, recipient, 'wake'),
           ),
           Number(
-            targeted.has(recipient) && this.allows(actor, recipient, 'steer'),
+            targeted.has(recipient) &&
+              allows(this.config, actor, recipient, 'steer'),
+          ),
+          Number(
+            targeted.has(recipient) &&
+              allows(this.config, actor, recipient, 'command'),
           ),
         );
       }
@@ -397,8 +395,10 @@ export class CoordinationCore implements NotificationStore {
     const rows = this.db
       .prepare(
         `
-      SELECT m.id, '@' || m.sender AS "from", m.destination AS "to", m.body_json, m.sent_at AS at, m.mentions
+      SELECT m.id, '@' || m.sender AS "from", m.destination AS "to", m.body_json, m.sent_at AS at, m.mentions,
+             r.can_command AS granted, p.message_id AS ingress, p.external_author, p.explicit_ids
       FROM receipts AS r JOIN messages AS m ON m.id = r.message_id
+      LEFT JOIN room_ingress_posts AS p ON p.message_id = m.id
       WHERE r.recipient = ? AND r.message_id > ? AND r.acknowledged_at IS NULL
         AND (m.destination = '@' || ? OR m.destination IN (SELECT value FROM json_each(?)))
       ORDER BY r.message_id
@@ -411,8 +411,33 @@ export class CoordinationCore implements NotificationStore {
         actor,
         this.roomAddresses(actor),
         limit + 1,
-      ) as unknown as MessageRow[];
-    return messagePage(rows, limit, 'next_after', this.config.rooms);
+      ) as unknown as InboxRow[];
+    return messagePage(rows, limit, 'next_after', this.config.rooms, (row) =>
+      this.canCommand(actor, row),
+    );
+  }
+
+  private canCommand(actor: string, row: InboxRow): boolean {
+    const sender = row.from.slice(1);
+    if (row.granted !== 1 || !allows(this.config, sender, actor, 'command'))
+      return false;
+    if (!row.to.startsWith('#'))
+      return allows(this.config, sender, actor, 'message');
+    const room = own(this.config.rooms, row.to.slice(1));
+    if (!room?.mentions || !room.members.includes(sender)) return false;
+    if (row.ingress === null) return true;
+    // Only the original inbox snapshot from the same linked account can direct work.
+    return (
+      row.body_json !== 'null' &&
+      !!room.transport &&
+      this.ingress.commandTarget(
+        room.transport,
+        sender,
+        actor,
+        row.external_author,
+        row.explicit_ids,
+      )
+    );
   }
 
   private acknowledge(actor: string, ids: number[]) {

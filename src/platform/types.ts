@@ -38,6 +38,7 @@ export interface Role {
   message: Grant[];
   wake: Grant[];
   steer: Grant[];
+  command: Grant[];
 }
 
 export interface DiscordRoom {
@@ -48,6 +49,7 @@ export interface DiscordRoom {
   relay_targets: string[];
   allow_bare_aliases: boolean;
   roles: Record<string, string>;
+  identities: Record<string, string>;
   everyone: boolean;
   here: boolean;
 }

@@ -11,6 +11,7 @@ export interface ExternalPost {
   everyone: boolean;
   here: boolean;
   webhook: boolean;
+  bot?: boolean;
 }
 
 /** Only a definitive refusal can be retried without operator reconciliation. */

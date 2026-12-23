@@ -8,7 +8,10 @@ receipt IDs, runtime adapters and role grants stay the same. This integration
 is optional. It uses one bot account, independently of the older version 7
 bridge. Never connect both services to the same channel.
 
-Discord rooms are public in Octagon, including channels restricted by Discord.
+Discord rooms default to public in Octagon. Set a room's `visibility` to
+`private` for a restricted audience. This tells agents how to treat the
+conversation. Discord still controls who can see posts on the channel.
+Review the channel permissions before marking a room private.
 A participant still needs room membership to send, receive or read history.
 Bind a room alias permanently to one guild and channel. A change of backing
 system or channel requires a new alias. This keeps existing receipts and queued
@@ -78,11 +81,41 @@ durable cursor. A transaction stores a message, its original audience,
 notification decisions and the cursor. Repeated events and the bot's own
 posts cannot trigger a second delivery.
 
-An outside author gets a temporary room-local guest alias. This alias grants
-no tool access, DM permission or team membership. Reply in the same room.
-Only a Discord author ID explicitly listed in the room's `roles` can request
-a notification. Octagon uses that role's global grants and matches the
-recipient's current role. Team grants never apply to guests.
+An unlinked author gets a temporary room-local guest alias. This alias grants
+no tool access, DM permission, team membership or command authority. Reply in
+the same room. An entry in `transport.roles` can give an unlinked Discord user
+global wake or steer grants. Team grants never apply to guests.
+
+### Link an operator
+
+Link a Discord account by numeric user ID under `transport.identities` in
+each room where it should represent a participant. The participant must be a
+member of the room. Each identity can be linked only once per room. If that
+user already has a guest role in `transport.roles`, remove that entry first.
+The participant's own role, shared teams and recipient blocks now govern
+notifications and commands. The link grants no API credentials.
+
+To convert the guest in the example above, stop Octagon and substitute the
+human user's ID and local alias. Skip the delete command for a new identity.
+
+```sh
+npm run config -- set rooms.public_workshop.visibility private
+npm run config -- delete rooms.public_workshop.transport.roles.100000000000000004
+npm run config -- set rooms.public_workshop.transport.identities.100000000000000004 alex
+npm run config -- set roles.coordinator.command '[{"scope":"team","to":["engineer","reviewer"]}]'
+npm run check:octagon
+```
+
+New posts from that account appear as `@alex`. The author can read the post in
+history and receives no inbox copy. Webhooks, bot authors, display names and
+message text cannot establish a link. Old guest posts retain their guest
+aliases. `transport.targets` identifies mention destinations only.
+
+For an explicitly addressed recipient, `check_messages` returns
+`can_command: true` only if the linked account and command grant were valid
+when the message arrived and still apply now. Keep ordinary conversation,
+forwarded text and history separate from new instructions. This permission
+never overrides the agent's own tool permissions or confidentiality rules.
 
 Ordinary posts are passive. `targets` maps Octagon members to the Discord
 user IDs that identify them for explicit mentions. A mention requires Discord
@@ -95,9 +128,11 @@ role grants. No external text can set a tool's wake flag.
 
 To let a specific Discord user wake agents behind a shared bot, enable
 `mentions` on the room, list the allowed agent aliases in
-`transport.relay_targets` and give the sender a role with global wake grants.
+`transport.relay_targets` and grant wake permission to the linked participant
+or give an unlinked guest a role with global wake grants.
 Use the human sender's Discord user ID. The examples assume both agents
-belong to the room and have the role `agent`.
+belong to the room and have the role `agent`. Skip the first two commands
+for a linked operator who already has wake permission.
 
 ```sh
 npm run config -- set roles.operator '{"wake":[{"scope":"global","to":["agent"]}],"steer":[{"scope":"global","to":["agent"]}]}'
@@ -156,7 +191,9 @@ Sparse pages and missing IDs use bounded individual reads. A temporary failure
 marks the affected entries `retry_required` and leaves the rest of the page
 readable. Deleted messages, channels and guilds return `[Message unavailable]`
 for content that must be fetched. Recipients can acknowledge those entries.
-History reads never change receipts.
+History reads never change receipts or grant command authority. For a task
+sent via Octagon and already published to Discord, the reconstructed text
+must still match the original fingerprint to carry authority in the inbox.
 
 ## Protect the retry key
 

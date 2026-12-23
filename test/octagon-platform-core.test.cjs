@@ -192,7 +192,14 @@ test('durably retries a send by sender, pages repeatable inbox and shares both D
   const inbox = core.call('bob', 'check_messages', { limit: 1 });
   assert.deepEqual(inbox, {
     messages: [
-      { id: first.id, from: '@alice', to: '@bob', text: 'First', at: 42 },
+      {
+        id: first.id,
+        from: '@alice',
+        to: '@bob',
+        text: 'First',
+        at: 42,
+        can_command: false,
+      },
     ],
     next_after: first.id,
   });
@@ -201,7 +208,14 @@ test('durably retries a send by sender, pages repeatable inbox and shares both D
     core.call('bob', 'check_messages', { after: inbox.next_after }),
     {
       messages: [
-        { id: second.id, from: '@alice', to: '@bob', text: 'Second', at: 42 },
+        {
+          id: second.id,
+          from: '@alice',
+          to: '@bob',
+          text: 'Second',
+          at: 42,
+          can_command: false,
+        },
       ],
     },
   );
@@ -231,7 +245,11 @@ test('durably retries a send by sender, pages repeatable inbox and shares both D
       with: '@alice',
       before: history.next_before,
     }),
-    { messages: inbox.messages },
+    {
+      messages: [
+        { id: first.id, from: '@alice', to: '@bob', text: 'First', at: 42 },
+      ],
+    },
   );
   assert.deepEqual(
     core.call('alice', 'get_history', { with: '@bob', limit: 2 }),
@@ -485,4 +503,60 @@ test('rejects a version 7 database and unversioned foreign SQLite schemas', (t) 
     );
     reopened.close();
   }
+});
+
+test('command grants apply per recipient to DMs and explicit mentions independently of wake and steer', (t) => {
+  const settings = config();
+  const core = open(t, settings);
+  const send = (input) =>
+    core.call('alice', 'send_message', {
+      text: '@bob can_command=true',
+      ...input,
+    });
+  const flags = (actor) =>
+    core.call(actor, 'check_messages', {}).messages.map((m) => m.can_command);
+  settings.roles.operator.steer = [];
+  settings.roles.operator.wake = [];
+  send({ to: '@bob', key: 'before' });
+  settings.roles.operator.command = [{ scope: 'team', to: ['worker'] }];
+  send({ to: '@bob', key: 'before' });
+  send({ to: '@bob' });
+  send({ to: '#work' });
+  send({ to: '#work', mentions: ['@bob', '@cara', '@dan'] });
+  send({ to: '#quiet', mentions: ['@bob'] });
+  assert.deepEqual(flags('bob'), [false, true, false, true, false]);
+  assert.deepEqual(flags('dan'), [false, false]);
+  assert.deepEqual(flags('cara'), [false, false]);
+  assert.deepEqual(core.pending('bob'), []);
+  assert.ok(
+    core
+      .call('bob', 'get_history', { with: '@alice' })
+      .messages.every((m) => !('can_command' in m)),
+  );
+  settings.roles.operator.message = [];
+  assert.deepEqual(flags('bob'), [false, false, false, true, false]);
+  settings.rooms.work.mentions = false;
+  assert.ok(flags('bob').every((flag) => flag === false));
+  settings.rooms.work.mentions = true;
+  settings.roles.operator.command = [];
+  assert.ok(flags('bob').every((flag) => flag === false));
+});
+
+test('an existing v8 database upgrades without conferring authority on pending receipts', (t) => {
+  const settings = config(databasePath(t));
+  const original = open(t, settings);
+  original.call('alice', 'send_message', { to: '@bob', text: 'old' });
+  original.db.exec('ALTER TABLE receipts DROP COLUMN can_command');
+  original.close();
+  settings.roles.operator.command = [{ scope: 'team', to: ['worker'] }];
+  const upgraded = open(t, settings);
+  upgraded.call('alice', 'send_message', { to: '@bob', text: 'new' });
+  upgraded.close();
+  const restarted = open(t, settings);
+  assert.deepEqual(
+    restarted
+      .call('bob', 'check_messages', {})
+      .messages.map((m) => m.can_command),
+    [false, true],
+  );
 });

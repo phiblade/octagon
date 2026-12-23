@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { saveRoomBinding } from './bindings';
+import { allows, own } from './permissions';
 import { transaction } from './sqlite';
 import type { ExternalPost, RoomReader, RoomTransport } from './outer';
 import type { DiscordRoom, Grant, Notification, PlatformConfig } from './types';
@@ -12,6 +13,7 @@ type Room = PlatformConfig['rooms'][string];
 
 interface Delivery {
   room: string;
+  sender: string;
   external_author: string | null;
   explicit_ids: string;
   everyone: number;
@@ -21,17 +23,27 @@ interface Delivery {
   steer: number;
 }
 
-function own<T>(record: Record<string, T>, key: string): T | undefined {
-  return Object.prototype.hasOwnProperty.call(record, key)
-    ? record[key]
-    : undefined;
-}
-
-function allows(grants: Grant[], role: string): boolean {
+function guestGrant(grants: Grant[], role: string): boolean {
   return grants.some(
     (grant) =>
       grant.scope === 'global' &&
       (grant.to.includes('*') || grant.to.includes(role)),
+  );
+}
+
+function explicitlyTargeted(
+  binding: DiscordRoom,
+  agent: string,
+  evidence: string,
+) {
+  const target = own(binding.targets, agent);
+  const ids = JSON.parse(evidence) as string[];
+  const alias = `@${agent}`;
+  return !!(
+    (target && ids.includes(target)) ||
+    (binding.relay_targets?.includes(agent) &&
+      (ids.includes(alias) ||
+        (binding.allow_bare_aliases && ids.includes('bare:' + alias))))
   );
 }
 
@@ -162,7 +174,7 @@ export class RoomIngress {
       .prepare(
         `
         SELECT p.room, p.external_author, p.explicit_ids, p.everyone, p.here,
-               m.mentions, r.wake, r.steer
+               m.sender, m.mentions, r.wake, r.steer
         FROM room_ingress_posts AS p
         JOIN messages AS m ON m.id = p.message_id
         JOIN receipts AS r ON r.message_id = m.id
@@ -177,26 +189,41 @@ export class RoomIngress {
     if (!policy?.mentions || !binding || !policy.members.includes(agent))
       return undefined;
 
-    const target = own(binding.targets, agent);
-    const ids = JSON.parse(original.explicit_ids) as string[];
-    const alias = `@${agent}`;
     const explicit =
-      (JSON.parse(original.mentions) as string[]).includes(alias) &&
-      ((target && ids.includes(target)) ||
-        (binding.relay_targets?.includes(agent) &&
-          (ids.includes(alias) ||
-            (binding.allow_bare_aliases && ids.includes('bare:' + alias)))));
+      (JSON.parse(original.mentions) as string[]).includes(`@${agent}`) &&
+      explicitlyTargeted(binding, agent, original.explicit_ids);
     if (
       !explicit &&
       !(original.everyone && binding.everyone) &&
       !(original.here && binding.here)
     )
       return undefined;
-    const current = this.permissions(binding, original.external_author, agent);
+    const current = this.permissions(
+      policy,
+      binding,
+      original.external_author,
+      original.sender,
+      agent,
+    );
     const wake = original.wake === 1 && current.wake;
     const steer = original.steer === 1 && current.steer;
     if (wake || steer) return { id, wake, steer };
     return undefined;
+  }
+
+  commandTarget(
+    binding: DiscordRoom,
+    sender: string,
+    agent: string,
+    author: string | null,
+    evidence: string | null,
+  ): boolean {
+    return (
+      !!author &&
+      !!evidence &&
+      binding.identities?.[author] === sender &&
+      explicitlyTargeted(binding, agent, evidence)
+    );
   }
 
   redact(ids: number[]): void {
@@ -217,7 +244,7 @@ export class RoomIngress {
         `,
       )
       .run(selected);
-    // Only outstanding notifications need the author's identity and targeting evidence.
+    // Keep identity and targeting evidence only for outstanding receipts.
     this.db
       .prepare(
         `
@@ -256,18 +283,33 @@ export class RoomIngress {
   }
 
   private permissions(
+    policy: Room,
     binding: DiscordRoom,
     author: string | null,
+    alias: string,
     agent: string,
-  ): { wake: boolean; steer: boolean } {
-    const roleId = author && own(binding.roles, author);
+  ) {
+    const denied = { wake: false, steer: false, command: false };
+    if (!author || own(binding.targets, agent) === author) return denied;
+    const linked = binding.identities?.[author];
+    // A changed or removed link must never transfer an old receipt's permissions.
+    if (linked) {
+      if (alias !== linked || !policy.members.includes(linked)) return denied;
+      return {
+        wake: allows(this.config, linked, agent, 'wake'),
+        steer: allows(this.config, linked, agent, 'steer'),
+        command: allows(this.config, linked, agent, 'command'),
+      };
+    }
+    if (!alias.startsWith('guest_')) return denied;
+    const roleId = own(binding.roles, author);
     const sender = roleId && own(this.config.roles, roleId);
     const recipient = own(this.config.participants, agent);
-    if (!sender || !recipient || own(binding.targets, agent) === author)
-      return { wake: false, steer: false };
+    if (!sender || !recipient) return denied;
     return {
-      wake: allows(sender.wake, recipient.role),
-      steer: allows(sender.steer, recipient.role),
+      wake: guestGrant(sender.wake, recipient.role),
+      steer: guestGrant(sender.steer, recipient.role),
+      command: false,
     };
   }
 
@@ -280,14 +322,26 @@ export class RoomIngress {
     self: string,
     now: number,
   ): void {
-    const alias = this.guest(room, post.author, now);
-    const members = [...new Set(policy.members)];
-    const explicit = new Set(post.mentions);
-    const externalAuthor = post.webhook ? null : post.author;
+    const externalAuthor = post.webhook || post.bot ? null : post.author;
+    const linked = externalAuthor && binding.identities?.[externalAuthor];
+    const alias =
+      linked && policy.members.includes(linked)
+        ? linked
+        : this.guest(room, post.author, now);
+    const members = [...new Set(policy.members)].filter(
+      (member) => member !== alias,
+    );
+    const explicit = new Set(members.length ? post.mentions : []);
+    const grants = new Map(
+      members.map((member) => [
+        member,
+        this.permissions(policy, binding, externalAuthor, alias, member),
+      ]),
+    );
     const relay = policy.mentions
       ? relayTargets(post, self, binding).filter((member) => {
-          const grants = this.permissions(binding, externalAuthor, member);
-          return members.includes(member) && (grants.wake || grants.steer);
+          const grant = grants.get(member);
+          return grant && (grant.wake || grant.steer || grant.command);
         })
       : [];
     const mentions = members.filter((member) => {
@@ -329,7 +383,7 @@ export class RoomIngress {
         id,
         room,
         post.id,
-        externalAuthor,
+        members.length ? externalAuthor : null,
         // Numeric IDs prove direct Discord mentions. @aliases prove relay addressing.
         JSON.stringify([
           ...[...explicit].filter((target) => targets.has(target)),
@@ -342,18 +396,18 @@ export class RoomIngress {
         Number(here),
       );
     const receipt = this.db.prepare(
-      'INSERT INTO receipts (recipient, message_id, wake, steer) VALUES (?, ?, ?, ?)',
+      'INSERT INTO receipts (recipient, message_id, wake, steer, can_command) VALUES (?, ?, ?, ?, ?)',
     );
     const mentioned = new Set(mentions);
-    for (const member of members) {
+    for (const [member, { wake, steer, command }] of grants) {
       const targeted =
         policy.mentions && (mentioned.has(member) || everyone || here);
-      const { wake, steer } = this.permissions(binding, externalAuthor, member);
       receipt.run(
         member,
         id,
         Number(targeted && wake),
         Number(targeted && steer),
+        Number(policy.mentions && mentioned.has(member) && command),
       );
     }
   }

@@ -20,6 +20,7 @@ const role = z.strictObject({
   message: grants,
   wake: grants,
   steer: grants,
+  command: grants,
 });
 const runtime = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('manual') }),
@@ -83,6 +84,7 @@ const discordRoom = z.strictObject({
   relay_targets: members.default([]),
   allow_bare_aliases: z.boolean().default(false),
   roles: z.record(snowflake, id).default({}),
+  identities: z.record(snowflake, id).default({}),
   everyone: z.boolean().default(false),
   here: z.boolean().default(false),
 });
@@ -192,7 +194,7 @@ export function compilePlatformConfig(
     public_url = url.origin;
   }
   for (const [name, permissions] of Object.entries(roles)) {
-    for (const operation of ['message', 'wake', 'steer'] as const)
+    for (const operation of ['message', 'wake', 'steer', 'command'] as const)
       for (const rule of permissions[operation])
         for (const target of rule.to)
           if (target !== '*')
@@ -240,8 +242,6 @@ export function compilePlatformConfig(
     if (transport) {
       if (!result.data.discord)
         throw new Error(`Room ${alias} requires discord.token_env`);
-      if (entry.visibility === 'private')
-        throw new Error(`Discord room ${alias} must be public`);
       if (channels.has(transport.channel_id))
         throw new Error('A Discord channel can only back one room');
       channels.add(transport.channel_id);
@@ -252,6 +252,20 @@ export function compilePlatformConfig(
             `Invalid or duplicate target in rooms.${alias}.transport.targets`,
           );
         targets.add(external);
+      }
+      const linked = new Set<string>();
+      for (const [external, member] of Object.entries(transport.identities)) {
+        if (
+          !audience.includes(member) ||
+          linked.has(member) ||
+          transport.roles[external] ||
+          ((targets.has(external) || transport.targets[member]) &&
+            transport.targets[member] !== external)
+        )
+          throw new Error(
+            `Invalid, duplicate or conflicting identity in rooms.${alias}.transport.identities`,
+          );
+        linked.add(member);
       }
       for (const target of transport.relay_targets)
         if (
@@ -268,7 +282,7 @@ export function compilePlatformConfig(
     expanded[alias] = {
       ...entry,
       members: audience,
-      visibility: transport ? 'public' : (entry.visibility ?? 'private'),
+      visibility: entry.visibility ?? (transport ? 'public' : 'private'),
     };
   }
   if (

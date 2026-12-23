@@ -314,6 +314,7 @@ test('OpenAI uses a participant-authorized Responses MCP tool and ignores model 
   assert.equal(body.model, 'gpt');
   assert.equal(body.input, 'Check inbox');
   assert.match(body.instructions, /Coordinate with the team/);
+  assert.match(body.instructions, /can_command/);
   assert.deepEqual(body.tools, [
     {
       type: 'mcp',

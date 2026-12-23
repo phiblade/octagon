@@ -58,6 +58,7 @@ function verifyDatabase(db: DatabaseSync, create: boolean): void {
         message_id INTEGER NOT NULL REFERENCES messages(id),
         wake INTEGER NOT NULL CHECK (wake IN (0, 1)),
         steer INTEGER NOT NULL CHECK (steer IN (0, 1)),
+        can_command INTEGER NOT NULL DEFAULT 0 CHECK (can_command IN (0, 1)),
         acknowledged_at INTEGER,
         notified_at INTEGER,
         PRIMARY KEY (recipient, message_id)
@@ -101,7 +102,20 @@ export class PlatformDatabase {
       `);
       transaction(
         this.db,
-        () => verifyDatabase(this.db, mode === 'create'),
+        () => {
+          verifyDatabase(this.db, mode === 'create');
+          // Older v8 receipts predate command grants. Never upgrade their authority.
+          if (
+            !this.db
+              .prepare(
+                "SELECT 1 FROM pragma_table_info('receipts') WHERE name='can_command'",
+              )
+              .get()
+          )
+            this.db.exec(
+              'ALTER TABLE receipts ADD COLUMN can_command INTEGER NOT NULL DEFAULT 0 CHECK (can_command IN (0, 1))',
+            );
+        },
         'EXCLUSIVE',
       );
       // Only tighten existing files after verifying they belong to Octagon.

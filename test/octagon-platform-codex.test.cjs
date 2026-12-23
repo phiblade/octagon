@@ -134,7 +134,7 @@ test('managed local Codex binds its own MCP token, steers the active turn, resum
   assert.match(
     requests.find((r) => r.method === 'thread/start').params
       .developerInstructions,
-    /check_messages/,
+    /check_messages.*can_command/,
   );
   complete(processes[0], 'turn-1');
   await first;

@@ -126,7 +126,7 @@ function messageInChannel(
 
 function externalPost(value: unknown, binding: DiscordRoom): ExternalPost {
   const message = messageInChannel(value, binding);
-  const author = object(message.author).id;
+  const { id: author, bot } = object(message.author);
   const at =
     typeof message.timestamp === 'string' ? Date.parse(message.timestamp) : NaN;
   if (
@@ -172,6 +172,7 @@ function externalPost(value: unknown, binding: DiscordRoom): ExternalPost {
     everyone: broadcast && /(?<![\w@])@everyone\b/.test(visible),
     here: broadcast && /(?<![\w@])@here\b/.test(visible),
     webhook: message.webhook_id != null,
+    ...(bot === true ? { bot: true } : {}),
   };
 }
 

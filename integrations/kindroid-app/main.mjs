@@ -227,6 +227,7 @@ function messagePage(action, data, { offset, messageId, toolInput }) {
       'mentions',
       'visibility',
       'retry_required',
+      'can_command',
     ]);
     if (
       !validInteger(message.id, 1, Number.MAX_SAFE_INTEGER - 1) ||

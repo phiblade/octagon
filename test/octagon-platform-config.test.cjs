@@ -323,7 +323,7 @@ function discordExample() {
   return config;
 }
 
-test('Discord rooms imply public visibility, require distinct credentials and opt in to broadcast wakes separately', () => {
+test('Discord rooms default to public visibility, require distinct credentials and opt in to broadcast wakes separately', () => {
   const raw = discordExample();
   const c = parseConfig(raw);
   assert.equal(c.rooms.commons.visibility, 'public');
@@ -346,7 +346,28 @@ test('Discord rooms imply public visibility, require distinct credentials and op
   };
   invalid((c) => delete c.discord, /token_env/);
   invalid((c) => (c.discord.poll_seconds = 0), /poll_seconds/);
-  invalid((_, r) => (r.visibility = 'private'), /public/);
+  raw.rooms.commons.visibility = 'private';
+  raw.rooms.commons.transport.identities = { 42: 'alex' };
+  const linked = parseConfig(raw).rooms.commons;
+  assert.equal(linked.visibility, 'private');
+  assert.deepEqual(linked.transport.identities, { 42: 'alex' });
+  assert.deepEqual(c.roles.coordinator.command, []);
+  invalid(
+    (c) => (c.roles.coordinator.command = [{ scope: 'team', to: ['missing'] }]),
+    /coordinator.command/,
+  );
+  for (const identities of [
+    { 42: 'missing' },
+    { 42: 'alex', 43: 'alex' },
+    { 42: 'blair' },
+    { '300000000000000003': 'alex' },
+    { '400000000000000004': 'alex' },
+    { not_an_id: 'alex' },
+  ])
+    invalid(
+      (_, r) => (r.transport.identities = identities),
+      /transport.identities/,
+    );
   invalid((_, r) => (r.transport.roles['42'] = 'unknown'), /transport.roles/);
   invalid((_, r) => (r.transport.targets.unknown = '42'), /transport.targets/);
   invalid(

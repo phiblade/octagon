@@ -190,6 +190,7 @@ test('Discord pages from the cursor in numeric snowflake order and retains ignor
           content: '',
           attachments: [{ filename: 'ignored' }],
           webhook_id: otherTarget,
+          author: { id: author, bot: true },
         }),
         message(ids[3], {
           type: MessageType.ChannelPinnedMessage,
@@ -224,6 +225,7 @@ test('Discord pages from the cursor in numeric snowflake order and retains ignor
   assert.equal(posts[2].everyone, false);
   assert.equal(posts[3].text, '');
   assert.equal(posts[3].webhook, true);
+  assert.equal(posts[3].bot, true);
   assert.equal((await transport.after(binding, posts.at(-1).id))[0].id, ids[5]);
   assert.deepEqual(
     calls.filter(({ path }) => path === messages).map(({ query }) => query),

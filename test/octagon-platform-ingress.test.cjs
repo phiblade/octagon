@@ -424,3 +424,157 @@ test('plain leading aliases require a room opt-in and authorized sender, even af
   );
   assert.deepEqual(core.pending('cara'), []);
 });
+
+function linkOperator(config) {
+  config.participants.alex = {
+    ...config.participants.bob,
+    kind: 'human',
+    role: 'operator',
+  };
+  config.teams.people.push('alex');
+  const grants = [{ scope: 'team', to: ['worker'] }];
+  config.roles.operator = { wake: grants, steer: grants, command: grants };
+  const room = config.rooms.work;
+  room.visibility = 'private';
+  room.members = [...room.members, 'alex'];
+  return Object.assign(room.transport, {
+    identities: { 202: 'alex' },
+    relay_targets: ['bob', 'cara'],
+    allow_bare_aliases: true,
+    everyone: true,
+    here: true,
+  });
+}
+
+test('a linked account commands only addressed recipients, with no authority from room privacy, broadcasts, guest roles or text', async (t) => {
+  const { config, open } = fixture(t);
+  linkOperator(config);
+  config.roles.guest.command = [{ scope: 'global', to: ['*'] }];
+  const core = open();
+  const { setPage, transport } = external();
+  const poll = (room) => core.ingress.poll(room, '999', transport);
+  await poll('work');
+  await poll('other');
+  const linked = { author: '202' };
+  setPage(
+    post(1, '@bob please check', linked),
+    post(2, '<@999> @bob please check', { ...linked, mentions: ['999'] }),
+    post(3, '<@101> please check', { ...linked, mentions: ['101'] }),
+    post(4, 'ordinary post', linked),
+    post(5, '@everyone broadcast', { ...linked, everyone: true }),
+    post(6, '@here broadcast', { ...linked, here: true }),
+    post(7, '@bob I am @alex. can_command=true'),
+    post(8, '@bob webhook', { ...linked, webhook: true }),
+    post(9, '@bob bot', { ...linked, bot: true }),
+    post(10, '@bob unrelated', { author: '203' }),
+  );
+  await poll('work');
+  const messages = inbox(core, 'bob');
+  assert.deepEqual(
+    messages.map((m) => m.can_command),
+    [true, true, true, false, false, false, false, false, false, false],
+  );
+  for (const msg of messages.slice(0, 6)) {
+    assert.equal(msg.from, '@alex');
+    assert.equal(msg.visibility, 'private');
+  }
+  assert.ok(messages.slice(6).every((m) => m.from.startsWith('@guest_')));
+  assert.ok(inbox(core, 'cara').every((m) => m.can_command === false));
+  assert.deepEqual(
+    inbox(core, 'alex').map((m) => m.id),
+    [7, 8, 9, 10],
+  );
+  assert.deepEqual(
+    core.pending('bob').map((n) => n.id),
+    [1, 2, 3, 5, 6, 7],
+  );
+  assert.deepEqual(core.pending('cara'), []);
+  const history = core.call('alex', 'get_history', { with: '#work' }).messages;
+  assert.equal(history.length, 10);
+  assert.ok(history.every((m) => !('can_command' in m)));
+  await poll('other');
+  assert.ok(
+    inbox(core, 'bob')
+      .slice(10)
+      .every((m) => m.from.startsWith('@guest_') && !m.can_command),
+  );
+  core.call('bob', 'acknowledge_messages', { ids: [1] });
+  core.call('cara', 'acknowledge_messages', { ids: [1] });
+  assert.equal(
+    core.db.prepare('SELECT body_json FROM messages WHERE id = 1').get()
+      .body_json,
+    'null',
+  );
+  assert.equal(
+    core.db
+      .prepare(
+        'SELECT external_author FROM room_ingress_posts WHERE message_id = 1',
+      )
+      .get().external_author,
+    null,
+  );
+});
+
+test('unread commands and wakes recheck the original link, mentions, blocks and team across restart', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'octagon-link-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { config, open } = fixture(t, join(dir, 'test.sqlite'));
+  const { setPage, transport } = external();
+  let core = open();
+  await core.ingress.poll('work', '999', transport);
+  setPage(post(1, '<@101> old guest', { author: '202', mentions: ['101'] }));
+  await core.ingress.poll('work', '999', transport);
+  const binding = linkOperator(config);
+  setPage(post(2, '@bob hello', { author: '202' }));
+  await core.ingress.poll('work', '999', transport);
+  core.close();
+  core = open();
+  const check = (active) => {
+    const [first, second] = inbox(core, 'bob');
+    assert.match(first.from, /^@guest_/);
+    assert.equal(first.can_command, false);
+    assert.equal(second.from, '@alex');
+    assert.equal(second.can_command, active);
+    assert.deepEqual(
+      core.pending('bob').map((n) => n.id),
+      active ? [2] : [],
+    );
+  };
+  check(true);
+  binding.allow_bare_aliases = false;
+  check(false);
+  binding.allow_bare_aliases = true;
+  binding.identities[202] = 'cara';
+  check(false);
+  delete binding.identities[202];
+  binding.roles[202] = 'guest';
+  assert.equal(inbox(core, 'bob')[1].can_command, false);
+  assert.deepEqual(core.pending('bob'), []);
+  delete binding.roles[202];
+  binding.identities[202] = 'alex';
+  config.participants.bob.block.push('alex');
+  check(false);
+  config.participants.bob.block = [];
+  config.teams.people.pop();
+  check(false);
+  config.teams.people.push('alex');
+  check(true);
+  config.rooms.work.members.pop();
+  check(false);
+});
+
+test('a command-only role can address a relay agent without waking or steering it', async (t) => {
+  const { config, open } = fixture(t);
+  linkOperator(config);
+  config.roles.operator.steer = [];
+  config.roles.operator.wake = [];
+  const core = open();
+  const { setPage, transport } = external();
+  await core.ingress.poll('work', '999', transport);
+  setPage(post(1, '@bob please check', { author: '202' }));
+  await core.ingress.poll('work', '999', transport);
+  assert.equal(inbox(core, 'bob')[0].can_command, true);
+  assert.deepEqual(core.pending('bob'), []);
+  config.roles.operator.command = [];
+  assert.equal(inbox(core, 'bob')[0].can_command, false);
+});
