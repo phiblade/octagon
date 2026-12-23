@@ -33,7 +33,8 @@ export class RoomDelivery {
           this.config.rooms[room].transport!,
         );
         // Establish a new channel's starting cursor before accepting sends.
-        await this.core.ingress.poll(room, self, this.transport);
+        if (await this.core.ingress.poll(room, self, this.transport))
+          this.log?.('room_messages_received', room);
       } catch (error) {
         // New bindings must pass verification. Previously bound rooms can catch up later.
         this.log?.(roomFailure(error, 'room_poll_failed'), room);
@@ -108,8 +109,10 @@ export class RoomDelivery {
         this.config.rooms[room].transport!,
       );
       if (this.shutdown.signal.aborted) return;
-      if (await this.core.ingress.poll(room, self, this.transport))
+      if (await this.core.ingress.poll(room, self, this.transport)) {
+        this.log?.('room_messages_received', room);
         this.notify();
+      }
     });
   }
 

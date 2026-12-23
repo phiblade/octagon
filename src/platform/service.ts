@@ -8,6 +8,7 @@ import type { RoomTransport } from './outer';
 import { RoomDelivery } from './rooms';
 import { createToolServer } from './http';
 import { createCodexRuntime, savedCodexThread } from './codex';
+import { createClaudeCodeRuntime } from './claude-code';
 import { createKindroidRuntime, validateKindroidRuntime } from './kindroid';
 import { createProvider } from './providers';
 import { Scheduler } from './scheduler';
@@ -18,10 +19,12 @@ function validateSettings(config: PlatformConfig, env: NodeJS.ProcessEnv) {
   for (const { runtime } of Object.values(config.participants)) {
     if (runtime.type === 'kindroid') validateKindroidRuntime(runtime, env);
     if (
-      runtime.type === 'codex' &&
+      (runtime.type === 'codex' || runtime.type === 'claude_code') &&
       !statSync(runtime.workspace, { throwIfNoEntry: false })?.isDirectory()
     )
-      throw new Error('Codex workspace must be an existing directory');
+      throw new Error(
+        `${runtime.type === 'codex' ? 'Codex' : 'Claude Code'} workspace must be an existing directory`,
+      );
   }
   return tokens;
 }
@@ -131,6 +134,9 @@ export async function startPlatform(
           break;
         case 'codex':
           runtimes[actor] = createCodexRuntime(core.db, actor, runtime, common);
+          break;
+        case 'claude_code':
+          runtimes[actor] = createClaudeCodeRuntime(runtime, common);
           break;
         default:
           runtimes[actor] = createProvider(runtime, {

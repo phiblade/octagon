@@ -117,6 +117,13 @@ const operationalEnvironment = [
   'XDG_RUNTIME_DIR',
 ] as const;
 
+export function workerEnvironment(secrets: Record<string, string>) {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const name of operationalEnvironment)
+    if (process.env[name] !== undefined) environment[name] = process.env[name];
+  return Object.assign(environment, secrets);
+}
+
 export class CodexTurnInactiveError extends Error {}
 
 export class CodexClientClosedError extends Error {}
@@ -143,16 +150,13 @@ export class CodexAppServer implements GptPlanLocalAppServer {
     octagonMcpUrl?: string;
   }) {
     this.requestTimeoutMs = input.timeoutMs;
-    const environment: NodeJS.ProcessEnv = {};
-    for (const name of operationalEnvironment)
-      if (process.env[name] !== undefined)
-        environment[name] = process.env[name];
-    Object.assign(environment, input.secrets);
+    const environment = workerEnvironment(input.secrets);
     const args = ['app-server', '--listen', 'stdio://'];
     if (input.octagonMcpUrl)
       args.push(
         '-c',
-        `mcp_servers.octagon={ url = ${JSON.stringify(input.octagonMcpUrl)}, bearer_token_env_var = "OCTAGON_MCP_TOKEN", required = true }`,
+        // The unattended worker cannot answer prompts. Grant only Octagon's two writes.
+        `mcp_servers.octagon={ url = ${JSON.stringify(input.octagonMcpUrl)}, bearer_token_env_var = "OCTAGON_MCP_TOKEN", required = true, tools = { send_message = { approval_mode = "approve" }, acknowledge_messages = { approval_mode = "approve" } } }`,
       );
     this.process = (input.spawnProcess ?? spawn)(input.command, args, {
       cwd: input.workspace,

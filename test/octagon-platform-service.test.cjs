@@ -656,6 +656,7 @@ test('native traffic survives a bound room outage and the next poll resumes from
   );
   roomTransport.connect = connect;
   await service.refreshRooms();
+  assert.deepEqual(logs.at(-1), ['room_messages_received', 'commons']);
   assert.deepEqual(
     (await f.json('blair', 'check_messages')).messages.map((m) => m.text),
     ['local', 'caught up'],

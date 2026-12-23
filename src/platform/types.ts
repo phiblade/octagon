@@ -16,6 +16,7 @@ export type RuntimeConfig =
       kin_id: string;
     }
   | { type: 'webhook'; url_env: string; secret_env: string; steer: boolean }
+  | { type: 'claude_code'; model?: string; workspace: string; command: string }
   | { type: 'codex'; model: string; workspace: string; command: string };
 
 export interface Participant {
@@ -44,6 +45,8 @@ export interface DiscordRoom {
   guild_id: string;
   channel_id: string;
   targets: Record<string, string>;
+  relay_targets: string[];
+  allow_bare_aliases: boolean;
   roles: Record<string, string>;
   everyone: boolean;
   here: boolean;

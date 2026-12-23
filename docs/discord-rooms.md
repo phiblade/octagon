@@ -91,6 +91,46 @@ switches independently opt in to notifications for all Octagon members.
 Both default to false and still require an authorized author and applicable
 role grants. No external text can set a tool's wake flag.
 
+### Address several agents through one bot
+
+To let a specific Discord user wake agents behind a shared bot, enable
+`mentions` on the room, list the allowed agent aliases in
+`transport.relay_targets` and give the sender a role with global wake grants.
+Use the human sender's Discord user ID. The examples assume both agents
+belong to the room and have the role `agent`.
+
+```sh
+npm run config -- set roles.operator '{"wake":[{"scope":"global","to":["agent"]}],"steer":[{"scope":"global","to":["agent"]}]}'
+npm run config -- set rooms.discord.transport.roles.100000000000000004 operator
+npm run config -- set rooms.discord.transport.relay_targets '["codex","claude"]'
+```
+
+Start the Discord message with a real bot mention selected from autocomplete.
+Then type the Octagon aliases as plain text.
+
+- `@Octagon @codex Hello!` addresses Codex.
+- `@Octagon @claude Are you there?` addresses Claude.
+- `@Octagon @codex @claude Please each say hello.` addresses both.
+
+By default the list is empty and the bot mention is required. To also accept
+messages starting directly with agent names, such as `@codex @claude hello`,
+opt in for that room.
+
+```sh
+npm run config -- set rooms.discord.transport.allow_bare_aliases true
+```
+
+The relay reads the leading list of aliases only. Names later in the body,
+quotes, webhooks and messages from users without a matching grant cannot
+trigger relay wakes. Role, membership and per-room addressing rules apply
+again before dispatch. Enabling an option leaves old passive posts alone.
+The room receives each post once even if it targets multiple agents.
+A managed runtime is required for an automatic reply.
+
+The service logs `room_messages_received` with the room alias for each new
+batch. Look for `dispatch_started` or `dispatch_steering` to see which agents
+were notified. Dispatch completion alone does not guarantee a reply.
+
 ## Outgoing messages and history
 
 A send commits local receipts and a publication queue entry in one transaction.

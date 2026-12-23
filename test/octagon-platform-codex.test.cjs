@@ -28,6 +28,15 @@ function fixture(t, onSteer) {
     assert.equal(options.env.OPENAI_API_KEY, undefined);
     assert.equal(args.join(' ').includes(token), false);
     assert.match(args.join(' '), /mcp_servers.octagon=.*127.0.0.1:4318\/mcp/);
+    assert.match(
+      args.join(' '),
+      /send_message = \{ approval_mode = "approve" \}/,
+    );
+    assert.match(
+      args.join(' '),
+      /acknowledge_messages = \{ approval_mode = "approve" \}/,
+    );
+    assert.doesNotMatch(args.join(' '), /default_tools_approval_mode/);
     const child = new EventEmitter();
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();

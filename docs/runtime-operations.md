@@ -32,6 +32,24 @@ See the [OpenAI MCP guide](https://developers.openai.com/api/docs/guides/tools-c
 the [Claude MCP connector docs](https://platform.claude.com/docs/en/agents-and-tools/mcp-connector)
 and the [Claude stop reasons guide](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons).
 
+## Local Claude Code
+
+Use an installed, signed-in Claude Code CLI with [restricted mode](https://code.claude.com/docs/en/cli-reference)
+and an existing working directory. Set the runtime while stopped.
+
+```sh
+npm run config -- set participants.casey.runtime '{"type":"claude_code","workspace":"../worker"}'
+```
+
+Each wake launches a fresh noninteractive turn with only Octagon MCP tools.
+The model and executable default to the CLI's selected model and `claude`.
+Set `model` or `command` to override them. The service supplies the MCP token
+through the child environment. Keep the worker separate from server files.
+Claude Code uses the worker's local login and usage allowance. No public MCP
+endpoint is required. Follow-up wakes wait for the active turn to finish.
+Failures and timeouts enter dispatch review. Avoid running a second client
+against the same inbox.
+
 ## Local Codex
 
 Set the runtime while stopped. The operator controls the workspace and
@@ -45,7 +63,11 @@ Install the Codex CLI and sign in as the worker's OS user before enabling
 managed wakes. The workspace must exist. An authorized wake starts a local
 app-server with workspace-write sandboxing, noninteractive approvals and
 the participant's Octagon MCP token. Octagon saves the thread ID and resumes
-it on later turns. Changing the recorded workspace requires a fresh thread.
+it on later turns. The local app-server explicitly preapproves
+`send_message` and `acknowledge_messages` on the Octagon MCP server so a
+headless turn can reply and mark work handled without a terminal prompt.
+Octagon enforces sender permissions and room membership on every call.
+Changing the recorded workspace requires a fresh thread.
 The service sends a steering reminder with the expected active turn ID and
 accepts a completed turn even without final text. Each turn has a one-hour
 deadline. See the [Codex app-server protocol](https://developers.openai.com/codex/app-server).

@@ -344,3 +344,83 @@ test('redacts only after the last acknowledgment and reads edits and deletions f
   };
   assert.match(await history(), /Temporarily unavailable/);
 });
+
+test('shared bot routes leading aliases only for an authorized Discord mention and rechecks each grant', async (t) => {
+  const { config, open } = fixture(t);
+  const { setPage, transport } = external();
+  const core = open();
+  const binding = config.rooms.work.transport;
+  const relay = (id, text, extra = {}) =>
+    post(id, text, { mentions: ['999'], ...extra });
+  await core.ingress.poll('work', '999', transport);
+  setPage(relay(1, '<@999> @bob disabled'));
+  await core.ingress.poll('work', '999', transport);
+  binding.relay_targets = ['bob', 'cara'];
+  setPage(
+    relay(2, '<@999> @bob hi', { author: '333' }),
+    relay(3, '<@999> @bob hi', { webhook: true }),
+    post(4, '<@999> @bob hi'),
+    relay(5, 'quote <@999> @bob'),
+    relay(6, '<@999> Hello @bob'),
+    relay(7, '<@999> @bob_smith'),
+    relay(8, '<@999> @here @bob'),
+    relay(9, '<@999> @bob hello @cara'),
+    relay(10, '<@!999> @Bob @cara: hi'),
+  );
+  await core.ingress.poll('work', '999', transport);
+  const messages = inbox(core, 'bob');
+  assert.equal(messages.length, 10);
+  assert.ok(messages.slice(0, 8).every((m) => !m.mentions));
+  assert.deepEqual(messages[8].mentions, ['@bob']);
+  assert.deepEqual(messages[9].mentions, ['@bob', '@cara']);
+  assert.deepEqual(
+    core.pending('bob').map((n) => n.id),
+    [9, 10],
+  );
+  assert.deepEqual(core.pending('cara'), [
+    { id: 10, wake: false, steer: true },
+  ]);
+  binding.relay_targets = ['cara'];
+  assert.deepEqual(core.pending('bob'), []);
+  delete binding.roles['201'];
+  assert.deepEqual(core.pending('cara'), []);
+});
+
+test('plain leading aliases require a room opt-in and authorized sender, even after restart', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'octagon-relay-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { config, open } = fixture(t, join(directory, 'platform.sqlite'));
+  const { setPage, transport } = external();
+  let core = open();
+  const binding = config.rooms.work.transport;
+  binding.relay_targets = ['bob', 'cara'];
+  await core.ingress.poll('work', '999', transport);
+  setPage(post(1, '@bob @cara hi'));
+  await core.ingress.poll('work', '999', transport);
+  binding.allow_bare_aliases = true;
+  setPage(
+    post(2, '@bob @cara hi', { author: '301' }),
+    post(3, '@bob @cara hi', { webhook: true }),
+    post(4, 'mention @bob in passing'),
+    post(5, '> @bob quoted text'),
+    post(6, '@bob @cara hi'),
+    post(7, '<@999> @bob hi', { mentions: ['999'] }),
+  );
+  await core.ingress.poll('work', '999', transport);
+  core.close();
+  core = open();
+  assert.deepEqual(
+    core.pending('bob').map((n) => n.id),
+    [6, 7],
+  );
+  assert.deepEqual(
+    core.pending('cara').map((n) => n.id),
+    [6],
+  );
+  binding.allow_bare_aliases = false;
+  assert.deepEqual(
+    core.pending('bob').map((n) => n.id),
+    [7],
+  );
+  assert.deepEqual(core.pending('cara'), []);
+});

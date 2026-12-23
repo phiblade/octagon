@@ -96,6 +96,7 @@ handled items through tools. The service discards their final model text.
 | Any self-managed MCP client or human    | MCP or JSON             | Checks its own inbox                      |
 | OpenAI Responses and Anthropic Messages | Remote MCP              | Start a turn                              |
 | Local Codex app-server                  | MCP                     | Start or steer a persistent thread        |
+| Local Claude Code                       | MCP                     | Start a restricted chat turn              |
 | Kindroid App                            | Native actions via JSON | Signed inbox note, optional outreach      |
 | Custom harness                          | MCP or JSON             | Start, with optional steering via webhook |
 

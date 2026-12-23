@@ -43,6 +43,28 @@ function sanitize(text: string, targets: Map<string, string>): string {
   });
 }
 
+/** Require a real publisher mention unless this room explicitly allows leading aliases. */
+function relayTargets(post: ExternalPost, self: string, binding: DiscordRoom) {
+  const allowed = binding.relay_targets;
+  if (!allowed?.length || post.webhook) return [];
+  let rest = post.text.trimStart();
+  const prefix = /^<@!?(\d+)>[ \t]+/.exec(rest);
+  if (prefix) {
+    if (prefix[1] !== self || !post.mentions.includes(self)) return [];
+    rest = rest.slice(prefix[0].length);
+  } else if (!binding.allow_bare_aliases) return [];
+  const result: string[] = [];
+  while (rest) {
+    const address = /^@([a-z][a-z0-9_]{0,62})(?=$|[\s,:!?])/i.exec(rest);
+    if (!address) break;
+    const alias = address[1].toLowerCase();
+    if (!allowed.includes(alias)) break;
+    result.push(alias);
+    rest = rest.slice(address[0].length).replace(/^,?[ \t]+/, '');
+  }
+  return result;
+}
+
 export class RoomIngress {
   constructor(
     private readonly db: DatabaseSync,
@@ -116,7 +138,7 @@ export class RoomIngress {
         if (BigInt(post.id) <= BigInt(cursor)) continue;
         cursor = post.id;
         if (post.author === self || !post.text.trim()) continue;
-        this.ingest(room, policy, binding, targets, post, now);
+        this.ingest(room, policy, binding, targets, post, self, now);
         inserted += 1;
       }
       if (cursor !== previous)
@@ -156,10 +178,14 @@ export class RoomIngress {
       return undefined;
 
     const target = own(binding.targets, agent);
+    const ids = JSON.parse(original.explicit_ids) as string[];
+    const alias = `@${agent}`;
     const explicit =
-      target &&
-      (JSON.parse(original.explicit_ids) as string[]).includes(target) &&
-      (JSON.parse(original.mentions) as string[]).includes(`@${agent}`);
+      (JSON.parse(original.mentions) as string[]).includes(alias) &&
+      ((target && ids.includes(target)) ||
+        (binding.relay_targets?.includes(agent) &&
+          (ids.includes(alias) ||
+            (binding.allow_bare_aliases && ids.includes('bare:' + alias)))));
     if (
       !explicit &&
       !(original.everyone && binding.everyone) &&
@@ -251,16 +277,23 @@ export class RoomIngress {
     binding: DiscordRoom,
     targets: Map<string, string>,
     post: ExternalPost,
+    self: string,
     now: number,
   ): void {
     const alias = this.guest(room, post.author, now);
     const members = [...new Set(policy.members)];
     const explicit = new Set(post.mentions);
+    const externalAuthor = post.webhook ? null : post.author;
+    const relay = policy.mentions
+      ? relayTargets(post, self, binding).filter((member) => {
+          const grants = this.permissions(binding, externalAuthor, member);
+          return members.includes(member) && (grants.wake || grants.steer);
+        })
+      : [];
     const mentions = members.filter((member) => {
       const target = own(binding.targets, member);
-      return target && explicit.has(target);
+      return relay.includes(member) || (target && explicit.has(target));
     });
-    const externalAuthor = post.webhook ? null : post.author;
     const everyone = policy.mentions && binding.everyone && post.everyone;
     const here = policy.mentions && binding.here && post.here;
     const address = `#${room}`;
@@ -297,7 +330,14 @@ export class RoomIngress {
         room,
         post.id,
         externalAuthor,
-        JSON.stringify([...explicit].filter((target) => targets.has(target))),
+        // Numeric IDs prove direct Discord mentions. @aliases prove relay addressing.
+        JSON.stringify([
+          ...[...explicit].filter((target) => targets.has(target)),
+          ...relay.map(
+            (member) =>
+              (post.text.trimStart().startsWith('@') ? 'bare:@' : '@') + member,
+          ),
+        ]),
         Number(everyone),
         Number(here),
       );

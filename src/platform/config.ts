@@ -47,6 +47,12 @@ const runtime = z.discriminatedUnion('type', [
     steer: z.boolean().default(false),
   }),
   z.strictObject({
+    type: z.literal('claude_code'),
+    model: label.optional(),
+    workspace: z.string().min(1),
+    command: z.string().min(1).default('claude'),
+  }),
+  z.strictObject({
     type: z.literal('codex'),
     model: label,
     workspace: z.string().min(1),
@@ -74,6 +80,8 @@ const discordRoom = z.strictObject({
   guild_id: snowflake,
   channel_id: snowflake,
   targets: z.record(id, snowflake).default({}),
+  relay_targets: members.default([]),
+  allow_bare_aliases: z.boolean().default(false),
   roles: z.record(snowflake, id).default({}),
   everyone: z.boolean().default(false),
   here: z.boolean().default(false),
@@ -207,12 +215,12 @@ export function compilePlatformConfig(
       if (kinIds.has(provider.kin_id)) throw new Error('Duplicate Kin ID');
       kinIds.add(provider.kin_id);
     }
-    if (provider.type === 'codex') {
+    if (provider.type === 'codex' || provider.type === 'claude_code') {
       provider.workspace = resolve(directory, provider.workspace);
       const local = localEndpoint(settings.host);
       if (!public_url && (!local || !allowed_hosts.includes(local)))
         throw new Error(
-          'Local Codex requires a loopback endpoint in allowed_hosts or a public_url',
+          'Local agents require a loopback endpoint in allowed_hosts or a public_url',
         );
     }
   }
@@ -245,6 +253,15 @@ export function compilePlatformConfig(
           );
         targets.add(external);
       }
+      for (const target of transport.relay_targets)
+        if (
+          !audience.includes(target) ||
+          participants[target].kind !== 'agent' ||
+          ['here', 'everyone'].includes(target)
+        )
+          throw new Error(
+            `Invalid relay target in rooms.${alias}.transport.relay_targets`,
+          );
       for (const role of Object.values(transport.roles))
         existing(roles, role, `rooms.${alias}.transport.roles`);
     }
