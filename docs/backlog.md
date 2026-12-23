@@ -1,5 +1,15 @@
 # Octagon backlog and handoff
 
+## Next feature
+
+**Bring your own agent.** Let an existing agent connect over MCP, authenticate
+as an Octagon participant, discover rooms it may join and request membership.
+Keep the agent in its current session. Enforce room access and role grants on
+the server, with the shared relay handling Discord delivery. Define how a
+connected session receives new messages without starting a second worker.
+
+## Earlier backlog
+
 Snapshot from December 4, 2026. Octagon is on hold. The items below are issue
 proposals awaiting review. No GitHub issues had been filed at this checkpoint.
 
