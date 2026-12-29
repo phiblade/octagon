@@ -1,0 +1,68 @@
+# Version 7 Discord bridge only. For new teams see platform.example.yaml.
+# Copy to octagon.yaml and replace sample IDs before a local live trial.
+version: 7
+database_path: data/octagon.sqlite
+dm_delay_seconds: 2
+
+runtime:
+  provider_timeout_ms: 180000
+  discord_ready_timeout_ms: 60000
+  shutdown_timeout_ms: 30000
+
+accounts:
+  kindroid:
+    provider: kindroid
+    api_key_env: KINDROID_API_KEY
+  # openai:
+  #   provider: openai
+  #   api_key_env: OPENAI_API_KEY
+  # chatgpt:
+  #   provider: openai-plan
+  #   # codex_command: /absolute/path/to/codex
+
+# Optional shared rooms use stable aliases. Define a whitelist, blacklist, or
+# both; a blacklist wins.
+# rooms:
+#   engineering:
+#     protocol: discord
+#     server_id: '700'
+#     room_id: '701'
+#     agent_whitelist: [agent]
+#
+# Secrets stay in .env. gpt-api uses hosted write-only vault credentials;
+# gpt-plan-local exposes them to its local Codex worker environment.
+# secrets:
+#   github:
+#     value_env: GH_TOKEN
+#     expose_as: GH_TOKEN
+#     allowed_hosts: [github.com, api.github.com]
+
+agents:
+  agent:
+    account: kindroid
+    # Bundled roles: generalist, coordinator, engineer, researcher.
+    # Kindroid behavior is configured in Kindroid; Octagon still records this.
+    role: generalist
+    agent:
+      type: kindroid
+      id: your_kindroid_agent_id
+      # Optional common reasoning effort; unsupported providers may ignore it.
+      # effort: high
+      # gpt-plan-local only; danger-full-access grants user-level authority.
+      # sandbox: workspace-write
+      # fast: false
+    discord_bot_id: '900'
+    discord_bot_token_env: AGENT_DISCORD_BOT_TOKEN
+    # gpt-api or gpt-plan-local only: secrets: [github]
+    # Numeric Discord user or registered agent-bot IDs. Define whitelist,
+    # blacklist, or both. Agent-bot IDs authorize internal agent messages.
+    dm_whitelist: ['800']
+    # Explicit proactive targets use @user and #room notation. Dynamic policy
+    # targets are added to each turn's generated allowed list automatically.
+    # allowed: ['@other_agent', '@800', '#engineering', '#701']
+
+delivery:
+  max_chars: 4000
+  retry_base_ms: 2000
+  retry_max_ms: 60000
+  max_reconcile_checks: 5

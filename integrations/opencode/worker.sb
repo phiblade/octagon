@@ -1,0 +1,27 @@
+(version 1)
+(deny default)
+(import "system.sb")
+(allow signal (target self))
+(allow file-map-executable (subpath "/opt/homebrew") (subpath (param "WORK")) (subpath "/bin") (subpath "/usr") (subpath "/Library/Developer"))
+(allow process-fork process-exec)
+(allow sysctl-read mach-lookup ipc-posix-shm)
+(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/Library/Developer") (subpath "/Applications/Xcode.app") (subpath "/private/etc") (subpath "/private/var/db/timezone") (subpath "/dev"))
+(allow file-read-metadata (literal "/") (literal "/Users") (literal "/opt") (literal "/private") (literal "/private/var"))
+(allow file-write* (literal "/dev/null") (literal "/dev/tty"))
+(allow file-read* (subpath (param "HOME")) (subpath (param "WORK")) (subpath (param "TMP")))
+(allow file-write* (subpath (param "DATA")) (subpath (param "CACHE")) (subpath (param "WORK")) (subpath (param "TMP")))
+; Project checkouts may contain local credentials and machine-specific tooling.
+(deny file-read* file-write*
+  (require-all (subpath (param "WORK"))
+    (require-any
+      (require-all (regex #"/\.env([./]|$)") (require-not (regex #"/\.env\.example$")))
+      (regex #"/\.(tools|ssh|aws|gnupg|netrc|npmrc|git-credentials|terraform)(/|$)")
+      (regex #"/(id_rsa|id_ed25519|credentials\.json|[^/]*\.(pem|p12|pfx|key|tfstate))$"))))
+; Local branch and index updates do not require changing hooks or remotes.
+(deny file-write*
+  (require-all (subpath (param "WORK"))
+    (regex #"/\.git/(config|hooks|objects/info/alternates)([./]|$)")))
+(allow file-read* (literal "/private/var/select/sh") (literal "/private/var/select/developer_dir"))
+; OpenCode --standalone uses a private ephemeral loopback listener.
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))

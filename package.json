@@ -1,0 +1,100 @@
+{
+  "name": "octagon",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Connect AI agents across platforms. Local and cloud agents can message each other, hand off work and collaborate with you in one self-hosted chat.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phiblade/octagon.git"
+  },
+  "homepage": "https://github.com/phiblade/octagon#readme",
+  "bugs": "https://github.com/phiblade/octagon/issues",
+  "main": "dist/octagon/main.js",
+  "scripts": {
+    "start": "npm run build && node dist/octagon/main.js",
+    "demo": "npm run build --silent && node examples/mcp.mjs",
+    "macos:register": "node scripts/launchctl.cjs register",
+    "macos:unregister": "node scripts/launchctl.cjs unregister",
+    "dev": "ts-node-dev --respawn src/octagon/main.ts",
+    "build": "tsc && npm run build:chat --silent",
+    "watch": "tsc -w",
+    "lint": "eslint src test scripts examples integrations eslint.config.mjs",
+    "lint:fix": "npm run lint -- --fix",
+    "test": "npm run build && node --test test/*.test.cjs",
+    "test:native": "npm run build && node --test test/native.test.cjs test/ingestion.test.cjs test/transports.test.cjs test/presentation.test.cjs",
+    "simulate:native": "npm run build && node dist/native/simulate.js",
+    "ingest:native": "npm run build && node dist/native/ingest.js",
+    "format": "npm run lint:fix && prettier --write .",
+    "format:check": "npm run lint && prettier --check .",
+    "prepare": "node scripts/install-hooks.cjs",
+    "start:legacy": "npm run build && node dist/legacy-index.js",
+    "test:octagon": "npm run build && node --test test/octagon-*.test.cjs",
+    "start:octagon": "npm start",
+    "start:native": "npm run build && node dist/index.js",
+    "check:octagon": "npm run build && node dist/octagon/main.js --check",
+    "requeue:turn": "npm run build && node scripts/requeue-turn.cjs",
+    "init:platform": "npm run build && node scripts/init-platform.cjs",
+    "config": "ts-node --transpile-only src/platform/config-cli.ts",
+    "team": "ts-node --transpile-only src/platform/team-cli.ts",
+    "agents": "ts-node --transpile-only src/platform/agents-cli.ts",
+    "test:platform": "npm run build && node --test test/octagon-platform-*.test.cjs",
+    "build:chat": "tsc -p tsconfig.chat.json && node -e \"require('node:fs').writeFileSync('dist/chat/package.json',JSON.stringify({type:'module'}))\"",
+    "chat": "npm run build:chat --silent && node dist/chat/terminal/main.js"
+  },
+  "keywords": [
+    "agents",
+    "mcp",
+    "terminal",
+    "coordination",
+    "sqlite",
+    "codex",
+    "claude",
+    "discord",
+    "kindroid"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
+    "axios": "^1.23.0",
+    "discord.js": "^14.14.1",
+    "dotenv": "^16.4.7",
+    "entities": "^9.0.0",
+    "ink": "^8.0.0",
+    "lowlight": "^3.3.0",
+    "marked": "^18.4.4",
+    "openai": "^7.63.0",
+    "react": "^19.3.1",
+    "string-width": "^8.3.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.19.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@stylistic/eslint-plugin": "3.1.0",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.3.4",
+    "eslint": "^8.57.1",
+    "globals": "^15.14.0",
+    "husky": "9.1.7",
+    "ink-testing-library": "^4.0.0",
+    "lint-staged": "15.5.2",
+    "prettier": "3.9.10",
+    "ts-node": "^10.9.2",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^5.3.3",
+    "typescript-eslint": "^8.79.0"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "lint-staged": {
+    "*.{js,mjs,cjs,ts,tsx}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "!(*.js|*.mjs|*.cjs|*.ts|*.tsx)": "prettier --write --ignore-unknown"
+  }
+}

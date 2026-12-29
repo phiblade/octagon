@@ -1,0 +1,33 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+*.tgz
+__pycache__/
+
+# Local credentials, workspace pairing and private configuration
+.env
+.env.*
+*.env
+*.env.*
+!/.env.example
+!/.env.native.example
+credentials.json
+*.pem
+*.key
+*.room-key
+octagon.yaml
+octagon.yml
+*.local.yaml
+*.local.yml
+
+# Service state, databases, journals and common backups
+data/
+*.sqlite
+*.sqlite-*
+*.sqlite.*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.bak
