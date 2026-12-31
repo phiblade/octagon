@@ -24,9 +24,10 @@ export const operation = z.discriminatedUnion('action', [
     tracker: z.string().max(500).optional(),
     developers: z.int().nonnegative().max(100).optional(),
     overrides: z.strictObject({
-      architect: z.array(name).max(1),
-      lead: z.array(name).max(1),
-      researcher: z.array(name).max(1),
+      principal: z.array(name).max(1).optional(),
+      architect: z.array(name).max(1).optional(),
+      lead: z.array(name).max(1).optional(),
+      researcher: z.array(name).max(1).optional(),
       dev: z.array(name).max(100).optional(),
     }),
     preview: z.boolean().optional(),

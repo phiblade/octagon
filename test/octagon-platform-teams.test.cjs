@@ -84,23 +84,30 @@ test('standard preview and creation agree, persist private credentials, and leav
     'Build a demo',
   );
   const { config, document } = f.read();
-  assert.deepEqual(config.teams.orchard, ['alex', 'bridge', 'forge', 'scout']);
+  assert.deepEqual(config.teams.orchard, ['alex', 'bridge', 'chip', 'bolt']);
   assert.deepEqual(config.channels.orchard.members, config.teams.orchard);
   assert.equal(config.channels.orchard.visibility, 'private');
   assert.equal(config.channels.orchard.mentions, true);
   assert.deepEqual(document.channels.workshop, before.channels.workshop);
   for (const id of Object.keys(before.participants))
     assert.deepEqual(document.participants[id], before.participants[id]);
-  assert.equal(config.projects.orchard.architect.model, 'opus-5.6');
-  assert.equal(config.projects.orchard.lead.model, 'gpt-6.3-astra');
-  assert.equal(config.projects.orchard.researcher.model, 'gpt-6.3-astra');
+  const { principal, architect, lead, researcher, dev } =
+    config.projects.orchard;
+  assert.equal(principal.provider, 'claude_cloud');
+  assert.equal(principal.model, 'opus-5.6');
+  assert.equal(dev.provider, 'codex_cloud');
+  assert.equal(dev.model, 'sol');
+  assert.deepEqual(
+    [architect, lead, researcher],
+    [undefined, undefined, undefined],
+  );
   assert.ok(f.credentials().startsWith(f.original + '\n'));
   if (process.platform !== 'win32')
     assert.equal(statSync(f.path).mode & 0o777, 0o600);
   const tokens = checkPlatform(config, parse(f.credentials()));
   assert.equal(new Set(tokens.values()).size, 6);
   const db = readFileSync(f.database);
-  for (const id of ['bridge', 'forge', 'scout']) {
+  for (const id of ['bridge', 'chip', 'bolt']) {
     assert.ok(preview.includes('@' + id));
     assert.ok(result.includes('@' + id));
     assert.ok(!result.includes(tokens.get(id)));
@@ -110,27 +117,29 @@ test('standard preview and creation agree, persist private credentials, and leav
     assert.equal(allows(config, id, 'blair', 'message'), false);
     assert.equal(allows(config, id, 'alex', 'admin'), false);
   }
-  assert.equal(allows(config, 'bridge', 'forge', 'command'), true);
-  assert.equal(allows(config, 'forge', 'bridge', 'command'), false);
-  assert.equal(allows(config, 'forge', 'scout', 'command'), false);
-  assert.equal(allows(config, 'scout', 'forge', 'wake'), true);
-  f.team('create', 'next', '--developers', '2', '--dev', 'Button');
+  assert.equal(allows(config, 'bridge', 'chip', 'command'), true);
+  assert.equal(allows(config, 'chip', 'bridge', 'command'), false);
+  assert.equal(allows(config, 'chip', 'bolt', 'command'), false);
+  assert.equal(allows(config, 'chip', 'bridge', 'wake'), true);
+  f.team('create', 'next', '--developers', '3', '--dev', 'Button');
   const next = f.read().config;
   assert.deepEqual(next.teams.next, [
     'alex',
     'tower',
-    'helm',
-    'lens',
     'button',
-    'chip',
+    'wrench',
+    'gear',
   ]);
   assert.deepEqual(next.roles, config.roles);
-  assert.equal(allows(next, 'helm', 'chip', 'command'), true);
-  assert.equal(allows(next, 'tower', 'forge', 'command'), false);
+  assert.equal(allows(next, 'tower', 'gear', 'command'), true);
+  assert.equal(allows(next, 'tower', 'chip', 'command'), false);
 });
+
+const split = '{"architect":{},"lead":{},"researcher":{}}';
 
 test('reserves overrides across roles, skips saved history and credentials and fails safely on exhaustion', (t) => {
   const f = fixture(t);
+  f.config('set', 'team_templates.standard', split);
   f.config(
     'set',
     'name_pools.architect',
@@ -194,9 +203,12 @@ test('reserves overrides across roles, skips saved history and credentials and f
 
 test('normal messages carry the workflow without any special text trigger or automatic approval', (t) => {
   const f = fixture(t);
+  f.config('set', 'team_templates.split', split);
   f.team(
     'create',
     'garden',
+    '--template',
+    'split',
     '--goal',
     'Grow tomatoes',
     '--tracker',
@@ -261,6 +273,54 @@ test('normal messages carry the workflow without any special text trigger or aut
   assert.equal(mail('bridge').at(-1).can_command, false);
 });
 
+test('the principal plans, delegates and reviews, and developers report back to it', (t) => {
+  const f = fixture(t);
+  f.team('create', 'garden', '--goal', 'Grow tomatoes');
+  const core = new CoordinationCore(f.read().config);
+  t.after(() => core.close());
+  const guide = (id) => core.call(id, 'get_identity', {}).project_instructions;
+  const principal = guide('bridge');
+  assert.match(principal, /principal @bridge, developers @chip, @bolt\./);
+  assert.match(principal, /Wait for fresh approval of each plan/);
+  assert.match(principal, /On approval from @alex/);
+  assert.match(principal, /acceptance checks/);
+  assert.match(principal, /developers first/);
+  assert.match(principal, /1–4 native sonnet/);
+  assert.match(principal, /Leave merging to @alex/);
+  assert.match(guide('chip'), /blockers to @bridge by DM with wake=true/);
+  for (const id of ['bridge', 'chip'])
+    assert.doesNotMatch(guide(id), /architect|researcher|undefined/);
+  core.send('bridge', { to: '@chip', text: 'Add the parser', wake: true });
+  const [job] = core.call('chip', 'check_messages', {}).messages;
+  assert.equal(job.can_command, true);
+  const report = core.send('chip', { to: '@bridge', text: 'Done', wake: true });
+  assert.deepEqual(
+    core.pending('bridge').map((m) => m.id),
+    [report.id],
+  );
+});
+
+test('templates use a principal or an architect and lead, and older roles can wake a new principal', (t) => {
+  const f = fixture(t);
+  const set = (value, ok = true) =>
+    f.run('config', ['set', 'team_templates.mixed', JSON.stringify(value)], ok);
+  set({ principal: {}, lead: {} }, false);
+  set({ principal: {}, architect: {} }, false);
+  set({ principal: { role: 'dev' } }, false);
+  set({ lead: {}, developers: 1 });
+  assert.ok(f.read().document.team_templates.mixed.architect);
+  assert.match(f.reject('create', 'first', '--lead', 'jade'), /has no lead/);
+  f.team('create', 'first', '--template', 'mixed');
+  const { roles } = f.read().document;
+  assert.equal(roles.principal, undefined);
+  f.team('create', 'second');
+  const { config } = f.read();
+  const [, principal, dev] = config.teams.second;
+  assert.equal(allows(config, dev, principal, 'wake'), true);
+  assert.equal(allows(config, dev, principal, 'command'), false);
+  assert.deepEqual(config.roles.lead, roles.lead);
+});
+
 test('custom templates are snapshotted and follow participant and role renames', (t) => {
   const f = fixture(t);
   f.config(
@@ -314,6 +374,7 @@ test('custom templates are snapshotted and follow participant and role renames',
 
 test('pairing uses the planned provider and rejects wrong, duplicate and overwritten sessions', (t) => {
   const f = fixture(t);
+  f.config('set', 'team_templates.standard', split);
   f.team('create', 'garden');
   const claude = 'session_abcdefghijklmno';
   const thread = 'ef012345-6789-abcd-ef01-23456789abcd';
@@ -347,20 +408,13 @@ test(
 );
 
 test(
-  'an addressed update reaches a paired architect with the workflow and no embedded message content',
+  'an addressed update reaches a paired principal with the workflow and no embedded message content',
   { skip: process.platform === 'win32', timeout: 10000 },
   async (t) => {
     const { startPlatform } = require('../dist/platform/service');
     const { OctagonClient } = await import('../dist/chat/client/octagon.js');
     const f = fixture(t);
-    f.team(
-      'create',
-      'orchard',
-      '--lead',
-      'copper',
-      '--goal',
-      'Finish the demo',
-    );
+    f.team('create', 'orchard', '--dev', 'copper', '--goal', 'Finish the demo');
     f.run(
       'team',
       ['pair', 'bridge', 'session_abcdef123456'],
@@ -410,7 +464,8 @@ test(
     const prompt = readFileSync(output, 'utf8');
     assert.match(prompt, /Finish the demo/);
     assert.match(prompt, /@alex indicates the relevant PRs have been merged/);
-    assert.match(prompt, /@copper by DM with wake=true/);
+    assert.match(prompt, /principal @bridge, developers @copper, @chip/);
+    assert.match(prompt, /developers first by DM with wake=true/);
     assert.match(prompt, /orchard-issues/);
     assert.match(prompt, /can_command=true/);
     assert.doesNotMatch(prompt, /Both changes landed this morning/);

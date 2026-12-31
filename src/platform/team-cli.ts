@@ -15,7 +15,8 @@ import { createTeam } from './teams';
 import { positions } from './team-templates';
 
 const usage = `npm run team -- create PROJECT [--template standard] [--coordinator NAME]
-  [--architect NAME] [--lead NAME] [--researcher NAME] [--dev NAME ...]
+  [--principal NAME] [--architect NAME] [--lead NAME] [--researcher NAME]
+  [--dev NAME ...]
   [--developers COUNT] [--goal TEXT] [--tracker TEXT] [--dry-run]
   [--provision --repo OWNER/REPO [--checkout PATH] [--codex-env ID] [--steer-command PATH] [--detach]]
 npm run team -- status PROJECT
@@ -126,6 +127,7 @@ function create(args: string[], envFile: string) {
       'steer-command': { type: 'string' },
       detach: { type: 'boolean' },
       coordinator: { type: 'string' },
+      principal: { type: 'string' },
       architect: { type: 'string' },
       lead: { type: 'string' },
       researcher: { type: 'string' },
@@ -141,6 +143,7 @@ function create(args: string[], envFile: string) {
     throw new Error('Invalid --developers count');
   const [team] = positionals;
   const preview = values['dry-run'];
+  const one = (name?: string) => (name === undefined ? undefined : [name]);
   const options = {
     team,
     preview,
@@ -151,9 +154,10 @@ function create(args: string[], envFile: string) {
     developers:
       values.developers === undefined ? undefined : Number(values.developers),
     overrides: {
-      architect: values.architect === undefined ? [] : [values.architect],
-      lead: values.lead === undefined ? [] : [values.lead],
-      researcher: values.researcher === undefined ? [] : [values.researcher],
+      principal: one(values.principal),
+      architect: one(values.architect),
+      lead: one(values.lead),
+      researcher: one(values.researcher),
       dev: values.dev,
     },
   };
@@ -188,7 +192,7 @@ function create(args: string[], envFile: string) {
   if (roles.length)
     console.log('New roles with team grants · ' + roles.join(', '));
   for (const { id, position } of assignments) {
-    const { role, provider, model } = project[position];
+    const { role, provider, model } = project[position]!;
     console.log(`  @${id} · ${role} · ${provider} · ${model}`);
   }
   console.log(
@@ -223,13 +227,13 @@ async function pair(args: string[]) {
       ([team, project]) =>
         settings.teams[team].includes(id)
           ? positions
-              .filter((slot) => project[slot].role === participant.role)
               .map((slot) => project[slot])
+              .filter((slot) => slot?.role === participant.role)
           : [],
     );
     if (matches.length !== 1)
       throw new Error('Expected a single matching project agent');
-    const type = matches[0].provider;
+    const type = matches[0]!.provider;
     if (type === 'claude_cloud' && steer_command !== undefined)
       throw new Error('--steer-command requires a Codex Cloud agent');
     participant.runtime =

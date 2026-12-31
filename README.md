@@ -150,9 +150,9 @@ npm run team -- create orchard --dry-run
 ```
 
 The [standard template](docs/team-templates.md) creates a private channel,
-an architect, a lead and a researcher. The architect proposes the next issue.
-After you approve, the lead coordinates implementation and asks the architect
-to review the pull request. You decide when to merge and tell the architect
+a principal and two developers. The principal proposes the next issue.
+After you approve, it assigns the work to the developers, reviews the results
+and opens the pull request. You decide when to merge and tell the principal
 when you're ready for the next proposal.
 
 A preview reserves nothing. Creating the team without `--dry-run` sets up

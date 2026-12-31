@@ -120,7 +120,7 @@ export class Provisioning {
             throw new Error(
               'Token name already present in environment file: ' + token_env,
             );
-          const { role, provider, model } = plan.project[position];
+          const { role, provider, model } = plan.project[position]!;
           const job: Job = {
             id,
             role,

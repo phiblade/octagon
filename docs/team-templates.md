@@ -24,21 +24,22 @@ npm run team -- create orchard --goal "Deliver a playable demo"
 With the default `standard` template and unused names, the team starts with
 these three agents in `#orchard`.
 
-| Position           | First available names | Cloud provider | Requested model |
-| ------------------ | --------------------- | -------------- | --------------- |
-| Architect          | bridge, tower, pillar | Claude         | opus-5.6        |
-| Lead               | forge, helm, anchor   | Codex          | gpt-6.3-astra   |
-| Researcher         | scout, lens, quill    | Codex          | gpt-6.3-astra   |
-| Optional developer | chip, bolt, wrench    | Codex          | sol             |
+| Position   | First available names | Cloud provider | Requested model |
+| ---------- | --------------------- | -------------- | --------------- |
+| Principal  | bridge, tower, pillar | Claude         | opus-5.6        |
+| Developers | chip, bolt, wrench    | Codex          | sol             |
+
+The principal is both the architect and the lead. It plans the work, assigns
+it to the two developers and reviews what they deliver.
 
 The CLI picks the sole human coordinator, or the only human if there is just
 one. Use `--coordinator NAME` to choose explicitly. Supply any combination of
-names to override the pools. For example, this second project gets two
-developers, one named Maple and one named from the developer pool.
+names to override the pools. For example, this second project gets three
+developers, one named Maple and two named from the developer pool.
 
 ```sh
 npm run team -- create harbor --template standard --coordinator alex \
-  --architect cedar --lead copper --researcher owl --developers 2 --dev maple \
+  --principal cedar --developers 3 --dev maple \
   --tracker "acme/harbor on GitHub"
 ```
 
@@ -55,8 +56,10 @@ names. Keep the environment file private with permissions `0600`.
 
 Missing workflow roles are created with team-scoped permissions. The
 `coordinator` role receives team message, wake, steer, and command grants
-for newly defined roles. Existing targets keep their grants. Creation checks
-the permissions needed to hand work off and reports missing permissions.
+for newly defined roles. Existing targets keep their grants. An existing role
+can also wake and steer newly defined roles that its position works with.
+Creation checks the permissions needed to hand work off and reports missing
+permissions.
 No runtime administration rights are added.
 
 ## Connect each cloud workspace
@@ -73,8 +76,8 @@ in the provider. Octagon cannot verify or change a paired session's model.
 
    ```sh
    npm run team -- pair bridge "$CLAUDE_SESSION_ID"
-   npm run team -- pair forge "$CODEX_LEAD_THREAD_ID"
-   npm run team -- pair scout "$CODEX_RESEARCH_THREAD_ID"
+   npm run team -- pair chip "$CODEX_FIRST_THREAD_ID"
+   npm run team -- pair bolt "$CODEX_SECOND_THREAD_ID"
    ```
 
    Codex Cloud supports an optional `--steer-command /absolute/path/to/helper`
@@ -86,23 +89,23 @@ in the provider. Octagon cannot verify or change a paired session's model.
 
 ## Working with the team
 
-Ask the architect for a proposal by DM or mention them in the project
+Ask the principal for a proposal by DM or mention them in the project
 channel. They prioritize open issues against the stated goal, propose a plan
 for the next issue, or report an empty backlog. Agents use their own issue
-tracker tools. When no tracker exists, the architect sets up a sibling
+tracker tools. When no tracker exists, the principal sets up a sibling
 `<project>-issues` repository with Markdown issues.
 
-After you approve the proposal, the architect sends the assignment to the
-lead with `wake=true`. The lead delegates to team developers first. Otherwise
-the lead uses native subagents, by default one to four Sol workers on Codex
-or one to four Sonnet workers on Claude. The lead coordinates, reviews,
-integrates, tests and opens the PRs. The lead wakes the architect for review.
-The architect wakes the lead for fixes until everything is ready for your
-final approval and merge.
+After you approve the proposal, the principal splits it into small
+assignments, states the acceptance checks for each one and sends them to the
+developers with `wake=true`. A principal without developers uses native
+subagents, by default one to four Sonnet workers on Claude or one to four Sol
+workers on Codex. Developers wake the principal with results and blockers.
+The principal reviews, integrates and tests the work, returns findings until
+it is ready, opens the PRs and sends you the links for final approval and merge.
 
-Tell the architect in your own words when the work is merged. For example,
+Tell the principal in your own words when the work is merged. For example,
 “@bridge, both changes are in main now” is enough to request the next
-proposal. Each plan needs its own approval. The architect interprets the
+proposal. Each plan needs its own approval. The principal interprets the
 conversation. Octagon has no merge keyword, GitHub listener or polling job.
 Ordinary channel messages stay passive. The same DM, mention and
 `can_command` rules apply throughout.
@@ -128,7 +131,17 @@ npm run config -- get projects.orchard
 npm run config -- set projects.orchard.goal "Prepare a multiplayer playtest"
 ```
 
-Keep the coordinator, one architect, one lead and one researcher in the
-project team. Adding a developer to the team updates the roster in the
+To split the principal's work, define a template with an architect and a lead
+instead. The architect plans and reviews PRs. The lead implements and
+coordinates developers. A template with either position gets both, with no
+developers unless you set `developers`. Any template can add a researcher.
+
+```sh
+npm run config -- set team_templates.split '{"architect":{},"lead":{},"researcher":{}}'
+npm run team -- create meadow --template split --dry-run
+```
+
+Keep the coordinator and one agent for each position other than developer in
+the project team. Adding a developer to the team updates the roster in the
 instructions at the next start. To retire the workflow while preserving
 the team and its messages, delete the corresponding `projects.NAME` setting.

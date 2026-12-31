@@ -29,8 +29,10 @@ export function renameRole(
     ...Object.values(document.projects),
     ...Object.values(document.team_templates),
   ])
-    for (const position of positions)
-      plan[position].role = rename(plan[position].role);
+    for (const position of positions) {
+      const slot = plan[position];
+      if (slot) slot.role = rename(slot.role);
+    }
   for (const role of Object.values(roles)) {
     for (const action of [
       'message',
