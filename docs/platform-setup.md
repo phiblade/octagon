@@ -41,7 +41,7 @@ selected environment file so they remain available outside your shell.
 
 ## Manage configuration
 
-For a project with an architect, lead, researcher and optional developers,
+For a project with a principal and developers,
 use the [team template CLI](team-templates.md) to create the channel, team,
 identities and local tokens together. [Automatic cloud setup](cloud-provisioning.md)
 uses the running service to create teams, launch sessions and verify the

@@ -3,7 +3,7 @@
 Use `--provision` with a running Octagon service. One command creates the
 private channel and team, reserves names, starts a separate cloud session for
 each agent and checks each workspace before enabling wakes. The defaults are
-one Claude architect and two Codex agents, a lead and a researcher. The
+one Claude principal and two Codex developers. The
 [team template](team-templates.md) sets the models, workflow and permissions.
 
 ## One-time setup
@@ -65,7 +65,7 @@ without interrupting other teams. A queued provider prompt alone cannot make
 an agent ready. A model marked **unverified** means the provider did not
 report which model ran. An explicit mismatch blocks activation.
 
-The standard architect's `opus-5.6` setting expands to Anthropic's
+The standard principal's `opus-5.6` setting expands to Anthropic's
 [`claude-opus-5-6` model ID](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide)
 when Octagon requests the model. The same translation applies to saved
 templates and pending jobs. Full IDs and aliases such as `opus` pass through
@@ -76,7 +76,7 @@ unchanged. No configuration migration is needed.
 ```sh
 npm run team -- status orchard
 npm run team -- resume orchard
-npm run team -- resume orchard --agent forge
+npm run team -- resume orchard --agent chip
 ```
 
 After an interruption, check the provider session for permissions, network
@@ -106,8 +106,8 @@ Only confirm absence if you have verified no session was created. That
 confirmation authorizes a new launch and can spend additional quota.
 
 ```sh
-npm run team -- resume orchard --agent forge --session "$NEW_THREAD_ID"
-npm run team -- resume orchard --agent forge --confirm-no-session
+npm run team -- resume orchard --agent chip --session "$NEW_THREAD_ID"
+npm run team -- resume orchard --agent chip --confirm-no-session
 ```
 
 ## What gets access

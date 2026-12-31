@@ -54,6 +54,7 @@ function allocate(
   settings: Settings,
   db: DatabaseSync,
   options: TeamOptions,
+  project: Project,
   count: number,
   env: NodeJS.ProcessEnv,
 ) {
@@ -72,6 +73,8 @@ function allocate(
   const requested = new Map<Position, string[]>();
   for (const slot of positions) {
     const overrides = (options.overrides[slot] ?? []).map(alias);
+    if (overrides.length && !project[slot])
+      throw new Error(`Template ${project.template} has no ${slot}`);
     for (const id of overrides) {
       if (!available(id))
         throw new Error(
@@ -83,6 +86,7 @@ function allocate(
   }
   const assignments: Assignment[] = [];
   for (const position of positions) {
+    if (!project[position]) continue;
     const ids = requested.get(position)!;
     const needed = position === 'dev' ? count : 1;
     if (ids.length > needed)
@@ -111,24 +115,28 @@ function installRoles(settings: Settings, project: Project) {
   const { roles, participants } = settings;
   const coordinator = participants[project.coordinator].role;
   const newlyDefined: string[] = [];
-  const grant = (...targets: Position[]) =>
-    targets.length
-      ? [{ scope: 'team' as const, to: targets.map((s) => project[s].role) }]
-      : [];
+  const grant = (...targets: Position[]) => {
+    const to = targets.flatMap((s) => project[s]?.role ?? []);
+    return to.length ? [{ scope: 'team' as const, to }] : [];
+  };
   const notify: Record<Position, Position[]> = {
+    principal: ['dev', 'researcher'],
     architect: ['lead', 'researcher'],
     lead: ['architect', 'dev', 'researcher'],
-    researcher: ['architect', 'lead', 'dev'],
-    dev: ['lead', 'researcher'],
+    researcher: ['principal', 'architect', 'lead', 'dev'],
+    dev: ['principal', 'lead', 'researcher'],
   };
   for (const slot of positions) {
-    const role = project[slot].role;
+    const role = project[slot]?.role;
+    if (!role) continue;
     if (role === coordinator)
       throw new Error('Agent and coordinator roles must be distinct');
     if (own(roles, role)) continue;
     newlyDefined.push(role);
     roles[role] = {
       instructions: {
+        principal:
+          'You are the principal. You are both the architect and the lead.',
         architect: 'You are the architect.',
         lead: 'You are the lead.',
         researcher:
@@ -141,11 +149,24 @@ function installRoles(settings: Settings, project: Project) {
       command:
         slot === 'architect'
           ? grant('lead')
-          : slot === 'lead'
+          : slot === 'lead' || slot === 'principal'
             ? grant('dev')
             : [],
       admin: [],
     };
+  }
+  // An older role cannot have named one that did not exist yet, so let it wake
+  // the new teammates its position reports to.
+  for (const slot of positions) {
+    const role = project[slot]?.role;
+    if (!role || newlyDefined.includes(role)) continue;
+    for (const { scope, to } of grant(...notify[slot])) {
+      const added = to.filter((id) => newlyDefined.includes(id));
+      if (!added.length) continue;
+      for (const permission of ['wake', 'steer'] as const)
+        if (!roles[role][permission].some((g) => g.to.includes('*')))
+          roles[role][permission].push({ scope, to: added });
+    }
   }
   if (coordinator === 'coordinator' && newlyDefined.length) {
     for (const permission of ['message', 'wake', 'steer', 'command'] as const) {
@@ -206,13 +227,13 @@ function plan(
     tracker,
     repo: options.repo,
   };
-  const assignments = allocate(settings, db, options, count, env);
+  const assignments = allocate(settings, db, options, project, count, env);
   const roles = installRoles(settings, project);
   for (const { id, position, token_env } of assignments) {
     settings.participants[id] = {
       name: id[0].toUpperCase() + id.slice(1),
       kind: 'agent',
-      role: project[position].role,
+      role: project[position]!.role,
       token_env,
       runtime: { type: 'manual' },
       block: [],
@@ -245,23 +266,26 @@ function checkHandoffs(
         `Missing ${action} permission from @${from} to @${to}. Check roles.${config.participants[from].role}.${action}`,
       );
   };
-  const architect = assignments.find(
-    (item) => item.position === 'architect',
-  )!.id;
-  const lead = assignments.find((item) => item.position === 'lead')!.id;
+  const find = (slot: Position) =>
+    assignments.find((item) => item.position === slot)?.id;
+  const architect = find('architect');
+  const lead = (find('principal') ?? find('lead'))!;
   for (const { id, position } of assignments) {
     for (const action of ['message', 'wake', 'command'] as const)
       requireGrant(project.coordinator, id, action);
     requireGrant(id, project.coordinator, 'message');
     for (const peer of position === 'dev' ? [lead] : [architect, lead]) {
-      if (peer === id) continue;
+      if (!peer || peer === id) continue;
       requireGrant(peer, id, 'message');
       requireGrant(id, peer, 'message');
       requireGrant(peer, id, 'wake');
     }
-    if (position === 'dev') requireGrant(lead, id, 'command');
+    if (position === 'dev') {
+      requireGrant(lead, id, 'command');
+      requireGrant(id, lead, 'wake');
+    }
   }
-  requireGrant(architect, lead, 'command');
+  if (architect) requireGrant(architect, lead, 'command');
 }
 
 export type TeamPlan = ReturnType<typeof plan>;

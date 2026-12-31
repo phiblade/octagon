@@ -258,7 +258,7 @@ test(
     );
     assert.equal(fs.readFileSync(f.file, 'utf8'), f.initial);
     const created = await f.cli(...args, '--detach');
-    assert.match(created, /architect/);
+    assert.match(created, /principal/);
     const jobs = await f.wait();
     assert.equal(jobs[0].actualModel, 'claude-opus-5-6');
     assert.deepEqual(
@@ -285,10 +285,10 @@ test(
         3,
       );
     assert.equal((await f.call('blair', 'get_identity')).id, 'blair');
-    assert.equal((await f.call('forge', 'get_identity')).role, 'lead');
+    assert.equal((await f.call('chip', 'get_identity')).role, 'dev');
     assert.equal((await f.call('alex', 'list_channels')).channels.length, 2);
     assert.ok(
-      !(await f.cli('status', 'demo')).includes(f.env().OCTAGON_FORGE_TOKEN),
+      !(await f.cli('status', 'demo')).includes(f.env().OCTAGON_CHIP_TOKEN),
     );
     const wakes = () =>
       fs.existsSync(join(f.dir, 'wakes'))
@@ -318,7 +318,7 @@ test(
       fs.readFileSync(join(f.dir, 'created'), 'utf8').trim().split('\n').length,
       3,
     );
-    assert.equal((await f.call('bridge', 'get_identity')).role, 'architect');
+    assert.equal((await f.call('bridge', 'get_identity')).role, 'principal');
   },
 );
 
@@ -342,12 +342,12 @@ test(
     for (const flag of ['trust', 'mismatch', 'missing-callback'])
       fs.writeFileSync(join(f.dir, flag), '');
     await f.cli(...args);
-    const [bridge, forge] = await f.wait();
+    const [bridge, chip] = await f.wait();
     assert.equal(bridge.state, 'reserved');
     assert.match(bridge.reason, /trust/);
-    assert.equal(forge.state, 'mismatch');
-    assert.equal(forge.actualModel, 'other-model');
-    assert.match(forge.reason, /different model/);
+    assert.equal(chip.state, 'mismatch');
+    assert.equal(chip.actualModel, 'other-model');
+    assert.match(chip.reason, /different model/);
     fs.unlinkSync(join(f.dir, 'mismatch'));
     await f.restart();
     await f.op({ action: 'resume' });
@@ -369,18 +369,18 @@ test(
     await f.op({
       action: 'create',
       template: 'standard',
-      overrides: { architect: [], lead: [], researcher: [] },
+      overrides: {},
       repo: 'example/demo',
       checkout: f.dir,
       codexEnv: 'published',
     });
-    const [, forge] = await f.wait();
-    assert.equal(forge.state, 'waiting');
-    assert.match(forge.reason, /first relay contact/);
+    const [, chip] = await f.wait();
+    assert.equal(chip.state, 'waiting');
+    assert.match(chip.reason, /first relay contact/);
     fs.unlinkSync(join(f.dir, 'missing-callback'));
-    await f.cli('resume', 'demo', '--agent', 'forge');
+    await f.cli('resume', 'demo', '--agent', 'chip');
     const [, ready] = await f.wait();
-    assert.equal(ready.session, forge.session);
+    assert.equal(ready.session, chip.session);
     assert.equal(ready.state, 'ready');
     assert.equal(
       fs.readFileSync(join(f.dir, 'created'), 'utf8').trim().split('\n').length,
@@ -397,7 +397,7 @@ test(
     const create = {
       action: 'create',
       template: 'standard',
-      overrides: { architect: [], lead: [], researcher: [] },
+      overrides: {},
       repo: 'example/demo',
       checkout: f.dir,
       codexEnv: 'published',
@@ -422,21 +422,21 @@ test(
     );
     fs.unlinkSync(marker);
     fs.writeFileSync(join(f.dir, 'fail-verify'), '');
-    await f.op({ action: 'resume', agent: 'forge', noSession: true });
+    await f.op({ action: 'resume', agent: 'chip', noSession: true });
     assert.equal((await f.wait())[1].state, 'verifying');
     assert.equal(count(), 4);
     await f.restart();
     fs.unlinkSync(join(f.dir, 'fail-verify'));
-    await f.op({ action: 'resume', agent: 'forge' });
+    await f.op({ action: 'resume', agent: 'chip' });
     const done = (await f.wait())[1];
     assert.equal(done.state, 'ready');
     assert.equal(count(), 4);
     await assert.rejects(
-      f.op({ action: 'resume', agent: 'forge', noSession: true }),
+      f.op({ action: 'resume', agent: 'chip', noSession: true }),
       /uncertain/,
     );
     await assert.rejects(
-      f.op({ action: 'resume', agent: 'scout', session: done.session }),
+      f.op({ action: 'resume', agent: 'bolt', session: done.session }),
       /paired/,
     );
     assert.equal(count(), 4);
